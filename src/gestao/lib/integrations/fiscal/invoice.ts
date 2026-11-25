@@ -1,0 +1,53 @@
+export type InvoiceState = "draft" | "submitting" | "unknown" | "rejected" | "issued" | "cancelled";
+export type InvoiceSummary = { id: string; reservation_external_id: string; status: InvoiceState; revision: number;
+  amount_cents: number; number: string | null; scope: "total" | "lodging_only"; updated_at: string };
+export type Recipient = { document: string; name: string; email: string };
+type InvoiceStay = {
+  reference: string; primaryGuestName: string | null; originName: string | null;
+  checkInDate: string; checkOutDate: string;
+};
+/** Uses the guest of the stay, never the optional invoice recipient. */
+export function invoiceServiceDescription(stay: InvoiceStay) {
+  const text = (value: string | null) => value?.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim() || "Não informado na origem";
+  const date = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split("-").reverse().join("/") : "Não informado na origem";
+  return `Serviços de hospedagem da reserva ${text(stay.reference)}, incluindo extras e consumo da estadia. Hóspede: ${text(stay.primaryGuestName)}; Check-in: ${date(stay.checkInDate)}; Check-out: ${date(stay.checkOutDate)}; Canal da reserva: ${text(stay.originName)}.`;
+}
+/** Missing checkout time is conservative: eligibility starts the next day. */
+export function invoiceCheckoutPassed(date: string, time: string | null, now = new Date()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const parsed = new Date(`${date}T12:00:00Z`);
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0,10)!==date) return false;
+  const checkoutTime = time && /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(time)
+    ? (time.length === 5 ? `${time}:00` : time) : "23:59:59";
+  return now.getTime() > Date.parse(`${date}T${checkoutTime}-03:00`);
+}
+export function parseRecipient(input: unknown): Recipient | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const row = input as Record<string, unknown>;
+  if (![row.document, row.name, row.email].every(v => typeof v === "string")) return null;
+  const document = (row.document as string).replace(/[.\-\/\s]/g, "");
+  const name = (row.name as string).trim(); const email = (row.email as string).trim();
+  if (!document && !name && !email) return { document: "", name: "", email: "" };
+  if (!validTaxDocument(document) || name.length < 2 || name.length > 150 || /[\x00-\x1f]/.test(name)
+    || email.length > 80 || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return null;
+  return { document, name, email };
+}
+export function validTaxDocument(value: string) {
+  if (!/^(\d{11}|\d{14})$/.test(value) || /^(\d)\1+$/.test(value)) return false;
+  const digits = [...value].map(Number);
+  const calculate = (length: number) => {
+    const weights = value.length === 11 ? Array.from({length}, (_, i) => length + 1 - i)
+      : Array.from({length}, (_, i) => (length - 1 - i) % 8 + 2);
+    const remainder = digits.slice(0, length).reduce((sum, n, i) => sum + n * weights[i], 0) % 11;
+    return remainder < 2 ? 0 : 11 - remainder;
+  };
+  return calculate(value.length - 2) === digits.at(-2) && calculate(value.length - 1) === digits.at(-1);
+}
+export function invoiceLabel(invoice: InvoiceSummary | undefined, available = true, totalCents?: number) {
+  if (!available) return "Fiscal indisponível";
+  if (!invoice) return "Sem nota vinculada";
+  if (invoice.status === "cancelled") return `NFS-e ${invoice.number} cancelada`;
+  if (invoice.status === "issued") return invoice.scope !== "total" || (totalCents !== undefined && invoice.amount_cents !== totalCents)
+    ? `NFS-e ${invoice.number} · conferir diferença` : `NFS-e ${invoice.number} emitida`;
+  return { draft: "Nota preparada", submitting: "Emissão em consulta", unknown: "Emissão em consulta", rejected: "Nota rejeitada" }[invoice.status];
+}

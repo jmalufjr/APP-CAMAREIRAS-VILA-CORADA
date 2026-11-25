@@ -1,0 +1,224 @@
+import "server-only";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
+import { getStaysHospitalitySnapshot, getStaysReservationDetail } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
+import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server";
+import { listStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
+import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
+import type { InvoiceSummary, Recipient } from "./invoice";
+import { invoiceCheckoutPassed, invoiceServiceDescription } from "./invoice";
+import { parseInvoiceParticipants, type InvoiceParticipants } from "./invoice-participants";
+import type { DpsInput } from "./invoice-transport.server";
+import type { SessionIdentity } from "@/gestao/lib/auth/session-auth.server";
+import { effectivePageAccess } from "@/gestao/lib/auth/app-access";
+
+const columns = "id,reservation_external_id,status,revision,amount_cents,number,scope,updated_at";
+type Payload = { recipient: Recipient; description: string; competence: string; signedXml?: string;
+  response?: unknown; note?: {xml:string;number:string;key:string}; cancellation?: {xml:string;event:number} };
+type InvoiceRow = InvoiceSummary & { property_id: string; snapshot_hash: string; sealed_payload: string; dps_number: number };
+async function context() {
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) throw new Error("FISCAL_UNAVAILABLE");
+  const db = createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY,{db: { schema: "gestao" }, auth:{persistSession:false,autoRefreshToken:false}});
+  const {data,error} = await db.from("properties").select("id").eq("name","Vila Corada").single();
+  if (error || !data) throw new Error("FISCAL_UNAVAILABLE");
+  return {db,property:data.id as string};
+}
+function key() {
+  const value = Buffer.from(process.env.FISCAL_ISSUANCE_KEY_BASE64 ?? "","base64");
+  if (value.length !== 32) throw new Error("FISCAL_KEY_MISSING"); return value;
+}
+export function sealFiscalPayload(payload: Payload, scope: string) {
+  const iv = randomBytes(12); const cipher = createCipheriv("aes-256-gcm",key(),iv);
+  cipher.setAAD(Buffer.from(scope));
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(payload),"utf8"),cipher.final()]);
+  return Buffer.concat([iv,cipher.getAuthTag(),encrypted]).toString("base64");
+}
+function unseal(row: Pick<InvoiceRow,"sealed_payload"|"property_id"|"reservation_external_id">): Payload {
+  const value = Buffer.from(row.sealed_payload,"base64");
+  const cipher = createDecipheriv("aes-256-gcm",key(),value.subarray(0,12));
+  cipher.setAAD(Buffer.from(`${row.property_id}:${row.reservation_external_id}`)); cipher.setAuthTag(value.subarray(12,28));
+  return JSON.parse(Buffer.concat([cipher.update(value.subarray(28)),cipher.final()]).toString("utf8"));
+}
+/** Read only a selected historical note's sealed XML; missing or invalid notes stay unavailable. */
+export function archivedInvoiceParticipants(row: Pick<InvoiceRow,"sealed_payload"|"property_id"|"reservation_external_id">): InvoiceParticipants | null {
+  try {
+    const note = unseal(row).note;
+    return note ? parseInvoiceParticipants(note.xml,note.key) : null;
+  } catch {
+    return null;
+  }
+}
+export function issuanceConfigured() { return !!(process.env.FISCAL_NFSE_PFX_BASE64 && process.env.FISCAL_NFSE_PFX_PASSPHRASE && process.env.FISCAL_ISSUANCE_KEY_BASE64 && process.env.FISCAL_NFSE_ISSUANCE_ENABLED === "true"); }
+export async function listInvoices(ids?: readonly string[]) {
+  const invoices = new Map<string, InvoiceSummary>();
+  try {
+    const {db,property} = await context();
+    if (ids) {
+      for (let start=0; start<ids.length; start+=150) {
+        const {data,error} = await db.from("reservation_invoices").select(columns).eq("property_id",property).in("reservation_external_id",ids.slice(start,start+150));
+        if (error) throw error;
+        for (const row of data ?? []) invoices.set(row.reservation_external_id,row as InvoiceSummary);
+      }
+    } else {
+      for (let start=0; ;start+=500) {
+        const {data,error} = await db.from("reservation_invoices").select(columns).eq("property_id",property).order("id").range(start,start+499);
+        if (error) throw error;
+        for (const row of data ?? []) invoices.set(row.reservation_external_id,row as InvoiceSummary);
+        if (!data || data.length<500) break;
+      }
+    }
+    return {available:true,invoices};
+  } catch { return {available:false,invoices:new Map<string,InvoiceSummary>()}; }
+}
+export async function invoiceSource(reference: string) {
+  const source = await getStaysHospitalitySnapshot();
+  if (source.state !== "connected" || !source.complete) throw new Error("SOURCE_UNAVAILABLE");
+  const listed = source.reservations.find(r => r.reference === reference);
+  if (!listed) throw new Error("RESERVATION_NOT_FOUND");
+  const detail = await getStaysReservationDetail(reference,process.env,listed);
+  if (detail.state!=="connected" || detail.detail.externalId!==listed.externalId) throw new Error("SOURCE_UNAVAILABLE");
+  const reservation=detail.detail;
+  const [prices,charges] = await Promise.all([listPriceBooks([reservation.externalId]),listStayCharges(reservation.externalId)]);
+  const financial = reservationFinancialSnapshot(reservation,charges.state === "connected" ? charges.charges : [],[],prices,charges.state === "connected");
+  if (!financial.pricesAvailable || !financial.chargesAvailable || financial.stale || reservation.currency !== "BRL"
+    || !["reserved","booked","contract"].includes(reservation.status) || financial.summary.totalCents < 1) throw new Error("TOTAL_UNAVAILABLE");
+  // Match the reservation header, including the already-loaded Stays client fallback.
+  // The optional fiscal recipient must never replace the guest of the stay.
+  const description = invoiceServiceDescription({...reservation, primaryGuestName:
+    reservation.client?.name ?? reservation.primaryGuestName ?? reservation.guestsList?.find(guest=>guest.primary)?.name ?? null});
+  const payload = {reservation:reservation.externalId,description,checkIn:reservation.checkInDate,checkout:reservation.checkOutDate,checkoutTime:reservation.checkOutTime,
+    book:financial.book,charges:(charges.state === "connected" ? charges.charges : []).filter(c => c.status === "active" && c.kind === "consumption").map(c => ({id:c.id,revision:c.revision,amount:c.amountCents})).sort((a,b)=>a.id.localeCompare(b.id)),total:financial.summary.totalCents};
+  const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  return {reservation,financial,hash,description};
+}
+async function getRow(reference: string) {
+  const current = await invoiceSource(reference); const {db,property} = await context();
+  const {data,error} = await db.from("reservation_invoices").select("*").eq("property_id",property).eq("reservation_external_id",current.reservation.externalId).maybeSingle();
+  if (error) throw new Error("FISCAL_UNAVAILABLE");
+  return {current,db,property,row:data as InvoiceRow|null};
+}
+export async function getInvoiceEditor(reference: string) {
+  const {current,row,db,property} = await getRow(reference);
+  const history = row ? await db.from("reservation_invoice_events").select("number,status,created_at").eq("property_id",property).eq("invoice_id",row.id).in("status",["issued","cancelled"]).order("revision",{ascending:false}).limit(20) : null;
+  return {current,invoice:row ? {id:row.id,status:row.status,revision:row.revision,amount_cents:row.amount_cents,number:row.number,scope:row.scope} : null,
+    recipient:row ? unseal(row).recipient : {document:"",name:"",email:""}, changed:!!row && ["draft","rejected"].includes(row.status) && row.snapshot_hash!==current.hash,history:history?.data??[]};
+}
+export async function prepareInvoice(reference: string, recipient: Recipient, expectedRevision: number, actor: string) {
+  const {current,db,property,row} = await getRow(reference);
+  if (row && (!["draft","rejected","cancelled"].includes(row.status) || row.revision!==expectedRevision)) throw new Error("INVOICE_LOCKED");
+  if (!row && expectedRevision!==0) throw new Error("INVOICE_CHANGED");
+  const description = current.description;
+  const changes = {status:"draft",number:null,revision:(row?.revision ?? 0)+1,amount_cents:current.financial.summary.totalCents,snapshot_hash:current.hash,actor,
+    sealed_payload:sealFiscalPayload({recipient,description,competence:current.reservation.checkOutDate},`${property}:${current.reservation.externalId}`)};
+  const result = row ? await db.from("reservation_invoices").update(changes).eq("property_id",property).eq("id",row.id).eq("revision",row.revision).select("id").single()
+    : await db.from("reservation_invoices").insert({...changes,property_id:property,reservation_external_id:current.reservation.externalId}).select("id").single();
+  if (result.error || !result.data) throw new Error("INVOICE_CHANGED");
+}
+async function transition(row: InvoiceRow, status: InvoiceSummary["status"], payload: Payload, actor: string, number: string|null = null) {
+  const {db,property} = await context();
+  if (row.property_id!==property) throw new Error("FISCAL_SCOPE_INVALID");
+  const {data,error} = await db.from("reservation_invoices").update({status,revision:row.revision+1,actor,number,
+    sealed_payload:sealFiscalPayload(payload,`${property}:${row.reservation_external_id}`)})
+    .eq("property_id",property).eq("id",row.id).eq("revision",row.revision).eq("status",row.status).select("*").single();
+  if (error || !data) throw new Error("INVOICE_CHANGED"); return data as InvoiceRow;
+}
+function expected(row: InvoiceRow,payload: Payload): DpsInput { return {dpsNumber:row.dps_number,amountCents:row.amount_cents,competence:payload.competence,description:payload.description,recipient:payload.recipient}; }
+async function readback(row: InvoiceRow,payload: Payload,actor: string) {
+  const {dpsId,fiscalRequest,verifyIssuedXml}=await import("./invoice-transport.server");
+  const lookup = await fiscalRequest(`/dps/${dpsId(row.dps_number)}`);
+  if (lookup.status===404) return false;
+  if (lookup.status!==200 || lookup.data.tipoAmbiente!==1 || typeof lookup.data.chaveAcesso!=="string" || !/^\d{50}$/.test(lookup.data.chaveAcesso)) throw new Error("READBACK_UNAVAILABLE");
+  const note = await fiscalRequest(`/nfse/${lookup.data.chaveAcesso}`);
+  if (note.status!==200) throw new Error("READBACK_UNAVAILABLE");
+  const verified = verifyIssuedXml(note.data.nfseXmlGZipB64,lookup.data.chaveAcesso,expected(row,payload));
+  await transition(row,"issued",{...payload,note:verified},actor,verified.number); return true;
+}
+export async function authorizeInvoice(reference: string,revision: number,actor: string) {
+  if (!issuanceConfigured()) throw new Error("CERTIFICATE_MISSING");
+  const {current,row} = await getRow(reference);
+  if (!row || row.status!=="draft" || row.revision!==revision) throw new Error("INVOICE_CHANGED");
+  if (row.snapshot_hash!==current.hash || row.amount_cents!==current.financial.summary.totalCents) throw new Error("TOTAL_CHANGED");
+  if (!invoiceCheckoutPassed(current.reservation.checkOutDate,current.reservation.checkOutTime)) throw new Error("CHECKOUT_REQUIRED");
+  const {signDps,fiscalRequest}=await import("./invoice-transport.server");
+  const payload = unseal(row); payload.signedXml = signDps(expected(row,payload));
+  // Atomic compare-and-swap BEFORE any network call. Only the winner can POST.
+  const claimed = await transition(row,"submitting",payload,actor);
+  try {
+    if (await readback(claimed,payload,actor)) return;
+    const result = await fiscalRequest("/nfse",payload.signedXml); payload.response = result;
+    if (await readback(claimed,payload,actor)) return;
+    // Only a definitive business rejection plus DPS 404 permits correction.
+    const rejected = result.status===400 && Array.isArray(result.data.erros) && result.data.erros.length>0;
+    await transition(claimed,rejected ? "rejected":"unknown",payload,actor);
+  } catch {
+    // A response may have been lost after issuance. Never retry POST here.
+    await transition(claimed,"unknown",payload,actor).catch(() => undefined);
+  }
+}
+export async function checkInvoice(reference: string, actor: string, invoiceId?: string) {
+  // Status belongs to the archived note, not to current Stays prices/availability.
+  let row: InvoiceRow|null;
+  if (invoiceId) {
+    if (!/^[0-9a-f-]{36}$/i.test(invoiceId)) throw new Error("INVALID_INPUT");
+    const {db,property}=await context();
+    const result=await db.from("reservation_invoices").select("*").eq("property_id",property).eq("id",invoiceId).maybeSingle();
+    if(result.error)throw new Error("FISCAL_UNAVAILABLE");
+    row=result.data as InvoiceRow|null;
+    if(row&&row.property_id!==property)throw new Error("FISCAL_SCOPE_INVALID");
+  } else ({row}=await getRow(reference));
+  if(row?.status==="cancelled")return {status:"cancelled" as const,checkedAt:new Date().toISOString()};
+  if (row?.status === "issued") {
+    const {fiscalRequest,verifyCancellation}=await import("./invoice-transport.server");
+    const payload=unseal(row);
+    if (!payload.note) throw new Error("INVOICE_CHANGED");
+    const response=await fiscalRequest(`/nfse/${payload.note.key}/eventos/101101/1`);
+    if (response.status===404) return {status:"no_cancellation" as const,checkedAt:new Date().toISOString()};
+    if (response.status!==200) throw new Error("READBACK_UNAVAILABLE");
+    const cancellation=verifyCancellation(response.data,payload.note.key);
+    await transition(row,"cancelled",{...payload,cancellation},actor,row.number);
+    return {status:"cancelled" as const,checkedAt:new Date().toISOString()};
+  }
+  if (!row || !["unknown","submitting"].includes(row.status)) throw new Error("INVOICE_CHANGED");
+  if (!await readback(row,unseal(row),actor)) throw new Error("READBACK_PENDING");
+  return {status:"issued" as const,checkedAt:new Date().toISOString()};
+}
+
+/** Read-only PDF access is independent of Stays availability and present-day prices. */
+export async function getInvoicePdfSource(id:string, identity:SessionIdentity, requestedNumber?:string) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) return null;
+  if (!identity.pageAccess.some(page=>page==="reservations"||page==="fiscal_documents")) throw new Error("FISCAL_FORBIDDEN");
+  const {db,property}=await context();
+  const fallback=process.env.APP_ACCESS_ENABLED==="true" && identity.username.toLowerCase()===process.env.APP_ACCESS_USERNAME?.trim().toLowerCase();
+  if(!fallback){
+    const {data:user,error}=await db.from("app_users").select("role,is_active,page_access").eq("property_id",property).eq("username_normalized",identity.username.toLowerCase()).maybeSingle();
+    if(error||!user?.is_active||!["administrator","operator","viewer"].includes(user.role)
+      ||!effectivePageAccess(user.role,user.page_access??[]).some(page=>page==="reservations"||page==="fiscal_documents")) throw new Error("FISCAL_FORBIDDEN");
+  }
+  const {data,error}=await db.from("reservation_invoices").select("*").eq("property_id",property).eq("id",id).maybeSingle();
+  if(error)throw new Error("FISCAL_UNAVAILABLE");
+  let row=data as InvoiceRow|null;
+  if(!row)return null;
+  if(row.property_id!==property)throw new Error("FISCAL_FORBIDDEN");
+  if(requestedNumber){
+    if(!/^\d{1,20}$/.test(requestedNumber))return null;
+    // Select the latest event for THIS original, never an earlier 'issued' event
+    // when a cancellation exists. Re-preparation must not erase PDF access.
+    if(row.number!==requestedNumber){
+      const historical=await db.from("reservation_invoice_events").select("*").eq("property_id",property).eq("invoice_id",row.id)
+        .eq("number",requestedNumber).in("status",["issued","cancelled"]).order("revision",{ascending:false}).limit(1).maybeSingle();
+      if(historical.error)throw new Error("FISCAL_UNAVAILABLE");
+      if(!historical.data)return null;
+      if(historical.data.property_id!==property||historical.data.invoice_id!==row.id||historical.data.number!==requestedNumber)throw new Error("FISCAL_FORBIDDEN");
+      row={...row,...historical.data,id:row.id,reservation_external_id:row.reservation_external_id} as InvoiceRow;
+    }
+  }
+  if(!["issued","cancelled"].includes(row.status))return null;
+  const payload=unseal(row);
+  if(!payload.note || payload.note.number!==row.number)throw new Error("FISCAL_PDF_INVALID");
+  // The archive is authenticated by AES-GCM; recheck its fiscal identity/amount as well.
+  const {gzipSync}=await import("node:zlib");
+  const {verifyIssuedXml}=await import("./invoice-transport.server");
+  const note=verifyIssuedXml(gzipSync(payload.note.xml).toString("base64"),payload.note.key,expected(row,payload));
+  if(row.status==="cancelled" && payload.cancellation?.event!==101101)throw new Error("FISCAL_PDF_INVALID");
+  return {xml:note.xml,key:note.key,number:note.number,cancelled:row.status==="cancelled"};
+}

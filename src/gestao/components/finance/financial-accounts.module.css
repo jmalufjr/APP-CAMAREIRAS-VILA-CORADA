@@ -1,0 +1,67 @@
+.workspace { max-width: 1320px; margin: 0 auto; padding: 28px clamp(16px, 3vw, 40px) 64px; color: #28242a; }
+.heading, .detailHeading, .movementHeading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.heading { padding-bottom: 26px; border-bottom: 1px solid #e9e2df; }
+.heading p, .detailHeading p { margin: 0 0 8px; color: #8b615f; font-size: 11px; font-weight: 800; letter-spacing: .15em; }
+.heading h1 { margin: 0 0 8px; font: 600 clamp(30px, 3vw, 42px)/1.12 Georgia, serif; }
+.heading span, .detailHeading span, .movementHeading p { color: #6d6263; line-height: 1.5; }
+.heading button, .empty button, .form footer button[type="submit"] { background: #6d2f3e; border: 1px solid #6d2f3e; color: white; border-radius: 12px; padding: 12px 18px; font-weight: 700; cursor: pointer; min-height: 44px; }
+.heading button:disabled { opacity: .55; cursor: not-allowed; }
+.notice { margin: 20px 0 24px; padding: 14px 18px; border: 1px solid #e6ded8; border-left: 4px solid #ba9363; border-radius: 12px; background: #faf7f2; color: #554a49; line-height: 1.5; }
+.layout { display: grid; grid-template-columns: minmax(240px, 310px) minmax(0, 1fr); gap: 20px; align-items: start; }
+.accountList { display: grid; gap: 8px; }
+.accountList a { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center; padding: 18px; border: 1px solid #e9e2df; border-radius: 16px; background: white; text-decoration: none; color: inherit; min-height: 82px; }
+.accountList a.selected { border-color: #8f5962; box-shadow: 0 0 0 2px #f1e2e5; }
+.accountList a.bbAccount { border-color: #d9ddeb; border-left: 4px solid #465eff; background: linear-gradient(135deg, #fff 72%, #fffde7); }
+.accountList a.bbAccount.selected { border-color: #465eff; box-shadow: 0 0 0 2px #e2e7ff; }
+.accountIdentity { display: flex; flex: 1 1 150px; align-items: center; gap: 11px; min-width: 0; }
+.accountText { display: grid; gap: 4px; min-width: 0; }
+.bbSymbol { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: 11px; background: #fcfc30; }
+.bbSymbol img, .bbLogo img, .bankSelected img { display: block; object-fit: contain; }
+.bbLogo { margin-bottom: 14px; }
+.accountList b { overflow-wrap: anywhere; }
+.accountList small { color: #736a68; }
+.accountList strong { margin-left: auto; white-space: nowrap; color: #6d2f3e; font-variant-numeric: tabular-nums; }
+.detail { background: white; border: 1px solid #e9e2df; border-radius: 20px; padding: clamp(18px, 2vw, 28px); box-shadow: 0 12px 40px #2d1e1810; min-width: 0; }
+.detailHeading h2 { margin: 0 0 6px; font-size: 24px; }
+.detailHeading button, .form footer button[type="button"] { min-height: 44px; padding: 10px 16px; border: 1px solid #cbbab7; color: #5d323d; border-radius: 11px; background: white; font-weight: 700; cursor: pointer; }
+.balance { margin: 24px 0; padding: 24px; border-radius: 16px; background: linear-gradient(120deg, #552937, #793f4d); color: white; display: grid; gap: 8px; }
+.balance span { font-size: 13px; opacity: .84; }
+.balance strong { font-size: clamp(28px, 3vw, 38px); font-weight: 700; font-variant-numeric: tabular-nums; }
+.balance small { opacity: .85; }
+.movementHeading { align-items: center; padding-bottom: 12px; }
+.movementHeading h3 { margin: 0; font-size: 19px; }
+.movementHeading p { margin: 4px 0 0; font-size: 13px; }
+.movementHeading a, .movements a { color: #6d2f3e; font-weight: 700; }
+.movements article { border-top: 1px solid #eee8e4; display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 16px 0; }
+.movements article > div { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.movements small { flex-basis: 100%; color: #706664; }
+.movements strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.credit, .reverse { font-size: 11px; text-transform: uppercase; font-weight: 800; border-radius: 100px; padding: 5px 9px; }
+.credit { color: #17634a; background: #e6f4eb; }
+.reverse { color: #824b24; background: #faf0df; }
+.empty { padding: 32px; border: 1px dashed #cdbfbb; border-radius: 16px; text-align: center; background: white; }
+.empty h2 { margin: 0 0 8px; }
+.noMovements { padding: 24px; color: #6d6263; background: #faf7f5; border-radius: 12px; }
+.form { padding: 4px 20px 20px; }
+.form > p { color: #675d5a; line-height: 1.5; }
+.form .formError { padding: 10px 12px; border: 1px solid #e9b6bc; border-radius: 10px; background: #fff3f3; color: #842735; font-weight: 650; }
+.formGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; }
+.formGrid label { display: grid; gap: 7px; font-size: 13px; font-weight: 700; }
+.bankChoice { grid-column: 1 / -1; }
+.bankSuggestion, .bankSelected { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; padding: 10px 14px; border: 1px solid #d6dcf3; border-radius: 12px; background: #f7f8ff; color: #24326d; text-align: left; }
+.bankSuggestion { cursor: pointer; font-family: inherit; font-size: 14px; font-weight: 700; line-height: 1.35; }
+.bankSuggestion:hover { border-color: #465eff; background: #f0f3ff; }
+.bankSuggestion span:last-child { display: grid; gap: 2px; }
+.bankSuggestion small { color: #505c88; font-weight: 500; }
+.bankSelected { flex-wrap: wrap; background: #fffde8; border-color: #e9e5a0; }
+.bankSelected span { color: #39415a; font-size: 13px; }
+.formGrid input, .formGrid select { width: 100%; min-width: 0; min-height: 44px; border: 1px solid #cfc3c0; border-radius: 10px; padding: 10px 12px; background: white; color: #28242a; font: inherit; }
+.formGrid :is(input, select):focus-visible, .workspace :is(a, button):focus-visible { outline: 3px solid #af7c54; outline-offset: 2px; }
+.wide { grid-column: 1 / -1; }
+.formGrid .checkbox { display: flex; align-items: center; grid-column: 1 / -1; }
+.checkbox input { width: 20px; min-height: 20px; }
+.form footer { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 24px; }
+.form footer > div { display: flex; gap: 9px; }
+.form footer span { color: #9a2c37; font-size: 13px; }
+@media (max-width: 850px) { .layout { grid-template-columns: 1fr; } .accountList { grid-auto-flow: column; grid-auto-columns: minmax(230px, 1fr); overflow-x: auto; padding-bottom: 6px; } }
+@media (max-width: 600px) { .workspace { padding-top: 18px; } .heading, .detailHeading, .movementHeading { flex-direction: column; } .heading button, .detailHeading button { width: 100%; } .formGrid { grid-template-columns: 1fr; } .form footer { align-items: stretch; flex-direction: column; } .form footer > div { justify-content: stretch; } .form footer button { flex: 1; } }
