@@ -278,7 +278,8 @@ export async function synchronizeStaysReservationTransactions(items: readonly St
       const { error } = await client.from("reservation_transactions").upsert(batch, { onConflict: "property_id,source_key", ignoreDuplicates: true });
       if (!error) continue;
       await Promise.all(batch.map(async (row) => {
-        const isolated = await client.from("reservation_transactions").upsert(row, { onConflict: "property_id,source_key", ignoreDuplicates: true });
+        // O tipo da linha e uma uniao (origem do vencimento); a conversao so satisfaz a tipagem do cliente, o conteudo enviado e o mesmo.
+        const isolated = await client.from("reservation_transactions").upsert(row as Record<string, unknown>, { onConflict: "property_id,source_key", ignoreDuplicates: true });
         if (isolated.error) console.error("STAYS_TRANSACTION_SYNC_ITEM_FAILED", isolated.error.code ?? "UNKNOWN");
       }));
     }
