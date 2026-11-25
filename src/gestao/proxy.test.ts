@@ -71,6 +71,30 @@ describe("proxy de sessão da área /gestao", () => {
     }
   });
 
+  it("endereço codificado com %XX passa pelo mesmo controle: sem sessão não abre página nem API", async () => {
+    process.env.VERCEL_ENV = "production";
+    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
+    const encoded = (path: string, token?: string) => new NextRequest(`${ORIGIN}${path}`, {
+      headers: token ? { cookie: `${SESSION_COOKIE}=${token}`, "x-vila-real-data-authorized": "1" } : { "x-vila-real-data-authorized": "1" },
+    });
+    for (const path of ["/%67estao/reservas", "/gestao%2Freservas", "/gest%61o/fiscal/notas", "/gestao/%72eservas"]) {
+      const page = gestaoProxy(encoded(path));
+      expect(page.status).toBe(307);
+      expect(page.headers.get("location")).toBe(`${ORIGIN}/gestao/login`);
+    }
+    for (const path of ["/%67estao/api/lotes", "/gestao%2Fapi%2Flotes", "/gestao/%61pi/users"]) {
+      const api = gestaoProxy(encoded(path));
+      expect(api.status).toBe(401);
+      await expect(api.json()).resolves.toEqual({ error: "Não autenticado." });
+    }
+    // a permissão por página vale para o caminho decodificado: quem não tem "usuários" não entra por /%75suarios
+    const limited = createSessionToken(process.env.APP_SESSION_SECRET, { username: "operador", pageAccess: ["reservations"] });
+    expect(gestaoProxy(encoded("/gestao/%75suarios", limited)).status).toBe(303);
+    expect(gestaoProxy(encoded("/%67estao/api/users", limited)).status).toBe(403);
+    vi.stubEnv("GESTAO_ENABLED", "false");
+    expect(gestaoProxy(encoded("/%67estao/reservas")).status).toBe(404);
+  });
+
   it("autoriza páginas, assets protegidos e 404 somente com sessão válida", () => {
     process.env.VERCEL_ENV = "production";
     process.env.APP_SESSION_SECRET = "synthetic-session-secret";

@@ -39,6 +39,26 @@ describe("helper de caminho da area /gestao", () => {
     expect(isGestaoPath("/Gestao")).toBe(false);
   });
 
+  it("endereco codificado com %XX tambem e reconhecido como a area", () => {
+    for (const real of ["/%67estao", "/%67estao/reservas", "/gest%61o/api/lotes", "/gestao%2Freservas", "/gestao%2freservas", "/%67%65%73%74%61%6f/x"]) {
+      expect(isGestaoPath(real)).toBe(true);
+    }
+    expect(stripGestaoPath("/%67estao")).toBe("/");
+    expect(stripGestaoPath("/%67estao/reservas")).toBe("/reservas");
+    expect(stripGestaoPath("/gestao%2Fapi%2Flotes")).toBe("/api/lotes");
+    expect(stripGestaoPath("/gestao/reservas/ABC%20D")).toBe("/reservas/ABC D");
+    // fora da area continua fora, e o caminho volta como veio
+    expect(isGestaoPath("/%67estaoX")).toBe(false);
+    expect(isGestaoPath("/dashboard%2Fgestao")).toBe(false);
+    expect(isGestaoPath("/GESTAO/reservas")).toBe(false);
+    expect(stripGestaoPath("/dash%62oard")).toBe("/dash%62oard");
+    // codificacao dupla nao e desfeita duas vezes; sequencia malformada nao lanca erro
+    expect(isGestaoPath("/%2567estao")).toBe(false);
+    expect(isGestaoPath("/gestao/%E0%A4%A")).toBe(true);
+    expect(isGestaoPath("/%67estao/%E0%A4%A")).toBe(true);
+    expect(isGestaoPath("/%")).toBe(false);
+  });
+
   it("ida e volta preserva o caminho interno, com e sem query", () => {
     for (const interno of ["/", "/reservas", "/reservas/ABC-1", "/api/fiscal/sync", "/consumo?mes=2026-11"]) {
       expect(stripGestaoPath(gestaoPath(interno))).toBe(interno);
