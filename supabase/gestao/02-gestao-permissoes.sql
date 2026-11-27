@@ -5,6 +5,24 @@
 -- 4 de sequence e 41 de funcao (as 7 funcoes sem GRANT sao internas: so rodam por gatilho ou por outra funcao).
 -- No fim, quatro REVOKE fecham tudo para PUBLIC, anon e authenticated. NUNCA conceder USAGE em gestao a anon/authenticated.
 -- Nao ha ALTER DEFAULT PRIVILEGES: objeto novo em gestao nasce sem acesso para ninguem alem do dono.
+-- Os 4 enums ficam com o USAGE padrao de PUBLIC, como na origem: sem USAGE no schema ninguem os alcanca (o 03 confere).
+-- Primeiro bloco: guarda de banco certo e de "mesma transacao do 01". Ultimo bloco: aborta a transacao inteira se o
+-- texto das funcoes nao entrou byte a byte (por exemplo, arquivo aplicado com fim de linha do Windows).
+do $guarda$
+begin
+  -- guarda de banco certo (so leitura de catalogo): este arquivo nunca roda no banco do sistema de origem
+  if to_regclass('public.ota_settlement_batches') is not null or to_regclass('public.profiles') is null then
+    raise exception 'GESTAO_BANCO_ERRADO (02): este nao e um banco do sistema hospedeiro; nada foi feito';
+  end if;
+  if to_regclass('public.room_bills') is null and coalesce(current_setting('gestao.guarda_sem_room_bills', true), '') <> 'sim' then
+    raise exception 'GESTAO_BANCO_ERRADO (02): falta a tabela room_bills do sistema hospedeiro; nada foi feito (em banco de estrutura antiga: set local gestao.guarda_sem_room_bills = ''sim'' na mesma transacao)';
+  end if;
+  if coalesce(current_setting('gestao.transacao_do_01_e_02', true), '') <> 'aberta' then
+    raise exception 'GESTAO_02_FORA_DA_TRANSACAO_DO_01: o 02 so roda na mesma transacao do 01 (begin; 01; 02; commit;); nada foi concedido';
+  end if;
+end
+$guarda$;
+
 grant usage on schema gestao to service_role;
 
 
@@ -183,3 +201,20 @@ revoke all on all tables in schema gestao from public, anon, authenticated;
 revoke all on all sequences in schema gestao from public, anon, authenticated;
 revoke all on all functions in schema gestao from public, anon, authenticated;
 revoke all on schema gestao from public, anon, authenticated;
+
+do $guarda$
+declare
+  v_com_cr bigint;
+  v_md5 text;
+begin
+  select count(*) filter (where position(chr(13) in p.prosrc) > 0), md5(string_agg(md5(p.prosrc), '' order by p.proname))
+    into v_com_cr, v_md5
+  from pg_proc p where p.pronamespace = 'gestao'::regnamespace;
+  if v_com_cr > 0 then
+    raise exception 'GESTAO_02_FIM_DE_LINHA: % funcao(oes) entraram com CR (fim de linha do Windows); transacao abortada, nada foi criado. Aplicar o conteudo do git, conferido por SHA-256', v_com_cr;
+  end if;
+  if v_md5 is distinct from 'ebd60fc0de566b95cb304f4615cbdd24' then
+    raise exception 'GESTAO_02_FUNCOES_DIFERENTES: o texto das funcoes nao e o do arquivo gerado (md5 %); transacao abortada, nada foi criado', v_md5;
+  end if;
+end
+$guarda$;

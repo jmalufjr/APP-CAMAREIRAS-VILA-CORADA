@@ -5,21 +5,35 @@
 -- (55 chaves estrangeiras), 107 indices, 48 funcoes (41 security definer), 19 gatilhos, RLS ligado nas 38 tabelas, 0 politicas.
 -- Nao cria nada fora de gestao, nao concede nada a ninguem (os privilegios estao no 02) e nao copia dado nenhum.
 --
--- COMO APLICAR: 01 e 02 juntos, em UMA transacao (begin; ... commit;), depois do 00 e com a guarda de banco certo
--- no comeco da transacao (ver README.md). Fora de transacao este arquivo aborta no primeiro bloco.
--- A primeira linha de DDL e "create schema gestao" SEM "if not exists": se o schema ja existir, falha de proposito.
+-- COMO APLICAR: 01 e 02 juntos, em UMA transacao (begin; ... commit;), depois do 00 (ver README.md).
+-- O primeiro bloco abaixo e a guarda, e e ele que cria o schema: confere o banco (sentinela), a transacao aberta e o papel,
+-- e so entao roda "create schema gestao" SEM "if not exists" (se o schema ja existir, falha de proposito). Se a guarda
+-- abortar, o schema nao e criado e todos os comandos seguintes falham por falta dele, mesmo num cliente que nao para no erro.
+set local client_encoding = 'UTF8';
 set local check_function_bodies = false;
 set local search_path = '';
+set local gestao.transacao_do_01_e_02 = 'aberta';
 
 do $guarda$
 begin
-  if current_setting('check_function_bodies') <> 'off' then
-    raise exception 'GESTAO_01_FORA_DE_TRANSACAO: aplicar 01 e 02 dentro de uma unica transacao (begin; ... commit;)';
+  -- guarda de banco certo (so leitura de catalogo): este arquivo nunca roda no banco do sistema de origem
+  if to_regclass('public.ota_settlement_batches') is not null or to_regclass('public.profiles') is null then
+    raise exception 'GESTAO_BANCO_ERRADO (01): este nao e um banco do sistema hospedeiro; nada foi feito';
   end if;
+  if to_regclass('public.room_bills') is null and coalesce(current_setting('gestao.guarda_sem_room_bills', true), '') <> 'sim' then
+    raise exception 'GESTAO_BANCO_ERRADO (01): falta a tabela room_bills do sistema hospedeiro; nada foi feito (em banco de estrutura antiga: set local gestao.guarda_sem_room_bills = ''sim'' na mesma transacao)';
+  end if;
+  -- fora de transacao o "set local" acima nao vale: a marca nao chega aqui
+  if coalesce(current_setting('gestao.transacao_do_01_e_02', true), '') <> 'aberta' or current_setting('check_function_bodies') <> 'off' then
+    raise exception 'GESTAO_01_FORA_DE_TRANSACAO: aplicar 01 e 02 dentro de uma unica transacao (begin; ... commit;); nada foi criado';
+  end if;
+  -- o arquivo nao troca o dono de nada: o dono de tudo e quem executa, e tem de ser o mesmo do sistema de origem
+  if current_user <> 'postgres' then
+    raise exception 'GESTAO_01_PAPEL_ERRADO: a sessao esta como %, e o dono do schema tem de ser postgres; nada foi criado', current_user;
+  end if;
+  execute 'create schema gestao';
 end
 $guarda$;
-
-create schema gestao;
 
 comment on schema gestao is 'Area Gestao. Origem: vila-corada@00ec988. Nunca conceder USAGE a anon/authenticated.';
 

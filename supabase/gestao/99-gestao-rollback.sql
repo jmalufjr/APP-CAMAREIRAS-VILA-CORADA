@@ -1,12 +1,13 @@
 -- 99-gestao-rollback.sql
--- Area Gestao: DESFAZ o 01 e o 02 (apaga o schema "gestao" inteiro). Rodar em UMA transacao.
+-- Area Gestao: DESFAZ o 01 e o 02 (apaga o schema "gestao" inteiro).
 -- ARQUIVO GERADO por migracao/tools/gerar-baseline.mjs. Nao editar a mao.
 -- ATENCAO: depois da carga de dados este arquivo apagaria os dados da area. Por isso a guarda abaixo recusa quando
 -- alguma tabela de gestao tem linhas; so passa com  set local gestao.rollback_com_dados = 'sim';  na mesma transacao,
 -- decisao que exige autorizacao escrita. Antes de rodar: tirar gestao de "Exposed schemas" da Data API, se ja estiver la.
 -- Passo 1: lista o que existe FORA de gestao e depende de algo de gestao. Tem de voltar vazio.
--- Passo 2: guarda. Aborta se o passo 1 nao for vazio ou se houver dados.
--- Passo 3: o unico comando destrutivo. Cita o schema por extenso e so alcanca gestao.
+-- Passo 2: UM bloco so, que e um unico comando: guarda de banco certo, conferencia de dependentes e de dados e, so se
+-- tudo passar, o unico comando destrutivo, que cita o schema por extenso e so alcanca gestao. Como a guarda e o
+-- apagamento sao o mesmo comando, nenhum cliente consegue rodar o apagamento depois de a guarda ter abortado.
 with obj(classid, objid, nsp) as (
     select 'pg_class'::regclass::oid, c.oid, c.relnamespace from pg_class c
     union all select 'pg_proc'::regclass::oid, p.oid, p.pronamespace from pg_proc p
@@ -40,6 +41,13 @@ declare
   v_tem boolean;
   v_tabela record;
 begin
+  -- guarda de banco certo (so leitura de catalogo): este arquivo nunca roda no banco do sistema de origem
+  if to_regclass('public.ota_settlement_batches') is not null or to_regclass('public.profiles') is null then
+    raise exception 'GESTAO_BANCO_ERRADO (99): este nao e um banco do sistema hospedeiro; nada foi feito';
+  end if;
+  if to_regclass('public.room_bills') is null and coalesce(current_setting('gestao.guarda_sem_room_bills', true), '') <> 'sim' then
+    raise exception 'GESTAO_BANCO_ERRADO (99): falta a tabela room_bills do sistema hospedeiro; nada foi feito (em banco de estrutura antiga: set local gestao.guarda_sem_room_bills = ''sim'' na mesma transacao)';
+  end if;
   with obj(classid, objid, nsp) as (
     select 'pg_class'::regclass::oid, c.oid, c.relnamespace from pg_class c
     union all select 'pg_proc'::regclass::oid, p.oid, p.pronamespace from pg_proc p
@@ -72,7 +80,6 @@ begin
   if v_com_linhas <> '' and coalesce(current_setting('gestao.rollback_com_dados', true), '') <> 'sim' then
     raise exception 'GESTAO_ROLLBACK_COM_DADOS: ha linhas em:%; nada foi apagado', v_com_linhas;
   end if;
+  execute 'drop schema gestao cascade';
 end
 $guarda$;
-
-drop schema gestao cascade;

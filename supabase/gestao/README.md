@@ -18,6 +18,14 @@ nenhum privilégio de tabela, sequence ou função para `PUBLIC`, `anon` e `auth
 Também não há `ALTER DEFAULT PRIVILEGES`: um objeto novo criado em `gestao` nasce sem acesso para ninguém além do
 dono, e precisa de `GRANT` explícito para o `service_role`.
 
+Uma exceção, de propósito: os 4 tipos (enums) ficam com o `USAGE` padrão que o Postgres dá a `PUBLIC` em todo tipo
+novo, igual ao sistema de origem. Isso não abre nada: sem `USAGE` no schema ninguém alcança o tipo, e esse privilégio só
+serve para criar objetos que usem o tipo. O `03` confere que os enums não têm nenhum privilégio além desse padrão.
+
+O dono do schema e de todos os objetos é o papel `postgres`, como na origem. Os arquivos não trocam dono de nada:
+o dono é quem executa o `01`. Por isso o `00` confere o papel da sessão, o `01` recusa outro papel e o `03` confere o
+dono de cada objeto. Se o papel vier diferente, pare: não corrija com `set role` nem com `alter ... owner to`.
+
 ## O que há no schema
 
 | Objeto | Quantidade |
@@ -43,30 +51,56 @@ fixa `search_path`, igual à origem.
 | 1 | `00-preflight-somente-leitura.sql` | Confere que o banco está como se espera e tira a fotografia de "antes" | não |
 | 2 | `01-gestao-estrutura.sql` | Cria o schema, enums, sequences, tabelas, constraints, índices, funções, gatilhos e liga o RLS | sim, só em `gestao` |
 | 3 | `02-gestao-permissoes.sql` | Concede ao `service_role` o mesmo acesso da origem e fecha tudo para os demais | sim, só em `gestao` |
-| 4 | `03-gestao-verificacao.sql` | Confere contagens, privilégios e tira a fotografia de "depois" | não |
+| 4 | `03-gestao-verificacao.sql` | Confere contagens, donos, privilégios e tira a fotografia de "depois" | não |
 | desfazer | `99-gestao-rollback.sql` | Confere que nada de fora depende de `gestao` e apaga o schema | sim, só em `gestao` |
 
-Regras de aplicação:
+"Só em `gestao`" vale para o que fica gravado no banco. Há um efeito fora que não é escrita: num projeto Supabase,
+todo comando de estrutura confirmado dispara os gatilhos de evento da plataforma, que mandam a Data API (PostgREST)
+recarregar o cache de schema. Ou seja: quando a transação do `01` e do `02` confirma, e quando o `99` confirma, a API
+do sistema hospedeiro recarrega o cache. Isso é normal (acontece em qualquer migration), mas tem de estar previsto na
+janela, e o tempo de recarga deve ser medido antes em homologação. O `00` e o `03` registram os gatilhos de evento
+existentes (a fotografia não os enxerga).
 
-1. Rodar o `00`. Toda linha com `ok = false` é motivo para parar. Guardar a fotografia.
-2. Rodar o `01` e o `02` **na mesma transação**. O `01` começa com `create schema gestao` sem `if not exists`: se o
-   schema já existir, falha de propósito e nada é criado. Fora de transação o `01` aborta no primeiro bloco.
-3. A transação começa com a guarda de banco certo (este SQL nunca roda no banco do sistema de origem):
+### Guardas que já vêm dentro dos arquivos
+
+O `01`, o `02` e o `99` se protegem sozinhos; não é preciso colar nada antes deles. O primeiro bloco de cada um:
+
+- **Banco certo.** Aborta com `GESTAO_BANCO_ERRADO` se o banco tiver a tabela-sentinela do sistema de origem
+  (`ota_settlement_batches` fora de `gestao`) ou se não tiver as do sistema hospedeiro (`profiles` e `room_bills`).
+  Num banco hospedeiro de estrutura antiga, sem `room_bills` (homologação), essa última conferência só é dispensada
+  com `set local gestao.guarda_sem_room_bills = 'sim';` escrito na mesma transação, logo depois do `begin;`.
+- **Transação.** O `01` aborta com `GESTAO_01_FORA_DE_TRANSACAO` se não houver transação aberta, e o `02` aborta com
+  `GESTAO_02_FORA_DA_TRANSACAO_DO_01` se não estiver na mesma transação do `01`.
+- **Papel.** O `01` aborta com `GESTAO_01_PAPEL_ERRADO` se a sessão não estiver como `postgres`.
+- **Criação.** É o próprio bloco de guarda do `01` que roda `create schema gestao`, sem `if not exists`. Se a guarda
+  abortar, o schema não existe e todos os comandos seguintes falham por falta dele, mesmo num cliente que não para no
+  primeiro erro. Se o schema já existir, falha de propósito e nada é criado.
+- **Texto das funções.** O último bloco do `02` aborta a transação inteira (`GESTAO_02_FIM_DE_LINHA` ou
+  `GESTAO_02_FUNCOES_DIFERENTES`) se o texto das 48 funções não entrou no banco byte a byte.
+- **Desfazer.** No `99`, a guarda e o `drop schema gestao cascade` são um único comando: se a guarda aborta, o
+  apagamento não tem como rodar depois.
+
+Uma guarda que aborta é motivo para parar e entender, nunca para contornar.
+
+### Regras de aplicação
+
+1. Extrair os arquivos do git para uma pasta fora do repositório e conferir o SHA-256 (ver "Fim de linha" abaixo).
+   Nunca aplicar a cópia de trabalho do clone.
+2. Rodar o `00`. Toda linha com `ok = false` é motivo para parar. Guardar a fotografia. Olhar primeiro a linha 14
+   (papel da sessão).
+3. Rodar o `01` e o `02` **na mesma transação**, sem mudar nada no conteúdo deles:
 
    ```sql
    begin;
-   do $$ begin
-     if to_regclass('public.ota_settlement_batches') is not null or to_regclass('public.profiles') is null then
-       raise exception 'BANCO_ERRADO';
-     end if;
-   end $$;
    -- conteúdo do 01-gestao-estrutura.sql
    -- conteúdo do 02-gestao-permissoes.sql
    commit;
    ```
 
-4. Rodar o `03`. Toda linha com `ok = false` é motivo para parar e desfazer com o `99`. A fotografia tem de sair
-   idêntica à do `00` (os objetos de `gestao` ficam fora dela de propósito).
+   Use um cliente que pare no primeiro erro (no `psql`, `-v ON_ERROR_STOP=1`). As guardas não dependem disso, mas a
+   saída fica legível.
+4. Rodar o `03`. Toda linha com `ok = false` é motivo para parar e desfazer com o `99`. Olhar primeiro as linhas 31 e
+   32 (dono). A fotografia tem de sair idêntica à do `00` (os objetos de `gestao` ficam fora dela de propósito).
 5. Só depois disso `gestao` pode ser acrescentado a "Exposed schemas" da Data API, pelo painel, mudando só esse campo.
 
 O `01` e o `02` não copiam dados. A cópia dos dados é outro passo, com ferramenta própria, fora deste repositório.
@@ -74,25 +108,33 @@ O `01` e o `02` não copiam dados. A cópia dos dados é outro passo, com ferram
 ### Fim de linha: aplicar o conteúdo que está no git
 
 Os arquivos são gravados com fim de linha LF. Num clone do Windows com `core.autocrlf` ligado, a cópia de trabalho
-pode vir com CRLF, e o texto das funções entraria no banco diferente do original. Aplique o conteúdo do git
-(`git show <commit>:supabase/gestao/01-gestao-estrutura.sql`) e confira o SHA-256 abaixo antes de aplicar. O `03`
-acusa se algum corpo de função entrou com CR (linhas 29 e 30).
+vem com CRLF, e o texto das funções entraria no banco diferente do original. Por isso o procedimento é fixo:
+
+```bash
+# para uma pasta FORA do repositório; repetir para cada arquivo e comparar com a tabela abaixo
+git show <commit>:supabase/gestao/01-gestao-estrutura.sql > /caminho/fora/01-gestao-estrutura.sql
+sha256sum /caminho/fora/01-gestao-estrutura.sql
+```
+
+Se mesmo assim um arquivo com CRLF for aplicado, o último bloco do `02` aborta a transação e nada é criado.
 
 | Arquivo | SHA-256 (conteúdo com LF) |
 |---|---|
-| `00-preflight-somente-leitura.sql` | `eb10ec722ebc17b76658407675d57d659dcea3d878860bcfdcf3a57fc64bfe2c` |
-| `01-gestao-estrutura.sql` | `c282dfa9f09248454e8143b6a4ea29a8bbc462405aef671bbe45f20f1bd30980` |
-| `02-gestao-permissoes.sql` | `60bb2112104d9838f550a1c579cc059c4de59ce89c0c15598b1626f405f7e5a0` |
-| `03-gestao-verificacao.sql` | `94ca9c9b42c98c44fe6db8bc746548f0029f272573481d9159b17a199f82d239` |
-| `99-gestao-rollback.sql` | `79021dfb078ffe53b123d99a32e2604d594e2d3766cb0ad4d0942454ed2da4e8` |
+| `00-preflight-somente-leitura.sql` | `ec6689459acbb5d47a3624b603f947de9a3cd92c3503a6e97b1d3b59ed1c84f4` |
+| `01-gestao-estrutura.sql` | `97c281188823414c750c5301d5a82731f403cc174ab3de1ef76c486c6ccd5461` |
+| `02-gestao-permissoes.sql` | `74dbcdc96ebba97efafda44335133080b3e360b472e3d5b647ae801bd7d822af` |
+| `03-gestao-verificacao.sql` | `7cba423b4525196daac2b4a4c05d373c5748b4151acf8496a6d7061a0e1b5da1` |
+| `99-gestao-rollback.sql` | `76f3d3d237d32063f6485b3564471e0e07fdf331b155276f11bd7b54580f5eef` |
 
 ## Ambiente local
 
 O ambiente local do projeto não inclui `gestao` por padrão. Para ter a área no Supabase local:
 
-1. Subir o Supabase local com os schemas padrão (`supabase start`). Não ponha `gestao` na lista antes de o schema
-   existir: a API local subiria apontando para um schema inexistente.
-2. Aplicar o `01` e o `02` em uma transação, com o `psql` de dentro do contêiner do banco:
+1. Subir o Supabase local com os schemas padrão (`supabase start`) e com a estrutura do projeto já aplicada (as
+   guardas exigem as tabelas `profiles` e `room_bills` do sistema hospedeiro). Não ponha `gestao` na lista antes de o
+   schema existir: a API local subiria apontando para um schema inexistente.
+2. Aplicar o `01` e o `02` em uma transação, com o `psql` de dentro do contêiner do banco. As guardas já estão
+   dentro dos arquivos:
 
    ```bash
    { echo 'begin;'; git show HEAD:supabase/gestao/01-gestao-estrutura.sql; git show HEAD:supabase/gestao/02-gestao-permissoes.sql; echo 'commit;'; } \
@@ -106,9 +148,11 @@ O ambiente local do projeto não inclui `gestao` por padrão. Para ter a área n
 ## Desfazer
 
 1. Se `gestao` já estiver em "Exposed schemas", tirar de lá primeiro.
-2. Rodar o `99-gestao-rollback.sql` em uma transação. Ele lista o que existe fora de `gestao` e depende de algo de
-   `gestao` (tem de voltar vazio), e só então roda `drop schema gestao cascade`. Se houver dependente de fora, ou se
-   alguma tabela de `gestao` tiver linhas, a guarda aborta e nada é apagado.
+2. Rodar o `99-gestao-rollback.sql`, de preferência em uma transação (`begin; ... commit;`). Ele lista o que existe
+   fora de `gestao` e depende de algo de `gestao` (tem de voltar vazio) e depois roda um único bloco, que confere o
+   banco certo, os dependentes de fora e se alguma tabela de `gestao` tem linhas e, só se tudo passar, executa
+   `drop schema gestao cascade`. Guarda e apagamento são o mesmo comando: se a guarda aborta, nada é apagado, com ou
+   sem transação e em qualquer cliente.
 3. Conferir: `select count(*) from pg_namespace where nspname = 'gestao'` devolve 0, e a fotografia do `00` continua
    idêntica.
 

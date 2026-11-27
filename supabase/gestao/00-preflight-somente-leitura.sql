@@ -6,6 +6,8 @@
 -- storage), para comparar com a mesma fotografia tirada pelo 03 depois da aplicacao: tem de ser identica.
 -- Num banco sem as tabelas do sistema hospedeiro (profiles, api_service_tokens) a segunda consulta falha: nesse caso
 -- retirar so a linha da tabela que nao existe e registrar.
+-- A linha 14 e a primeira a olhar: sem OWNER TO, o papel da sessao vira dono de tudo o que o 01 cria. Se nao for o
+-- esperado, PARAR (o 01 tambem recusa). Nao corrigir com "set role" nem com "alter ... owner to" improvisado.
 with conferencias(ordem, item, obtido, esperado) as (
   values
     (1, 'schema gestao ainda nao existe', (select count(*)::text from pg_namespace where nspname in ('gestao')), '0'),
@@ -19,8 +21,15 @@ with conferencias(ordem, item, obtido, esperado) as (
     (9, 'este e um banco do sistema hospedeiro (public.profiles existe)', (select (to_regclass('public.profiles') is not null)::text), 'true'),
     (10, 'public.room_bills existe', (select (to_regclass('public.room_bills') is not null)::text), '(true em producao e no ensaio local)'),
     (11, 'a funcao auth.role() existe (5 funcoes de gestao a chamam)', (select (to_regprocedure('auth.role()') is not null)::text), 'true'),
-    (12, 'privilegios padrao globais (sem schema) do banco', (select count(*)::text from pg_default_acl where defaclnamespace = 0), '(registrar; valem tambem para objetos criados em gestao)'),
-    (13, 'gatilhos em auth.users', (select count(*)::text from pg_trigger where tgrelid = to_regclass('auth.users')), '(registrar; o 03 tem de mostrar o mesmo numero)')
+    (12, 'nenhum privilegio padrao global (sem schema): valeria tambem para objetos criados em gestao', (select count(*)::text from pg_default_acl where defaclnamespace = 0), '0'),
+    (13, 'gatilhos em auth.users', (select count(*)::text from pg_trigger where tgrelid = to_regclass('auth.users')), '(registrar; o 03 tem de mostrar o mesmo numero)'),
+    (14, 'papel da sessao (current_user): vira dono de tudo o que o 01 cria', (select current_user::text), 'postgres'),
+    (15, 'papel de login da sessao (session_user)', (select session_user::text), '(registrar)'),
+    (16, 'fuso horario da sessao (TimeZone), igual ao do sistema de origem', (select current_setting('TimeZone')), 'UTC'),
+    (17, 'codificacao do banco (server_encoding), igual a do sistema de origem', (select current_setting('server_encoding')), 'UTF8'),
+    (18, 'collation e ctype do banco', (select datcollate || ' / ' || datctype from pg_database where datname = current_database()), '(registrar; no sistema de origem: en_US.UTF-8 / en_US.UTF-8)'),
+    (19, 'fuso horario fixado por papel ou por banco (mudaria as contas de data das funcoes)', (select coalesce(string_agg(coalesce(r.rolname, '(todos)') || ':' || c, ', ' order by r.rolname, c), '') from pg_db_role_setting s left join pg_roles r on r.oid = s.setrole, unnest(s.setconfig) c where c ilike 'timezone=%'), ''),
+    (20, 'gatilhos de evento existentes (a plataforma recarrega o cache da Data API a cada DDL confirmado)', (select coalesce(string_agg(evtname || ':' || evtevent || ':' || evtenabled::text, ', ' order by evtname), '') from pg_event_trigger), '(registrar; o 03 tem de mostrar o mesmo)')
 )
 select ordem, item, obtido, esperado,
        case when esperado like '(%' then null else obtido = esperado end as ok   -- null = so registrar
