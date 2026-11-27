@@ -196,6 +196,18 @@ export default function QuestoesRespostasPage() {
                 tudo isso em tempo real na tela de Planejamento.
               </P>
               <P>
+                <strong>Como o horário do serviço é registrado:</strong> o <strong>início</strong> é o momento em que a
+                camareira toca em <strong>Começar</strong> pela primeira vez. Escolher a suíte não conta como início (a hora da
+                escolha só aparece, no Resumo executivo, enquanto ela ainda não tocou em Começar). Se o celular sair da tela do
+                checklist, ela fechar o navegador ou voltar a “Minhas suítes”, o botão passa a se chamar{" "}
+                <strong>Continuar</strong>: ele só reabre o checklist e <strong>não muda o horário de início</strong> (nem
+                apertar várias vezes, nem só abrir a tela). O <strong>término</strong> é o momento em que ela toca em
+                “Serviço na suíte finalizado”, e a <strong>duração</strong> é a diferença entre os dois. Não há pausa: se
+                ela começar e ficar parada (por exemplo, no almoço), esse tempo entra na duração. Se ela cancelar a escolha, o
+                horário de início é apagado e um novo Começar, por ela ou por outra camareira, recomeça a contagem. Esses horários
+                aparecem em “Serviços nas suítes”, no detalhe de cada serviço e no Histórico (duração média por camareira).
+              </P>
+              <P>
                 <strong>Revisão por outra camareira:</strong> uma camareira diferente (nunca a mesma que
                 executou) escolhe o serviço na seção “Aguardando revisão”, confere item por item marcando
                 “Completo” ou “Incompleto” (inclusive o frigobar), pode registrar ocorrências de manutenção
@@ -244,7 +256,7 @@ export default function QuestoesRespostasPage() {
               <P>
                 Esse serviço é feito por <strong>duas camareiras</strong>. A primeira escolhe como sempre e é a única que
                 vê e preenche o checklist; a segunda escolhe depois, na seção “Limpeza adicional — falta a 2ª camareira”.
-                O serviço só pode começar quando a segunda escolher, e o horário de início é o da escolha dela. Ele conta
+                O serviço só pode começar quando a segunda escolher; o horário de início é o do Começar da primeira camareira (a da escolha da segunda não conta). Ele conta
                 para as duas (comissão, histórico, registro de serviços), e nenhuma das duas pode ser a revisora. Os
                 quatro itens extras são editados em “Listas operacionais → Check lists de serviços nas suítes → Limpeza
                 adicional (itens extras)”, pelo admin e pelo gerente operacional.
