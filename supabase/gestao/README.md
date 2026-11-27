@@ -158,7 +158,41 @@ O ambiente local do projeto não inclui `gestao` por padrão. Para ter a área n
 
 Depois da carga de dados o `99` não é o caminho de volta: ele apagaria os dados da área.
 
-## O que ainda não está nesta pasta
+## Testes (`tests/`)
 
-A subpasta `tests/` (testes SQL do sistema de origem reescritos para `gestao`) entra depois que os testes forem
-classificados e rodados contra este schema.
+A subpasta `tests/` tem 5 dos 19 arquivos de teste SQL do sistema de origem, reescritos para `gestao` pela mesma
+regra dos outros arquivos: troca do schema e retirada das linhas `\ir` do `psql`, que reaplicavam migrations que não
+existem aqui. Também são gerados por script: não edite à mão.
+
+| Arquivo | O que prova |
+|---|---|
+| `atomic-reservation-receipt-and-consumption-link.sql` | Recebimento de reserva atômico e idempotente; vínculo com consumo importado sem duplicar |
+| `consumption-account-import.sql` | Importação de conta de consumo: idempotência, conflito de versão, ajuste local preservado |
+| `fiscal-adn-readonly-archive.sql` | Acervo do ADN: privilégios fechados, RLS ligado, cursor e ordem de NSU |
+| `reservation-invoices.sql` | Notas da reserva: privilégios fechados, RLS ligado, transições de estado, imutabilidade e numeração |
+| `reservation-payment-method.sql` | Forma de pagamento: valores aceitos, valor inválido recusado, RLS ligado |
+
+Os outros 14 ficaram de fora porque não rodam sobre o estado final do schema, nem no sistema de origem: 6 são pares
+"setup + assertions" que criam tabelas mínimas com os mesmos nomes das reais (só servem em banco vazio), e 8 testam um
+ponto anterior da história do banco (reaplicavam migrations antigas dentro da transação).
+
+### Como rodar
+
+Só em banco de ensaio local, com o `01` e o `02` aplicados e `gestao` **sem dados**. Cada arquivo abre `begin`,
+usa só dados sintéticos e termina em `rollback`. Como nos outros arquivos, use o conteúdo que está no git:
+
+```bash
+git show HEAD:supabase/gestao/tests/reservation-invoices.sql \
+  | docker exec -i supabase_db_<project_id> psql -U postgres -d postgres -v ON_ERROR_STOP=1 -f -
+```
+
+Passou quando o código de saída é 0 e a última linha da saída é `ROLLBACK`.
+
+**Nunca rode em banco com dados reais** (produção, ou qualquer banco depois da carga de dados). O `rollback` desfaz as
+linhas, mas não devolve as sequences: o `reservation-invoices.sql` consome números de
+`reservation_invoices_dps_number_seq` e o `atomic-reservation-receipt-and-consumption-link.sql` consome
+`financial_receipt_code_seq`. Por isso cada arquivo começa com uma guarda que aborta com
+`GESTAO_TESTE_BANCO_COM_DADOS` se `gestao.properties` tiver alguma linha. Se os testes rodaram num banco que ainda vai
+receber dados, recrie o schema antes da carga (`99`, depois `01` e `02`): as sequences voltam ao início.
+
+Nenhum teste concede nada a `anon` ou `authenticated`.
