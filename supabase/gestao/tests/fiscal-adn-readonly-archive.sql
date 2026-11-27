@@ -5,7 +5,9 @@
 -- por isso a guarda abaixo recusa banco com dados.
 -- Synthetic migration test. Execute only in local Docker; all changes roll back.
 begin;
--- Guarda: so roda em banco de ensaio, com o schema gestao SEM dados (ver ../README.md, secao "Testes").
+-- Guarda: recusa rodar se gestao.properties tiver linhas (banco com dados). Ela NAO distingue banco de ensaio de
+-- producao ou homologacao com o schema gestao recem-criado e vazio: rode SO em banco de ensaio local, com
+-- psql -v ON_ERROR_STOP=1 (ver ../README.md, secao "Testes").
 do $guarda$
 begin
   if exists (select 1 from gestao.properties) then

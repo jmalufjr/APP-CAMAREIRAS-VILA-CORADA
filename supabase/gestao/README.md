@@ -178,7 +178,7 @@ ponto anterior da história do banco (reaplicavam migrations antigas dentro da t
 
 ### Como rodar
 
-Só em banco de ensaio local, com o `01` e o `02` aplicados e `gestao` **sem dados**. Cada arquivo abre `begin`,
+Só em banco de ensaio local (descartável), com o `01` e o `02` aplicados e `gestao` **sem dados**. Cada arquivo abre `begin`,
 usa só dados sintéticos e termina em `rollback`. Como nos outros arquivos, use o conteúdo que está no git:
 
 ```bash
@@ -186,13 +186,18 @@ git show HEAD:supabase/gestao/tests/reservation-invoices.sql \
   | docker exec -i supabase_db_<project_id> psql -U postgres -d postgres -v ON_ERROR_STOP=1 -f -
 ```
 
-Passou quando o código de saída é 0 e a última linha da saída é `ROLLBACK`.
+A opção `-v ON_ERROR_STOP=1` é **obrigatória**. Passou quando as três coisas são verdade: o código de saída é 0, a
+saída não tem nenhuma linha com `ERROR` e a última linha da saída é `ROLLBACK`. Sem `ON_ERROR_STOP=1` o `psql` segue
+depois de um erro, chega ao `rollback` e sai com 0: um teste que FALHOU pareceria ter passado.
 
-**Nunca rode em banco com dados reais** (produção, ou qualquer banco depois da carga de dados). O `rollback` desfaz as
-linhas, mas não devolve as sequences: o `reservation-invoices.sql` consome números de
-`reservation_invoices_dps_number_seq` e o `atomic-reservation-receipt-and-consumption-link.sql` consome
-`financial_receipt_code_seq`. Por isso cada arquivo começa com uma guarda que aborta com
-`GESTAO_TESTE_BANCO_COM_DADOS` se `gestao.properties` tiver alguma linha. Se os testes rodaram num banco que ainda vai
-receber dados, recrie o schema antes da carga (`99`, depois `01` e `02`): as sequences voltam ao início.
+**Nunca rode em banco de produção nem de homologação, nem em qualquer banco depois da carga de dados.** O `rollback`
+desfaz as linhas, mas não devolve as sequences: o `reservation-invoices.sql` consome números de
+`reservation_invoices_dps_number_seq` (o contador da DPS) e de `reservation_invoice_events_id_seq`, e o
+`atomic-reservation-receipt-and-consumption-link.sql` consome `financial_receipt_code_seq`. Cada arquivo começa com
+uma guarda que aborta com `GESTAO_TESTE_BANCO_COM_DADOS` se `gestao.properties` tiver alguma linha. **A guarda só
+recusa banco com dados: ela não distingue um banco de ensaio de um banco de produção ou de homologação em que
+`gestao` acabou de ser criado e ainda está vazio.** Nesse caso os testes rodariam e adiantariam os três contadores.
+Se os testes rodaram num banco que ainda vai receber dados, recrie o schema antes da carga (`99`, depois `01` e
+`02`): as sequences voltam ao início.
 
 Nenhum teste concede nada a `anon` ou `authenticated`.
