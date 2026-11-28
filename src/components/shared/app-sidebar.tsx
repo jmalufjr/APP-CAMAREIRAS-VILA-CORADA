@@ -83,6 +83,7 @@ const adminNav: NavItem[] = [
   { href: "/integracao", label: "Integração", icon: Plug, matchPrefixes: ["/integracao", "/dashboard/api-tokens", "/dashboard/email-envio"] },
   { href: "/usuarios", label: "Usuários", icon: Users },
   { href: "/questoes-respostas", label: "Questões e Respostas", icon: HelpCircle },
+  ...(process.env.NEXT_PUBLIC_GESTAO_ENABLED === "true" ? [{ href: "/gestao", label: "Gestão (reservas, financeiro e fiscal)", icon: BookOpen }] : []),
 ];
 
 const gerenteNav: NavItem[] = [
