@@ -1,0 +1,106 @@
+import "server-only";
+
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { allPageKeys, normalizePageAccess, type AppPageKey } from "./app-access";
+
+export const SESSION_COOKIE = "vila_session";
+export const SESSION_TTL_SECONDS = 8 * 60 * 60;
+
+function equal(left: string, right: string) {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function signature(payload: string, secret: string) {
+  return createHmac("sha256", secret).update(payload).digest("base64url");
+}
+
+export type SessionIdentity = { username: string; pageAccess: readonly AppPageKey[]; readOnly?: boolean; legacy?: boolean };
+
+export function verifyDirectorCredentials(
+  username: string,
+  password: string,
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+) {
+  if (environment.APP_ACCESS_ENABLED !== "true" || !environment.APP_ACCESS_USERNAME || !environment.APP_ACCESS_PASSWORD_HASH) return false;
+  const [algorithm, salt, expected] = environment.APP_ACCESS_PASSWORD_HASH.split("$");
+  if (algorithm !== "scrypt" || !salt || !expected) return false;
+  return equal(username.trim().toLowerCase(), environment.APP_ACCESS_USERNAME.trim().toLowerCase())
+    && equal(scryptSync(password, salt, 64).toString("base64url"), expected);
+}
+
+export function configuredAdministratorIdentity(
+  username: string,
+  password: string,
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): SessionIdentity | null {
+  if (!verifyDirectorCredentials(username, password, environment)) return null;
+  return {
+    username: environment.APP_ACCESS_USERNAME!.trim().toLowerCase(),
+    pageAccess: allPageKeys,
+    legacy: true,
+  };
+}
+
+export function hashPassword(password: string, salt = randomBytes(16).toString("hex")) {
+  return `scrypt$${salt}$${scryptSync(password, salt, 64).toString("base64url")}`;
+}
+
+export function verifyPassword(password: string, passwordHash: string) {
+  const [algorithm, salt, expected] = passwordHash.split("$");
+  return algorithm === "scrypt" && Boolean(salt) && Boolean(expected)
+    && equal(scryptSync(password, salt, 64).toString("base64url"), expected);
+}
+
+export function createSessionToken(
+  secret: string,
+  identityOrNow: SessionIdentity | number = { username: "legacy-director", pageAccess: allPageKeys },
+  nowOrTtl = Date.now(),
+  ttlSeconds = SESSION_TTL_SECONDS,
+) {
+  // Assinatura antiga mantida somente para sessões já emitidas e testes de compatibilidade.
+  if (typeof identityOrNow === "number") {
+    const expiresAt = String(Math.floor(identityOrNow / 1000) + nowOrTtl);
+    return `${expiresAt}.${signature(expiresAt, secret)}`;
+  }
+  const identity = identityOrNow;
+  const nowMs = nowOrTtl;
+  const payload = Buffer.from(JSON.stringify({
+    e: Math.floor(nowMs / 1000) + ttlSeconds,
+    u: identity.username,
+    p: identity.pageAccess,
+    r: identity.readOnly === true,
+  })).toString("base64url");
+  return `v2.${payload}.${signature(payload, secret)}`;
+}
+
+export function getSessionIdentity(
+  token: string | undefined,
+  secret: string | undefined,
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+  nowMs = Date.now(),
+): SessionIdentity | null {
+  if (!token || !secret) return null;
+  const parts = token.split(".");
+  if (parts.length === 3 && parts[0] === "v2") {
+    const [, payload, receivedSignature] = parts;
+    if (!equal(receivedSignature, signature(payload, secret))) return null;
+    try {
+      const decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { e?: unknown; u?: unknown; p?: unknown; r?: unknown };
+      if (typeof decoded.e !== "number" || !Number.isSafeInteger(decoded.e) || decoded.e <= Math.floor(nowMs / 1000) || typeof decoded.u !== "string" || !Array.isArray(decoded.p)) return null;
+      const pageAccess = normalizePageAccess(decoded.p.filter((value): value is string => typeof value === "string"));
+      return pageAccess.length ? { username: decoded.u, pageAccess, ...(decoded.r === true ? { readOnly: true } : {}) } : null;
+    } catch { return null; }
+  }
+  // Mantém a sessão do diretor atual válida durante a migração para contas gerenciáveis.
+  if (parts.length !== 2) return null;
+  const [expiresAt, receivedSignature] = parts;
+  const expires = Number(expiresAt);
+  if (!Number.isSafeInteger(expires) || expires <= Math.floor(nowMs / 1000) || !equal(receivedSignature, signature(expiresAt, secret))) return null;
+  return { username: environment.APP_ACCESS_USERNAME?.toLowerCase() || "legacy-director", pageAccess: allPageKeys, legacy: true };
+}
+
+export function verifySessionToken(token: string | undefined, secret: string | undefined, nowMs = Date.now()) {
+  return getSessionIdentity(token, secret, process.env, nowMs) !== null;
+}

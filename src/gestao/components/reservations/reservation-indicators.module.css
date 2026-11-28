@@ -1,0 +1,8 @@
+.group{display:grid;gap:6px;width:100%;min-width:0}
+.indicator{--indicator-dot:#a89e98;display:grid;grid-template-columns:15px auto minmax(0,1fr) 5px;align-items:center;gap:7px;box-sizing:border-box;min-width:0;height:32px;padding:0 9px;border:1px solid #e6e0d9;border-radius:8px;background:#faf8f5;color:#493c40;font-family:Arial,sans-serif;font-size:11px;font-style:normal;font-weight:500;line-height:1.2;letter-spacing:0;text-transform:none}
+.indicator svg{height:15px;width:15px;fill:none;stroke:#8a7c77;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.label{color:#746960;font-size:10px;font-weight:500;line-height:1.2;white-space:nowrap}
+.value{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:600;line-height:1.2}.value>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.value img{display:block;flex:none;max-height:16px;object-fit:contain}.dot{width:5px;height:5px;border-radius:50%;background:var(--indicator-dot)}
+.indicator[data-tone="success"]{--indicator-dot:#42805c}.indicator[data-tone="pending"]{--indicator-dot:#ad7b32}.indicator[data-tone="danger"]{--indicator-dot:#ab5148}
+@media(max-width:950px){.group{display:flex;flex-wrap:wrap;gap:6px}.group .indicator{flex:0 1 auto;max-width:100%}}
+@media(max-width:600px){.group{display:grid;grid-template-columns:1fr;width:100%}.group .indicator{width:100%}.indicator{font-size:12px}.label{font-size:11px}.value{font-size:12px}}

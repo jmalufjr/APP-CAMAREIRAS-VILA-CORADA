@@ -1,0 +1,16 @@
+.workspace { --finance-plum: #482132; }
+.workspace :global(.financeAreaHeading) { background: transparent; border: 0; color: #482132; margin-bottom: .4rem; padding: .55rem 0 .75rem; }
+.workspace :global(.financeAreaHeading)::after { display: none; }
+.workspace :global(.financeAreaHeadingCopy p) { color: #99713b; margin-bottom: .32rem; }
+.workspace :global(.financeAreaHeadingCopy h1) { color: #482132; font-size: clamp(1.8rem, 3.2vw, 2.5rem); line-height: 1.05; }
+.workspace :global(.financeAreaHeadingCopy > span) { color: #786a64; font-size: .72rem; margin-top: .32rem; }
+.sectionNav { align-items: center; display: flex; gap: .3rem; margin: -.2rem 0 .85rem; }
+.sectionNav a, .sectionNav span { border: 1px solid transparent; border-radius: .5rem; color: #715c63; font-size: .68rem; font-weight: 750; min-height: 2.75rem; padding: .72rem .95rem; text-decoration: none; }
+.sectionNav span { background: #4c2538; color: #fffaf5; }
+.sectionNav a:hover { background: #f5eee7; border-color: #e6d8cc; }
+.sectionNav a:focus-visible { outline: 3px solid #b99655; outline-offset: 2px; }
+.notice { align-items: baseline; background: #fff8e8; border: 1px solid #ead8ae; display: flex; gap: .65rem; margin-bottom: .8rem; padding: .7rem .9rem; }
+.notice strong { color: #805d24; font-size: .67rem; white-space: nowrap; }
+.notice p { color: #735c3f; font-size: .64rem; line-height: 1.45; margin: 0; }
+.unavailable { background: #fff9ef; color: #875d37; padding: 1rem; }
+@media (max-width: 680px) { .notice { display: block; } .notice p { margin-top: .3rem; } }

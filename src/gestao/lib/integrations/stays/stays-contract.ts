@@ -1,0 +1,399 @@
+import { parseStaysExtras, type StaysExtrasBreakdown } from "./stays-extras";
+
+export type StaysReservationStatus =
+  | "reserved"
+  | "booked"
+  | "contract"
+  | "blocked"
+  | "maintenance"
+  | "canceled";
+
+export type StaysReservationCore = {
+  externalId: string;
+  reference: string;
+  listingId: string;
+  clientId: string | null;
+  primaryGuestName: string | null;
+  checkInDate: string;
+  checkInTime: string | null;
+  checkOutDate: string;
+  checkOutTime: string | null;
+  status: StaysReservationStatus;
+  guestCount: number;
+  adults: number | null;
+  children: number | null;
+  infants: number | null;
+  grossCents: number;
+  paidCents: number;
+  currency: string;
+  nightlyCents: number | null;
+  hostingCents: number | null;
+  extrasCents: number | null;
+  extrasBreakdown?: StaysExtrasBreakdown;
+  originName: string | null;
+  agentName: string | null;
+  operatorName: string | null;
+  commissionCents: number | null;
+  createdAt: string | null;
+  idempotencyKey: string;
+  contentVersion: string;
+};
+
+export type StaysGuest = {
+  name: string;
+  email: string | null;
+  phoneCountry: string | null;
+  type: string | null;
+  primary: boolean;
+};
+
+export type StaysClient = {
+  name: string;
+  email: string | null;
+  source: string | null;
+  createdAt: string | null;
+};
+
+export type StaysPayment = {
+  externalId: string;
+  providerId: string | null;
+  type: string;
+  status: string;
+  amountCents: number;
+  expirationDate: string | null;
+  paymentDate: string | null;
+  competenceDate: string | null;
+  name: string | null;
+  description: string | null;
+  feeCents: number | null;
+};
+
+export type StaysReservationDetail = StaysReservationCore & {
+  guestsList: readonly StaysGuest[];
+  client: StaysClient | null;
+  payments: readonly StaysPayment[];
+  paymentsState: "available" | "unavailable";
+  paymentsRejectedCount?: number;
+};
+
+export type StaysListingCore = {
+  externalId: string;
+  reference: string;
+  status: "active" | "inactive" | "hidden" | "draft";
+  internalName: string;
+  title: string;
+  propertyType: string;
+  subtype: string;
+  maxGuests: number;
+  rooms: number;
+  beds: number;
+  bathrooms: number;
+  squareMeters: number;
+  currency: string;
+  instantBooking: boolean;
+};
+
+export class StaysContractError extends Error {
+  readonly code = "STAYS_INVALID_RESPONSE";
+
+  constructor() {
+    super("A Stays retornou uma resposta fora do contrato esperado.");
+    this.name = "StaysContractError";
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function requiredString(record: Record<string, unknown>, key: string) {
+  const value = record[key];
+  if (typeof value !== "string" || value.length === 0) throw new StaysContractError();
+  return value;
+}
+
+function optionalString(record: Record<string, unknown>, key: string) {
+  const value = record[key];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function nonNegativeInteger(value: unknown) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) throw new StaysContractError();
+  return value;
+}
+
+function nonNegativeNumber(value: unknown) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new StaysContractError();
+  return value;
+}
+
+function requiredBoolean(record: Record<string, unknown>, key: string) {
+  const value = record[key];
+  if (typeof value !== "boolean") throw new StaysContractError();
+  return value;
+}
+
+function localizedString(value: unknown) {
+  if (!isRecord(value)) throw new StaysContractError();
+  const preferred = value.pt_BR ?? value.en_US;
+  if (typeof preferred !== "string" || preferred.length === 0) throw new StaysContractError();
+  return preferred;
+}
+
+function nestedLocalizedString(record: Record<string, unknown>, parent: string) {
+  const value = record[parent];
+  if (!isRecord(value)) throw new StaysContractError();
+  return localizedString(value._mstitle);
+}
+
+function moneyToCents(value: unknown) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new StaysContractError();
+  const cents = Math.round((value + Number.EPSILON) * 100);
+  if (!Number.isSafeInteger(cents)) throw new StaysContractError();
+  return cents;
+}
+
+function signedMoneyToCents(value: unknown) {
+  if (typeof value !== "number" || !Number.isFinite(value)) throw new StaysContractError();
+  const cents = Math.round((value + Number.EPSILON) * 100);
+  if (!Number.isSafeInteger(cents)) throw new StaysContractError();
+  return cents;
+}
+
+function requiredNestedMoney(record: Record<string, unknown>, parent: string, key: string) {
+  const value = record[parent];
+  if (!isRecord(value) || value[key] === undefined) throw new StaysContractError();
+  return moneyToCents(value[key]);
+}
+
+function optionalMoney(value: unknown) {
+  return value === undefined || value === null ? null : signedMoneyToCents(value);
+}
+
+function partnerCommissionCents(partner: Record<string, unknown>, currency: string) {
+  const commission = partner.commission;
+  if (!isRecord(commission) || commission.type !== "fixed" || !isRecord(commission._mcval)) return null;
+  const value = commission._mcval[currency];
+  try { return value === undefined || value === null ? null : moneyToCents(value); }
+  catch { return null; }
+}
+
+function optionalNestedInteger(record: Record<string, unknown>, parent: string, key: string) {
+  const value = record[parent];
+  if (!isRecord(value) || value[key] === undefined || value[key] === null) return null;
+  return nonNegativeInteger(value[key]);
+}
+
+function stableVersion(parts: readonly (string | number)[]) {
+  let hash = 2_166_136_261;
+  for (const character of parts.join("|")) {
+    hash ^= character.charCodeAt(0);
+    hash = Math.imul(hash, 16_777_619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+const reservationStatuses = new Set<StaysReservationStatus>([
+  "reserved",
+  "booked",
+  "contract",
+  "blocked",
+  "maintenance",
+  "canceled",
+]);
+
+export function withStaysExtrasBreakdown(reservation: StaysReservationCore, extrasBreakdown: StaysExtrasBreakdown): StaysReservationCore {
+  return { ...reservation, extrasBreakdown,
+    contentVersion: stableVersion([reservation.contentVersion, JSON.stringify(extrasBreakdown)]) };
+}
+
+export function parseStaysReservations(payload: unknown): StaysReservationCore[] {
+  if (!Array.isArray(payload)) throw new StaysContractError();
+  const reservations: StaysReservationCore[] = [];
+
+  for (const item of payload) {
+    if (!isRecord(item)) throw new StaysContractError();
+    const externalId = requiredString(item, "_id");
+    const reference = requiredString(item, "id");
+    const listingId = requiredString(item, "_idlisting");
+    const clientId = optionalString(item, "_idclient");
+    const checkInDate = requiredString(item, "checkInDate");
+    const checkOutDate = requiredString(item, "checkOutDate");
+    const status = requiredString(item, "type");
+    if (!reservationStatuses.has(status as StaysReservationStatus)) throw new StaysContractError();
+    const guestCount = nonNegativeInteger(item.guests);
+    const grossCents = requiredNestedMoney(item, "price", "_f_total");
+    const paidCents = requiredNestedMoney(item, "stats", "_f_totalPaid");
+    const price = item.price;
+    if (!isRecord(price)) throw new StaysContractError();
+    const hosting = isRecord(price.hostingDetails) ? price.hostingDetails : {};
+    const extrasBreakdown = parseStaysExtras(price.extrasDetails);
+    const agent = isRecord(item.agent) ? item.agent : {};
+    const partner = isRecord(item.partner) ? item.partner : {};
+    const operator = isRecord(item.operator) ? item.operator : {};
+    const currency = optionalString(price, "currency") ?? "BRL";
+    const commissionCents = partnerCommissionCents(partner, currency);
+    // A Stays pode devolver a seção nominal de hóspedes incompleta no GET
+    // individual. Isso não invalida o núcleo financeiro e operacional da
+    // reserva, que tem contrato próprio e pode continuar sendo exibido.
+    const primaryGuestName = getStaysPrimaryGuestName(parseStaysGuests(item));
+    const contentVersion = stableVersion([
+      reference,
+      listingId,
+      checkInDate,
+      checkOutDate,
+      status,
+      guestCount,
+      grossCents,
+      paidCents,
+      optionalMoney(hosting._f_total) ?? "",
+      JSON.stringify(extrasBreakdown),
+      commissionCents ?? "",
+      optionalString(partner, "name") ?? "",
+      optionalString(item, "creationDateTime") ?? optionalString(item, "creationDate") ?? "",
+    ]);
+
+    reservations.push({
+      externalId,
+      reference,
+      listingId,
+      clientId,
+      primaryGuestName,
+      checkInDate,
+      checkInTime: optionalString(item, "checkInTime"),
+      checkOutDate,
+      checkOutTime: optionalString(item, "checkOutTime"),
+      status: status as StaysReservationStatus,
+      guestCount,
+      adults: optionalNestedInteger(item, "guestsDetails", "adults"),
+      children: optionalNestedInteger(item, "guestsDetails", "children"),
+      infants: optionalNestedInteger(item, "guestsDetails", "infants"),
+      grossCents,
+      paidCents,
+      currency,
+      nightlyCents: optionalMoney(hosting._f_nightPrice),
+      hostingCents: optionalMoney(hosting._f_total),
+      extrasCents: extrasBreakdown.totalCents,
+      extrasBreakdown,
+      originName: optionalString(partner, "name"),
+      agentName: optionalString(agent, "name"),
+      operatorName: optionalString(operator, "name"),
+      commissionCents,
+      createdAt: optionalString(item, "creationDateTime") ?? optionalString(item, "creationDate"),
+      idempotencyKey: `stays:reservation:${externalId}`,
+      contentVersion,
+    });
+  }
+
+  return reservations;
+}
+
+function parseStaysPayment(value: unknown): StaysPayment {
+  if (!isRecord(value)) throw new StaysContractError();
+  return {
+    externalId: requiredString(value, "_id"),
+    providerId: optionalString(value, "_idpaymentProvider"),
+    type: requiredString(value, "type"),
+    status: requiredString(value, "status"),
+    amountCents: moneyToCents(value._f_val),
+    expirationDate: optionalString(value, "expirationDate"),
+    paymentDate: optionalString(value, "paymentDate"),
+    competenceDate: optionalString(value, "competenceDate"),
+    name: optionalString(value, "name"),
+    description: optionalString(value, "desc"),
+    feeCents: optionalMoney(value._f_fee),
+  };
+}
+
+export function parseStaysPaymentsPartial(payload: unknown): { payments: StaysPayment[]; rejectedCount: number } {
+  if (!Array.isArray(payload)) throw new StaysContractError();
+  const payments: StaysPayment[] = [];
+  let rejectedCount = 0;
+  for (const value of payload) {
+    try { payments.push(parseStaysPayment(value)); }
+    catch { rejectedCount += 1; }
+  }
+  return { payments, rejectedCount };
+}
+
+export function parseStaysPayments(payload: unknown): StaysPayment[] {
+  const result = parseStaysPaymentsPartial(payload);
+  if (result.rejectedCount) throw new StaysContractError();
+  return result.payments;
+}
+
+export function parseStaysClient(payload: unknown): StaysClient {
+  if (!isRecord(payload)) throw new StaysContractError();
+  return {
+    name: requiredString(payload, "name"),
+    email: optionalString(payload, "email"),
+    source: optionalString(payload, "clientSource"),
+    createdAt: optionalString(payload, "creationDate"),
+  };
+}
+
+export function parseStaysGuests(payload: unknown): StaysGuest[] {
+  if (!isRecord(payload) || !isRecord(payload.guestsDetails)) return [];
+  const list = payload.guestsDetails.list;
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) return [];
+  const guests: StaysGuest[] = [];
+  for (const value of list) {
+    if (!isRecord(value)) continue;
+    const name = optionalString(value, "name");
+    if (!name) continue;
+    const phones = Array.isArray(value.phones) ? value.phones : [];
+    const firstPhone = phones.find(isRecord);
+    guests.push({
+      name,
+      email: optionalString(value, "email"),
+      phoneCountry: firstPhone ? optionalString(firstPhone, "iso") : null,
+      type: optionalString(value, "type"),
+      primary: value.primary === true,
+    });
+  }
+  return guests;
+}
+
+/**
+ * A API externa pode omitir a marca `primary` quando há apenas um hóspede.
+ * Nesse caso a identidade é inequívoca; nunca inferimos um titular em listas
+ * com múltiplos hóspedes.
+ */
+export function getStaysPrimaryGuestName(guests: readonly StaysGuest[]): string | null {
+  return guests.find((guest) => guest.primary)?.name
+    ?? (guests.length === 1 ? guests[0]?.name ?? null : null);
+}
+
+const listingStatuses = new Set<StaysListingCore["status"]>(["active", "inactive", "hidden", "draft"]);
+
+export function parseStaysListings(payload: unknown): StaysListingCore[] {
+  if (!Array.isArray(payload)) throw new StaysContractError();
+  const listings: StaysListingCore[] = [];
+
+  for (const item of payload) {
+    if (!isRecord(item)) throw new StaysContractError();
+    const externalId = requiredString(item, "_id");
+    const reference = requiredString(item, "id");
+    const status = requiredString(item, "status");
+    if (!listingStatuses.has(status as StaysListingCore["status"])) throw new StaysContractError();
+    listings.push({
+      externalId,
+      reference,
+      status: status as StaysListingCore["status"],
+      internalName: requiredString(item, "internalName"),
+      title: localizedString(item._mstitle),
+      propertyType: nestedLocalizedString(item, "_t_propertyTypeMeta"),
+      subtype: requiredString(item, "subtype"),
+      maxGuests: nonNegativeInteger(item._i_maxGuests),
+      rooms: nonNegativeInteger(item._i_rooms),
+      beds: nonNegativeInteger(item._i_beds),
+      bathrooms: nonNegativeNumber(item._f_bathrooms),
+      squareMeters: nonNegativeNumber(item._f_square),
+      currency: requiredString(item, "deff_curr"),
+      instantBooking: requiredBoolean(item, "instantBooking"),
+    });
+  }
+
+  return listings;
+}
