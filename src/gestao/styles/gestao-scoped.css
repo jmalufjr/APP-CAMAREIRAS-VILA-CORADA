@@ -1,7 +1,9 @@
 /* ARQUIVO GERADO (F1.10, escopar-css.mjs). Nao editar a mao: corrigir o gerador e gerar de novo. */
 /* 1. anti-preflight */
-:where(.gestao-root), :where(.gestao-root) *, :where(.gestao-root) *::before, :where(.gestao-root) *::after,
+:where(.gestao-root), :where(.gestao-root) :where(:not(svg, svg *, img, video, canvas)), :where(.gestao-root) *::before, :where(.gestao-root) *::after,
 :where(.gestao-root) *::backdrop, :where(.gestao-root) *::placeholder, :where(.gestao-root) *::file-selector-button { all: revert; }
+:where(.gestao-root) :where(svg, svg *, img, video, canvas) { box-sizing: revert; border: revert; margin: revert; padding: revert; outline: revert;
+  display: revert; vertical-align: revert; max-width: revert; }
 :where(.gestao-root) { display: block; box-sizing: border-box; flex: 1 0 auto; width: 100%; min-height: 100vh; max-width: 100vw;
   line-height: normal; color-scheme: light; -webkit-tap-highlight-color: initial; }
 :where(.gestao-root) ::-webkit-search-decoration { all: revert; }
