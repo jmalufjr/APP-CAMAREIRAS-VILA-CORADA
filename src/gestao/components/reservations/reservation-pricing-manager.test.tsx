@@ -42,13 +42,14 @@ it("sem consumo, o grupo Consumo aparece zerado e os extras continuam somados à
   expect(consumption).not.toContain("Extras aparecem nas linhas acima");
   expect(html).toContain("Editar"); expect(html).toContain("Excluir"); expect(html).not.toContain("Consumos da estadia");
 });
-it("consumo lançado à mão fica no grupo Consumo e a tela avisa que ele sai na nota de hospedagem", () => {
+it("consumo lançado à mão fica no grupo Consumo e a tela avisa que faltam os produtos para a nota de consumo (nunca a de hospedagem)", () => {
   const html = render([consumptionCharge({ id: "manual-1", source: "manual", sourceKey: "manual:1", description: "Vinho da casa", amountCents: 4000, sourceItems: undefined, sourceAmountCents: undefined }), consumptionCharge()]);
   const consumption = group(html, "Consumo");
   expect(consumption).toContain("<span>R$ 52,00</span>");
-  expect(consumption).toMatch(/Vinho da casa<\/b><small>Consumo · Competência: 23\/09\/2026 · Manual<\/small><small>Consumo lançado à mão: sai na nota de hospedagem\.<\/small>/);
-  // O consumo importado do aplicativo não leva esse aviso.
-  expect((consumption.match(/sai na nota de hospedagem/g) ?? [])).toHaveLength(1);
+  expect(consumption).toMatch(/Vinho da casa<\/b><small>Consumo · Competência: 23\/09\/2026 · Manual<\/small><small>Pendente\. Consumo lançado sem os produtos\. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão\. Ele não entra na nota de hospedagem\.<\/small>/);
+  // O consumo importado do aplicativo não leva esse aviso, e nada diz que consumo "sai na nota de hospedagem".
+  expect((consumption.match(/lance os produtos pelo aplicativo de consumo/g) ?? [])).toHaveLength(1);
+  expect(html).not.toContain("sai na nota de hospedagem");
 });
 it("does not claim a complete total when local data is unavailable", () => {
   const html = renderToStaticMarkup(createElement(ReservationPricingManager, { reference: "SYNTHETIC", book, sourceBook: book, charges: [], available: false, consumptionAvailable: false }));

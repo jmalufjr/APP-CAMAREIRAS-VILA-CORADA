@@ -17,10 +17,11 @@ describe("contexto das notas para a lista e a ficha da reserva", () => {
   });
 
   it("calcula quanto a nota de hospedagem valeria hoje, com e sem o consumo que vai para a nota de consumo", () => {
-    expect(reservationNotesContext(stay, financial(108450), [consumption()], now).expected).toEqual({ totalCents: 108450, lodgingOnlyCents: 100000 });
-    // Cobrança cancelada não conta; valor ajustado à mão fica na nota de hospedagem.
-    expect(reservationNotesContext(stay, financial(100000), [consumption({ status: "cancelled" })], now).expected).toEqual({ totalCents: 100000, lodgingOnlyCents: 100000 });
-    expect(reservationNotesContext(stay, financial(108450), [consumption({ sourceAmountCents: 9000 })], now).expected).toEqual({ totalCents: 108450, lodgingOnlyCents: 108450 });
+    // oldNoteCents: valores que uma nota só de hospedagem ANTIGA pode ter tido (com parte do consumo dentro, pela regra antiga).
+    expect(reservationNotesContext(stay, financial(108450), [consumption()], now).expected).toEqual({ totalCents: 108450, lodgingOnlyCents: 100000, oldNoteCents: [108450] });
+    // Cobrança cancelada não conta; valor ajustado à mão também fica fora da nota de hospedagem (o consumo nunca entra nela).
+    expect(reservationNotesContext(stay, financial(100000), [consumption({ status: "cancelled" })], now).expected).toEqual({ totalCents: 100000, lodgingOnlyCents: 100000, oldNoteCents: [] });
+    expect(reservationNotesContext(stay, financial(108450), [consumption({ sourceAmountCents: 9000 })], now).expected).toEqual({ totalCents: 108450, lodgingOnlyCents: 100000, oldNoteCents: [108450] });
   });
 
   it("falha fechada: sem valores confiáveis não há valor atual para comparar", () => {

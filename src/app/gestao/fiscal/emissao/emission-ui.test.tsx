@@ -23,7 +23,7 @@ function notes(lodging: string, consumption: string, extra: { lodging?: Record<s
     consumption: { state: consumption as NoteState, count: 1, issuedCount: 0, pendingCount: 1, hasTestNote: false, ...extra.consumption },
   };
 }
-const split = { ownNoteCents: 5000, adjustedCents: 0, accountIds: ["00000000-0000-4000-8000-00000000000a"] };
+const split = { ownNoteCents: 5000, adjustedCents: 0, manualCents: 0, consumptionCents: [5000], accountIds: ["00000000-0000-4000-8000-00000000000a"] };
 const GREEN = /data-tone="(success|ok)"/;
 
 describe("células de nota em Emitir notas", () => {
@@ -48,17 +48,23 @@ describe("células de nota em Emitir notas", () => {
     expect(waiting).toContain("depois que a conta for paga");
     expect(waiting).not.toContain("Pendente");
     const included = renderToStaticMarkup(<ConsumptionCell notes={notes("issued", "included_in_lodging")} split={split} />);
-    expect(included).toContain("Incluído na hospedagem");
-    expect(included).toContain("sai junto na nota de hospedagem");
+    expect(included).toContain("Incluído na hospedagem (nota antiga)");
+    expect(included).toContain("já saiu na nota de hospedagem antiga");
     expect(included).not.toMatch(GREEN);
     const none = renderToStaticMarkup(<ConsumptionCell notes={notes("issued", "not_applicable")} split={{ ...split, ownNoteCents: 0, accountIds: [] }} />);
     expect(none).toContain("Não se aplica");
     expect(none).not.toContain("Sem consumo");
   });
 
-  it("consumo com valor ajustado à mão avisa que sai na nota de hospedagem", () => {
+  it("consumo ajustado à mão ou lançado à mão fica pendente com o motivo, nunca na nota de hospedagem", () => {
     const html = renderToStaticMarkup(<ConsumptionCell notes={notes("issued", "pending")} split={{ ...split, adjustedCents: 3000 }} />);
-    expect(html).toContain("Valor ajustado à mão: sai na nota de hospedagem");
+    expect(html).toMatch(/Valor ajustado à mão \(R\$\s30,00\): pendente até os itens fecharem com o valor/);
+    expect(html).toContain("Pendente");
+    expect(html).not.toContain("sai na nota de hospedagem");
+    const manual = renderToStaticMarkup(<ConsumptionCell notes={notes("issued", "pending")} split={{ ...split, manualCents: 1500 }} />);
+    expect(manual).toMatch(/Consumo lançado sem os produtos \(R\$\s15,00\): lance os produtos pelo aplicativo de consumo, na conta da suíte/);
+    const off = renderToStaticMarkup(<ConsumptionCell notes={notes("issued", "pending", { consumption: { detail: "A nota de consumo está desligada. Veja em Fiscal > Situação." } })} split={split} />);
+    expect(off).toContain("A nota de consumo está desligada. Veja em Fiscal &gt; Situação.");
   });
 
   it("estado desconhecido ou leitura indisponível nunca vira pendência nem emitida", () => {

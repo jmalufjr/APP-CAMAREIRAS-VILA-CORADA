@@ -18,7 +18,7 @@ function notes(lodging: string, consumption: string, extra: { lodging?: Record<s
   };
 }
 const ACCOUNT = "00000000-0000-4000-8000-00000000000a";
-const split = { ownNoteCents: 14200, adjustedCents: 0, accountIds: [ACCOUNT] };
+const split = { ownNoteCents: 14200, adjustedCents: 0, manualCents: 0, consumptionCents: [14200], accountIds: [ACCOUNT] };
 const pendingRow: EmissionListRow = {
   key: "ext-1", reference: "RES01", guest: "Pessoa Teste", stay: "12/11/2026 a 15/11/2026", status: "Faltam as notas de hospedagem e de consumo", pending: true,
   notes: notes("pending", "pending"), split, expectedCents: 185000, differenceCents: null, actions: { lodging: true, consumption: true, consumptionIsTest: false },
@@ -26,7 +26,7 @@ const pendingRow: EmissionListRow = {
 const settledRow: EmissionListRow = {
   key: "ext-2", reference: "RES02", guest: "Outra Hóspede", stay: "01/11/2026 a 04/11/2026", status: "Nada pendente", pending: false,
   notes: notes("issued", "not_applicable", { lodging: { number: "15", amountCents: 90000, scope: "total" } }),
-  split: { ownNoteCents: 0, adjustedCents: 0, accountIds: [] }, expectedCents: null, differenceCents: 0, actions: { lodging: false, consumption: false, consumptionIsTest: false },
+  split: { ownNoteCents: 0, adjustedCents: 0, manualCents: 0, consumptionCents: [], accountIds: [] }, expectedCents: null, differenceCents: 0, actions: { lodging: false, consumption: false, consumptionIsTest: false },
 };
 const base: EmissionViewProps = {
   summary: { reservations: 30, lodgingMissing: 2, consumptionAccountsMissing: 1, problemNotes: 0, unknown: 0, testNotes: 0 },

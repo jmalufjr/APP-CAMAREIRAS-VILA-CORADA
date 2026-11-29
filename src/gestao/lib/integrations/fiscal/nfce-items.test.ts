@@ -77,7 +77,7 @@ describe("fiscal classification comes only from a link approved by a person", ()
     const item = classifyNfceItem(water, new Map(), catalog);
     expect(item.classification).toBeNull();
     expect(item.blocks).toEqual([{ code: "PRODUCT_UNMAPPED", productId: WATER, productName: "Água sem gás", href: "/gestao/fiscal/produtos",
-      message: "Falta vincular o produto \"Água sem gás\" (frigobar) a um item da tabela da contabilidade." }]);
+      message: "Falta vincular o produto Água sem gás (frigobar)." }]);
   });
 
   it("never matches by name: a homonym linked only in the bar does not classify the frigobar product", () => {
@@ -99,7 +99,7 @@ describe("fiscal classification comes only from a link approved by a person", ()
     const item = classifyNfceItem(snack, new Map([link("pool_bar", SNACK, 22)]), catalog);
     expect(item.classification).toBeNull();
     expect(item.blocks).toMatchObject([{ code: "PRODUCT_PENDING_REVIEW", productId: SNACK,
-      message: "O produto \"Americano\" está vinculado a \"Item em dúvida\", que a contabilidade ainda não liberou." }]);
+      message: "Aguardando classificação da contabilidade: Americano." }]);
   });
 
   it("blocks removed links, links to another origin's row and links to an old catalog version", () => {

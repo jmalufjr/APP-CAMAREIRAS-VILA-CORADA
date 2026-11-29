@@ -89,7 +89,7 @@ export function EmissionView({
   return <FiscalPage title="Emitir notas" lead={EMISSION_LEAD} actions={<ButtonLink href={fiscalSectionHref("issued")}>Ver notas emitidas</ButtonLink>}>
     {testEnvironment || !complete || !canWrite ? <Stack>
       {testEnvironment ? <InlineNotice tone="warn" title="Nota de consumo em ambiente de teste">
-        As notas de consumo emitidas agora são de teste e não têm valor fiscal: aparecem como “Teste”, nunca como emitidas, e o consumo continua saindo na nota de hospedagem. Quem liga a nota de consumo de verdade é quem cuida do sistema; o ambiente atual aparece em Situação.
+        A nota de consumo está em teste. As notas de consumo emitidas agora são de teste e não têm valor fiscal: aparecem como “Teste”, nunca como emitidas. O consumo fica pendente até a nota de consumo de verdade ser ligada, e não entra na nota de hospedagem. Quem liga é quem cuida do sistema; o ambiente atual aparece em Situação.
       </InlineNotice> : null}
       {!complete ? <InlineNotice tone="warn" title="Consulta incompleta">
         {!lodgingAvailable ? "As notas de hospedagem" : "As notas de consumo"} não puderam ser consultadas agora. As notas marcadas como “Indisponível” não significam que a nota não existe.
@@ -143,9 +143,8 @@ export function EmissionView({
     </Section>
 
     <Disclosure summary="Como estes valores são calculados" standalone>
-      {consumptionNoteLive
-        ? "O valor previsto da nota de hospedagem soma hospedagem, extras e o consumo lançado ou ajustado à mão. O consumo do bar e do frigobar vindo do aplicativo sai na nota de consumo; a taxa de serviço fica fora dela."
-        : "Enquanto a nota de consumo não estiver valendo de verdade, o valor previsto da nota de hospedagem soma hospedagem, extras e todo o consumo da estadia."}
+      O valor previsto da nota de hospedagem soma só hospedagem e extras. Todo o consumo sai em nota de consumo; a taxa de serviço fica fora dela.
+      {consumptionNoteLive ? "" : " A nota de consumo de verdade ainda não está ligada: até lá o consumo fica pendente, e não entra na nota de hospedagem."}
     </Disclosure>
     <Footnote>“Pendente” considera só as notas feitas por este sistema: se alguma nota foi emitida por fora, confira antes de emitir outra.</Footnote>
   </FiscalPage>;

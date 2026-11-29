@@ -257,17 +257,15 @@ describe("confirmação da nota de hospedagem", () => {
   it("diz quanto de consumo fica fora da nota", () => {
     // Duas frases curtas, cada uma no seu parágrafo: o que entra e o que fica de fora.
     const outside = lodgingConfirm({ consumptionOutsideCents: 8450 });
-    expect(outside).toMatch(/<p class="[^"]*">Entra nesta nota: diárias e extras lançados na reserva\.<\/p><p class="[^"]*">Fica de fora: bar e frigobar do aplicativo \(R\$ 84,50, com a taxa de serviço\), que saem na nota de consumo\.<\/p>/);
-    // Nota só de hospedagem que leva algum consumo dentro (lançado ou ajustado à mão): a confirmação diz isso.
-    const carried = lodgingConfirm({ carriesConsumption: true, consumptionOutsideCents: 8450 });
-    expect(carried).toContain("Entra nesta nota: diárias, extras e o consumo sem nota própria (lançado ou ajustado à mão).");
-    expect(carried).toContain("Fica de fora: bar e frigobar do aplicativo (R$ 84,50, com a taxa de serviço)");
-    expect(lodgingConfirm({ carriesConsumption: true, consumptionOutsideCents: 0 })).not.toContain("Fica de fora");
+    expect(outside).toMatch(/<p class="[^"]*">Entra nesta nota: diárias e extras lançados na reserva\.<\/p><p class="[^"]*">Fica de fora: o consumo da reserva \(R\$ 84,50, com a taxa de serviço\), que sai na nota de consumo\.<\/p>/);
     expect(lodgingConfirm({ consumptionOutsideCents: 0 })).not.toContain("Fica de fora");
-    // Enquanto a nota de consumo de verdade não está ligada, a nota de hospedagem leva o consumo junto.
-    const total = lodgingConfirm({ includesConsumption: true, consumptionOutsideCents: 8450 });
-    expect(total).toContain("Entra nesta nota: diárias, extras e o consumo da estadia.");
-    expect(total).not.toContain("Fica de fora");
+    // A nota que vai sair agora NUNCA leva consumo: as marcas antigas (consumo junto, consumo lançado à mão) não mudam as frases.
+    for (const props of [{ carriesConsumption: true, consumptionOutsideCents: 8450 }, { includesConsumption: true, consumptionOutsideCents: 8450 }]) {
+      const html = lodgingConfirm(props);
+      expect(html).toContain("Entra nesta nota: diárias e extras lançados na reserva.");
+      expect(html).toContain("Fica de fora: o consumo da reserva (R$ 84,50, com a taxa de serviço)");
+      expect(html).not.toMatch(/consumo da estadia|consumo que sai nesta nota|consumo sem nota própria/);
+    }
     // Frases curtas e sem jargão: nenhuma passa de 110 letras, e a frase comprida de antes não volta.
     for (const input of [{ includesConsumption: false, carriesConsumption: false, consumptionOutsideCents: 8450 }, { includesConsumption: false, carriesConsumption: true, consumptionOutsideCents: 1234567 },
       { includesConsumption: true, carriesConsumption: false, consumptionOutsideCents: null }]) {
@@ -283,9 +281,10 @@ describe("confirmação da nota de hospedagem", () => {
     expect(html).toContain('aria-label="O que compõe o valor da nota"');
     expect(html).toMatch(/<dt>Hospedagem<\/dt><dd>R\$ 950,00<\/dd>.*<dt>Extras<\/dt><dd>R\$ 150,00<\/dd>.*<div data-total="true"><dt>Valor da nota<\/dt><dd>R\$ 1\.100,00<\/dd>/);
     expect(html).toContain("Entra nesta nota: diárias e extras lançados na reserva.");
-    // Consumo lançado à mão: linha própria, e o total continua sendo o valor confirmado.
+    // Composição com consumo dentro só existe em nota ANTIGA: a linha diz isso, e o total continua sendo o valor.
     const carried = lodgingConfirm({ amountCents: 114000, carriesConsumption: true, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false } });
-    expect(carried).toMatch(/<dt>Consumo que sai nesta nota<\/dt><dd>R\$ 40,00<\/dd>.*<dt>Valor da nota<\/dt><dd>R\$ 1\.140,00<\/dd>/);
+    expect(carried).toMatch(/<dt>Consumo dentro desta nota \(nota antiga\)<\/dt><dd>R\$ 40,00<\/dd>.*<dt>Valor da nota<\/dt><dd>R\$ 1\.140,00<\/dd>/);
+    expect(carried).not.toContain("Consumo que sai nesta nota");
     // Valor que mudou na confirmação (a composição lida não soma o valor novo) ou leitura sem composição: só a frase.
     expect(lodgingConfirm({ amountCents: 120000, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false } })).not.toContain("<dl");
     expect(lodgingConfirm()).not.toContain("<dl");
@@ -342,11 +341,11 @@ describe("confirmação da nota de consumo", () => {
 
   it("diz o que entra na nota de consumo e onde saem as diárias e os extras, só com a nota de consumo ligada de verdade", () => {
     const html = consumptionConfirm({ nfceProduction: true });
-    expect(html).toContain("Nota de consumo (NFC-e): bar e frigobar do aplicativo. As diárias e os extras lançados na reserva saem na nota de hospedagem.");
+    expect(html).toContain("Nota de consumo (NFC-e): todo o consumo do bar e do frigobar. As diárias e os extras lançados na reserva saem na nota de hospedagem.");
     expect(html).not.toMatch(/\bquartos?\b/i);
-    // Desligada, em teste ou sem a informação: a confirmação não afirma a regra (o consumo sai na nota de hospedagem).
+    // Desligada, em teste ou sem a informação: a confirmação (que aí só emite nota de teste) não repete a regra.
     for (const props of [{}, { nfceProduction: false }, { nfceProduction: null }, { nfceProduction: false, test: true }, { nfceProduction: true, test: true }])
-      expect(consumptionConfirm(props)).not.toContain("bar e frigobar do aplicativo");
+      expect(consumptionConfirm(props)).not.toContain("todo o consumo do bar");
   });
 
   it("CPF inválido avisa e não entra na frase", () => {

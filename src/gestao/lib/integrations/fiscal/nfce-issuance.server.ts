@@ -1,19 +1,24 @@
 import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { gestaoPath } from "@/gestao/lib/base-path";
-import { listImportedConsumptionCharges } from "@/gestao/lib/integrations/consumos/consumption-charge.server";
-import { readConsumptionBillVersion, readRawConsumptionBill, type RawConsumptionBill } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
+import { getManualConsumptionCharge, listImportedConsumptionCharges } from "@/gestao/lib/integrations/consumos/consumption-charge.server";
+import { readConsumptionBillVersion, readRawConsumptionBill } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
 import { listConsumptionExclusions, listConsumptionReviews } from "@/gestao/lib/integrations/consumos/consumption-review.server";
 import { clearReservationMapResponseCache } from "@/gestao/lib/reservations/reservation-map-response-cache.server";
-import { lodgingNoteLive, nfceStartDate, pousadaDay, routeConsumptionCharge, routingBillFacts } from "./consumption-note-routing";
-import { listInvoices } from "./invoice.server";
+import {
+  CONSUMPTION_ROUTE_MESSAGES, INCLUDED_IN_OLD_LODGING_NOTE, OLD_ACCOUNT_WARNING, PAYMENT_CHOICE_MESSAGE, itemizedConsumptionLines, lodgingNoteCoversConsumption,
+  lodgingNoteLive, lodgingOnlyNoteCarriedConsumption, nfceStartDate, pousadaDay, routeConsumptionCharge, routingBillFacts, wasInsideLodgingOnlyNote,
+  type RoutingCharge, type RoutingLodgingInvoice,
+} from "./consumption-note-routing";
+import { getInvoiceEditor, listInvoices } from "./invoice.server";
+import { NFCE_PAYMENT_CHOICES } from "./nfce-issue-options";
 import { loadNfceCertificate, nfceIssuanceEnabled, nfceIssuanceEnvironment, nfceIssuanceProblems, readNfceConfiguration } from "./nfce-config.server";
 import { parseNfceConsumer, sealedNfceConsumer } from "./nfce-consumer";
 import { loadNfceCore } from "./nfce-core.server";
 import { NFCE_ERROR_MESSAGES, NfceError } from "./nfce-errors";
 import {
   NFCE_MAX_ITEMS, classifyNfceItem, formatBrl, groupNfceLines, nfceItemInputs, nfceItemsHash, nfcePayment, nfcePaymentInputs, sealedNfceItems,
-  splitCourtesyItems,
+  splitCourtesyItems, type RawNfceLine,
 } from "./nfce-items";
 import { sealNfcePayload, unsealNfcePayload, type NfceSealIdentity } from "./nfce/sealed-payload.server";
 import type {
@@ -22,7 +27,7 @@ import type {
 import {
   FISCAL_ENV, NFCE_DEFAULTS, NFCE_DOCUMENT_COLUMNS, NFCE_NUMBER_TAKEN_CODES, fiscalDbErrorCode, nfceDocumentFromRow, productMapKey,
   type NfceBlock, type NfceDocumentRow, type NfceDocumentRowWithPayload, type NfceDocumentStatus, type NfceDocumentSummary,
-  type NfceEnvironment, type NfceIssuePreview, type NfceReserveSnapshot, type NfceServiceFeeMode, type NfceTransitionChanges,
+  type NfceEnvironment, type NfceIssuePreview, type NfcePaymentOption, type NfceReserveSnapshot, type NfceServiceFeeMode, type NfceTransitionChanges,
   type ProductMapEntry, type ReserveNfceDocumentArgs, type TransitionNfceDocumentArgs,
 } from "./notes-contract";
 import { getNfceDocumentPayload, listAcceptedTestQrVersions, listNfceDocuments, listProductMap, nfceReadEnvironment } from "./notes-read.server";
@@ -129,9 +134,67 @@ export function nfceIssuanceReadiness(): { enabled: boolean; environment: NfceEn
   return { enabled: nfceIssuanceEnabled(), environment: nfceIssuanceEnvironment(), ready: problems.length === 0, problems };
 }
 
-type PreviewContext = { preview: NfceIssuePreview; bill: RawConsumptionBill };
+/** O que a prévia aceita além da conta. Nada disto muda o que está gravado na conta ou na reserva. */
+export type NfcePreviewOptions = {
+  /** "manual" = accountId é a cobrança de um consumo lançado à mão na reserva. Padrão: conta do aplicativo. */
+  source?: "account" | "manual";
+  /** d) Forma de pagamento escolhida na confirmação. Só vale quando a conta não tem forma registrada; vai gravada só na nota. */
+  paymentMethod?: string | null;
+  /**
+   * Quanto a nota só de hospedagem da reserva valeria hoje (diárias + extras), quando quem chama já leu. Só o
+   * servidor informa (o painel da reserva); as rotas nunca aceitam este valor do navegador.
+   */
+  lodgingOnlyTodayCents?: number | null;
+};
+/** recheck: a conta (ou o consumo lançado à mão) continua igual à da conferência? É chamado no instante de enviar. */
+type PreviewContext = { preview: NfceIssuePreview; recheck: () => Promise<"same" | "changed" | "unavailable"> };
 
-async function computePreview(accountInput: string): Promise<PreviewContext> {
+/** Formas de pagamento que a confirmação oferece (as mesmas do mapa único da nota de consumo). */
+const PAYMENT_OPTIONS: NfcePaymentOption[] = [...NFCE_PAYMENT_CHOICES];
+
+/** d) A forma de pagamento da nota: a registrada na conta; sem ela, a escolhida na confirmação. */
+function resolvePayment(recordedMethod: string | null, paid: boolean, chosenMethod: string | null | undefined) {
+  const recorded = nfcePayment(recordedMethod);
+  if (!paid || recorded.tPag) return { recorded, payment: recorded, choice: undefined };
+  if (chosenMethod !== undefined && chosenMethod !== null && typeof chosenMethod !== "string") throw new NfceError("INVALID_INPUT");
+  const chosen = chosenMethod ? nfcePayment(chosenMethod) : null;
+  if (chosen && !chosen.tPag) throw new NfceError("INVALID_INPUT");
+  return { recorded, payment: chosen ?? recorded, choice: { required: true as const, options: PAYMENT_OPTIONS, chosen: chosen ? chosen.method : null } };
+}
+
+/**
+ * Quanto uma nota só de hospedagem valeria hoje. Só é lido quando a reserva tem nota só de hospedagem viva e o
+ * consumo é do tipo que a regra antiga colocava dentro dela: é a prova de que a nota antiga levou (ou não) o consumo.
+ * Sem conseguir ler, nada é liberado.
+ */
+async function lodgingOnlyToday(reference: string, known: number | null | undefined): Promise<number> {
+  if (typeof known === "number") return known;
+  try { return (await getInvoiceEditor(reference)).current.amountCents; }
+  catch { throw new NfceError("FISCAL_UNAVAILABLE"); }
+}
+/** R1 histórico: frase do bloqueio quando a nota de hospedagem antiga já levou este consumo. */
+function oldLodgingNoteBlock(lodging: NonNullable<RoutingLodgingInvoice>, href: string): NfceBlock {
+  return { code: "INCLUDED_IN_LODGING", href, message: lodging.status === "issued"
+    ? `${INCLUDED_IN_OLD_LODGING_NOTE}: este consumo já saiu na nota de hospedagem${lodging.number ? ` nº ${lodging.number}` : ""}. `
+      + "A nota de consumo fica bloqueada para o imposto não ser cobrado duas vezes. Se essa nota de hospedagem for cancelada, o consumo volta a ficar pendente."
+    : "A nota de hospedagem desta reserva foi enviada com o consumo incluído e ainda aguarda confirmação. A nota de consumo fica bloqueada até essa situação ser resolvida." };
+}
+/** R4 e configuração: o servidor está pronto para emitir? Desligada, o consumo fica pendente (nunca vai para a hospedagem). */
+function serverBlocks(): NfceBlock[] {
+  const situationHref = gestaoPath("/fiscal/situacao");
+  const serverProblems = nfceIssuanceProblems();
+  const blocks: NfceBlock[] = [];
+  if (!nfceIssuanceEnabled()) {
+    serverProblems.shift();
+    blocks.push({ code: "ISSUANCE_DISABLED", href: situationHref,
+      message: `${CONSUMPTION_ROUTE_MESSAGES.nfce_off}. O consumo fica pendente até ela ser ligada no servidor.` });
+  }
+  for (const problem of serverProblems) blocks.push({ code: "CONFIGURATION_MISSING", message: problem, href: situationHref });
+  return blocks;
+}
+
+async function computePreview(accountInput: string, options: NfcePreviewOptions = {}): Promise<PreviewContext> {
+  if (options.source === "manual") return computeManualPreview(accountInput, options);
   if (typeof accountInput !== "string" || !UUID.test(accountInput)) throw new NfceError("INVALID_INPUT");
   const accountId = accountInput.toLowerCase();
   const configuration = readNfceConfiguration();
@@ -157,13 +220,11 @@ async function computePreview(accountInput: string): Promise<PreviewContext> {
   if (bill.status !== "paid")
     blocks.push({ code: "ACCOUNT_NOT_PAID", message: bill.status === "open" ? "A conta ainda está aberta. A nota só sai depois do pagamento."
       : "A conta está fechada, mas ainda não foi paga. A nota só sai depois do pagamento.", href: consumoHref });
-  const payment = nfcePayment(bill.paymentMethod);
-  // Sem a forma de pagamento não há nota de consumo: pela regra única, este consumo sai na nota de hospedagem.
-  if (bill.status === "paid" && (!payment.tPag || !bill.paidAt))
-    blocks.push({ code: "PAYMENT_METHOD_UNSUPPORTED", message: (!bill.paymentMethod || !bill.paidAt
-      ? "A conta foi paga sem a forma de pagamento registrada, e a nota de consumo precisa dessa informação."
-      : "A forma de pagamento desta conta não é reconhecida para a nota de consumo.")
-      + " Por isso este consumo sai na nota de hospedagem da reserva e não tem nota de consumo." });
+  // d) Conta paga sem forma de pagamento registrada NÃO bloqueia: a confirmação pede a forma e a nota sai com a
+  //    escolhida (gravada só na nota; a conta do aplicativo não é alterada).
+  const { recorded: recordedPayment, payment, choice: paymentChoice } = resolvePayment(bill.paymentMethod, bill.status === "paid", options.paymentMethod);
+  const warnings: string[] = [];
+  if (paymentChoice) warnings.push(PAYMENT_CHOICE_MESSAGE);
 
   // 3. Associação à reserva (o que vale é o registro da gestão, conferido contra o sistema principal)
   const charge = charges.charges.find(item => item.accountId.toLowerCase() === accountId && item.status === "active");
@@ -179,41 +240,43 @@ async function computePreview(accountInput: string): Promise<PreviewContext> {
   else if (bill.staysReservationId !== reservation.externalId)
     blocks.push({ code: "ACCOUNT_NOT_LINKED", message: "No aplicativo, esta conta aponta para outra reserva. Confira a associação antes de emitir a nota.", href: consumoHref });
 
-  // 3b. Em qual nota este consumo sai (regra única de consumption-note-routing.ts). Só vale para nota de verdade:
-  //     no ambiente de teste a nota de consumo pode ser emitida sem mexer na nota de hospedagem.
+  // e) Consumo com valor (ou itens) ajustado à mão na reserva: a nota sai com os itens AJUSTADOS quando eles são
+  //    produtos de verdade e a soma fecha com o valor da cobrança. Senão o consumo fica pendente, com a frase e o
+  //    caminho para corrigir. Nunca vai para a nota de hospedagem.
+  const adjustedLines = charge?.locallyAdjusted ? itemizedConsumptionLines(charge.localItems, charge.amountCents, charge.sourceItems) : null;
+
+  // 3b. Regra única (consumption-note-routing.ts): R1 histórico (nota de hospedagem antiga que já levou o consumo) e
+  //     a pendência do ajuste à mão. Só vale para nota de verdade: no ambiente de teste a nota de consumo pode ser
+  //     emitida sem mexer em nada.
   if (environment === "production" && reservation) {
     const invoices = await listInvoices([reservation.externalId]);
     // Sem saber se a nota de hospedagem já levou este consumo, nada é liberado.
     if (!invoices.available) throw new NfceError("FISCAL_UNAVAILABLE");
     const lodging = invoices.invoices.get(reservation.externalId);
     const reservationHref = gestaoPath(`/reservas/${encodeURIComponent(reservation.reference)}`);
-    // A pergunta aqui é "esta conta pode ter nota de consumo de verdade?": a rota é decidida como se a nota de
-    // consumo estivesse ligada em produção (se não estiver, o bloqueio de servidor desligado aparece mais abaixo).
-    const route = routeConsumptionCharge({ kind: "consumption", source: "consumption_api", status: "active",
+    const routingCharge: RoutingCharge = { kind: "consumption", source: "consumption_api", status: "active",
       amountCents: charge?.amountCents ?? 0, sourceAmountCents: charge?.sourceAmountCents ?? null,
-      localItems: charge?.locallyAdjusted ? [] : null, sourceKey: `consumption-account:${accountId}` },
-    { nfceProduction: true, lodgingInvoice: lodging, nfceStartDate: nfceStartDate(),
-      billFacts: new Map([[accountId, routingBillFacts({ paid: bill.status === "paid", paidAt: bill.paidAt, paymentMethod: bill.paymentMethod })]]) });
-    // A nota de hospedagem desta reserva já saiu só de hospedagem: o que "entra na nota de hospedagem" pode ter ficado de fora dela.
-    const lodgingAlreadyOut = lodgingNoteLive(lodging) && lodging!.scope === "lodging_only"
-      ? ` A nota de hospedagem desta reserva${lodging!.number ? ` (nº ${lodging!.number})` : ""} já foi emitida: confira no cartão da hospedagem se o valor dela inclui este consumo.` : "";
-    const brDay = (day: string | null) => day ? day.split("-").reverse().join("/") : "data não informada";
-    if (route.reason === "lodging_note_total")
-      blocks.push({ code: "INCLUDED_IN_LODGING", href: reservationHref, message: lodging!.status === "issued"
-        ? `${route.message}${lodging!.number ? ` nº ${lodging!.number}` : ""}. A nota de consumo fica bloqueada para o imposto não ser cobrado duas vezes. `
-          + "Se essa nota de hospedagem for cancelada, a nota de consumo volta a ficar disponível."
-        : "A nota de hospedagem desta reserva foi enviada com o consumo incluído e ainda aguarda confirmação. A nota de consumo fica bloqueada até essa situação ser resolvida." });
+      localItems: charge?.locallyAdjusted ? charge.localItems ?? [] : null, sourceItems: charge?.sourceItems ?? null,
+      sourceKey: `consumption-account:${accountId}` };
+    const startDate = nfceStartDate();
+    const billFacts = new Map([[accountId, routingBillFacts({ paid: bill.status === "paid", paidAt: bill.paidAt, paymentMethod: bill.paymentMethod })]]);
+    // Nota só de hospedagem viva + consumo que a regra antiga colocava dentro dela: a prova é o valor de hoje.
+    const lodgingOnlyTodayCents = lodgingNoteLive(lodging) && lodging!.scope === "lodging_only" && wasInsideLodgingOnlyNote(routingCharge, { billFacts, nfceStartDate: startDate })
+      ? await lodgingOnlyToday(reservation.reference, options.lodgingOnlyTodayCents) : null;
+    // A pergunta aqui é "esta conta pode ter nota de consumo de verdade?": decide-se como se a nota de consumo
+    // estivesse ligada em produção (se não estiver, o bloqueio de servidor desligado aparece mais abaixo).
+    const route = routeConsumptionCharge(routingCharge, { nfceProduction: true, lodgingInvoice: lodging, nfceStartDate: startDate, billFacts, lodgingOnlyTodayCents });
+    if (route.route === "lodging_note") blocks.push(oldLodgingNoteBlock(lodging!, reservationHref));
     else if (route.reason === "adjusted_by_hand" && charge)
-      blocks.push({ code: "LOCAL_ADJUSTMENT", href: reservationHref, message: `${route.message}. `
+      blocks.push({ code: "LOCAL_ADJUSTMENT", href: reservationHref, message: `${route.message} `
         + (charge.amountCents !== charge.sourceAmountCents
-          ? `O consumo desta conta foi corrigido na reserva (${formatBrl(charge.amountCents)} no lugar de ${formatBrl(charge.sourceAmountCents)}), `
-          : "Os itens desta conta foram corrigidos na reserva, ")
-        + `por isso ele entra na nota de hospedagem e não tem nota de consumo.${lodgingAlreadyOut}` });
-    else if (route.reason === "before_nfce_start")
-      blocks.push({ code: "BEFORE_NFCE_START", href: reservationHref, message: `${route.message}. `
-        + `Esta conta foi paga em ${brDay(pousadaDay(bill.paidAt))}, antes de ${brDay(nfceStartDate())}, o dia em que a nota de consumo começou a valer.${lodgingAlreadyOut}` });
-    else if (route.reason === "payment_method_missing" && lodgingAlreadyOut)
-      blocks.push({ code: "PAYMENT_METHOD_UNSUPPORTED", href: reservationHref, message: lodgingAlreadyOut.trim() });
+          ? `Na reserva este consumo vale ${formatBrl(charge.amountCents)}; no aplicativo, ${formatBrl(charge.sourceAmountCents)}.`
+          : "Os itens desta conta foram corrigidos na reserva.") });
+    // g) Conta paga antes da data de início: não bloqueia, só avisa.
+    if (route.warning === OLD_ACCOUNT_WARNING) {
+      const brDay = (day: string | null) => day ? day.split("-").reverse().join("/") : "data não informada";
+      warnings.push(`${OLD_ACCOUNT_WARNING}. Ela foi paga em ${brDay(pousadaDay(bill.paidAt))}, antes de ${brDay(startDate)}, o dia em que a nota de consumo começou a valer.`);
+    }
   }
 
   // 4. Valores: as linhas têm de fechar com o que o hóspede pagou e com o que a reserva registra
@@ -227,26 +290,25 @@ async function computePreview(accountInput: string): Promise<PreviewContext> {
   const linkMap = new Map<string, ProductMapEntry>(links.entries.filter(entry => entry.status === "approved")
     .map(entry => [productMapKey(entry.category, entry.productId), entry]));
   let grouped: ReturnType<typeof groupNfceLines>;
-  try { grouped = groupNfceLines(bill.lines); } catch { throw new NfceError("SOURCE_UNAVAILABLE"); }
+  // e) Com itens ajustados que fecham, a nota sai com eles; senão, com as linhas da conta no aplicativo.
+  try { grouped = groupNfceLines(adjustedLines ?? bill.lines); } catch { throw new NfceError("SOURCE_UNAVAILABLE"); }
   // Cortesia (linha de valor zero) fica fora da nota: a nota não aceita item sem valor e sai com os demais.
   const { charged, courtesy } = splitCourtesyItems(grouped);
   const items = charged.map(item => classifyNfceItem(item, linkMap));
   const productsCents = items.reduce((sum, item) => sum + item.totalCents, 0);
-  const serviceFeeCents = Math.max(0, bill.totals.serviceFeeCents);
+  // Itens ajustados só são aceitos sem taxa de serviço embutida (itemizedConsumptionLines): a nota não leva taxa.
+  const serviceFeeCents = adjustedLines ? 0 : Math.max(0, bill.totals.serviceFeeCents);
   const amountCents = productsCents + (serviceFeeMode === "voutro" ? serviceFeeCents : 0);
   if (!items.length || productsCents < 1) blocks.push({ code: "ACCOUNT_EMPTY", message: "Esta conta não tem consumo para emitir nota." });
   if (items.length > NFCE_MAX_ITEMS) blocks.push({ code: "ACCOUNT_EMPTY", message: "Esta conta tem itens demais para uma única nota. Fale com o suporte." });
-  if (productsCents !== bill.totals.productsCents) blocks.push({ code: "TOTAL_MISMATCH", message: "A soma dos itens não fechou com a conta. A emissão fica bloqueada até conferir." });
+  if (productsCents !== (adjustedLines ? charge!.amountCents : bill.totals.productsCents))
+    blocks.push({ code: "TOTAL_MISMATCH", message: "A soma dos itens não fechou com a conta. A emissão fica bloqueada até conferir." });
 
-  // 6. Servidor pronto para emitir
-  const situationHref = gestaoPath("/fiscal/situacao");
-  const serverProblems = nfceIssuanceProblems();
-  if (!nfceIssuanceEnabled()) {
-    blocks.push({ code: "ISSUANCE_DISABLED", message: serverProblems.shift() ?? NFCE_ERROR_MESSAGES.ISSUANCE_DISABLED, href: situationHref });
-  }
-  for (const problem of serverProblems) blocks.push({ code: "CONFIGURATION_MISSING", message: problem, href: situationHref });
+  // 6. Servidor pronto para emitir (R4: desligada, o consumo fica pendente)
+  blocks.push(...serverBlocks());
 
-  const itemsHash = nfceItemsHash({ accountId, items, serviceFeeMode, serviceFeeCents, amountCents, tPag: payment.tPag });
+  // A forma escolhida na confirmação não entra na impressão digital: ela é um dado do próprio pedido de emissão.
+  const itemsHash = nfceItemsHash({ accountId, items, serviceFeeMode, serviceFeeCents, amountCents, tPag: recordedPayment.tPag });
 
   // 1. Nota que já existe para esta conta (neste ambiente): vem na frente de qualquer outro aviso.
   const live = documents.documents.find(document => document.status === "issued")
@@ -264,22 +326,114 @@ async function computePreview(accountInput: string): Promise<PreviewContext> {
   const preview: NfceIssuePreview = {
     accountId, reservationExternalId: reservation?.externalId ?? null, reservationReference: reservation?.reference ?? null,
     environment, suiteLabel: bill.suiteLabel, accountStatus: bill.status, accountVersion: bill.version, itemsHash, items,
-    productsCents, serviceFeeCents, serviceFeeMode, amountCents, paidCents: bill.totals.totalCents,
+    productsCents, serviceFeeCents, serviceFeeMode, amountCents, paidCents: adjustedLines ? charge!.amountCents : bill.totals.totalCents,
     payment: { method: payment.method, label: payment.label, tPag: payment.tPag }, paidAt: bill.paidAt,
     ...(courtesy.length ? { courtesyItems: courtesy } : {}),
     ...(excluded ? { excluded: true } : {}),
+    ...(paymentChoice ? { paymentChoice } : {}),
+    ...(warnings.length ? { warnings } : {}),
+    ...(adjustedLines ? { adjustedItems: true } : {}),
     blocks, canIssue: blocks.length === 0 && items.every(item => item.blocks.length === 0), existing,
   };
-  return { preview, bill };
+  const recheck = async () => {
+    const current = await readConsumptionBillVersion(accountId);
+    if (current.state === "unavailable") return "unavailable" as const;
+    return current.state === "ready" && current.version === bill.version && current.status === "paid" ? "same" as const : "changed" as const;
+  };
+  return { preview, recheck };
+}
+
+/**
+ * f) Prévia da nota de consumo de um CONSUMO LANÇADO À MÃO na reserva (não há conta no aplicativo). A chave da nota é
+ * a própria cobrança. Os produtos só valem quando estão GRAVADOS na cobrança (local_items), com a soma fechando com o
+ * valor lançado. Hoje o banco não grava produtos num lançamento à mão: a prévia fica pendente com a frase da regra
+ * (lançar os produtos pelo aplicativo de consumo, na conta da suíte). Produto digitado na hora de emitir NÃO é
+ * aceito: a nota tem de bater com o que está registrado. A forma de pagamento é sempre pedida na confirmação.
+ * Nada aqui altera a reserva.
+ */
+async function computeManualPreview(chargeInput: string, options: NfcePreviewOptions): Promise<PreviewContext> {
+  if (typeof chargeInput !== "string" || !UUID.test(chargeInput)) throw new NfceError("INVALID_INPUT");
+  const chargeId = chargeInput.toLowerCase();
+  const configuration = readNfceConfiguration();
+  const environment = nfceIssuanceEnvironment() ?? nfceReadEnvironment();
+  const [read, links, documents] = await Promise.all([
+    getManualConsumptionCharge(chargeId), listProductMap(), listNfceDocuments({ environment, accountId: chargeId, pageSize: 50 }),
+  ]);
+  if (read.state !== "connected") throw new NfceError("SOURCE_UNAVAILABLE");
+  if (!read.charge) throw new NfceError("ACCOUNT_NOT_FOUND");
+  if (!links.available || !documents.available) throw new NfceError("FISCAL_UNAVAILABLE");
+  const charge = read.charge;
+  const reservationHref = gestaoPath(`/reservas/${encodeURIComponent(charge.reservationReference)}`);
+  const blocks: NfceBlock[] = [];
+  if (charge.status !== "active")
+    blocks.push({ code: "ACCOUNT_NOT_LINKED", message: "Este consumo foi cancelado na reserva. Não há nota a emitir.", href: reservationHref });
+
+  // Produtos: só os gravados na cobrança.
+  const lines: RawNfceLine[] | null = itemizedConsumptionLines(charge.localItems, charge.amountCents);
+  const manualItemsRequired = !lines;
+  if (!lines) blocks.push({ code: "MANUAL_ITEMS_REQUIRED", message: CONSUMPTION_ROUTE_MESSAGES.manual_without_items!, href: reservationHref });
+
+  // R1 histórico: a nota de hospedagem antiga já levou este consumo. Só vale para nota de verdade.
+  if (environment === "production") {
+    const invoices = await listInvoices([charge.reservationExternalId]);
+    if (!invoices.available) throw new NfceError("FISCAL_UNAVAILABLE");
+    const lodging = invoices.invoices.get(charge.reservationExternalId);
+    const lodgingOnlyTodayCents = lodgingNoteLive(lodging) && lodging!.scope === "lodging_only"
+      ? await lodgingOnlyToday(charge.reservationReference, options.lodgingOnlyTodayCents) : null;
+    if (lodgingNoteCoversConsumption(lodging) || lodgingOnlyNoteCarriedConsumption(lodging, { lodgingOnlyTodayCents }))
+      blocks.push(oldLodgingNoteBlock(lodging!, reservationHref));
+  }
+
+  const linkMap = new Map<string, ProductMapEntry>(links.entries.filter(entry => entry.status === "approved")
+    .map(entry => [productMapKey(entry.category, entry.productId), entry]));
+  let grouped: ReturnType<typeof groupNfceLines>;
+  try { grouped = groupNfceLines(lines ?? []); } catch { throw new NfceError("INVALID_INPUT"); }
+  const items = grouped.map(item => classifyNfceItem(item, linkMap));
+  const productsCents = items.reduce((sum, item) => sum + item.totalCents, 0);
+  if (lines && productsCents !== charge.amountCents)
+    blocks.push({ code: "TOTAL_MISMATCH", href: reservationHref, message: `A soma dos produtos (${formatBrl(productsCents)}) é diferente do valor do consumo lançado (${formatBrl(charge.amountCents)}). `
+      + "Ajuste os produtos ou corrija o valor do lançamento na reserva." });
+  if (items.length > NFCE_MAX_ITEMS) blocks.push({ code: "ACCOUNT_EMPTY", message: "Este consumo tem itens demais para uma única nota. Fale com o suporte." });
+  blocks.push(...serverBlocks());
+
+  // Consumo lançado à mão não tem forma de pagamento registrada: a confirmação sempre pede.
+  const { payment, choice: paymentChoice } = resolvePayment(null, true, options.paymentMethod);
+  const feeModeText = process.env[FISCAL_ENV.nfceServiceFeeMode]?.trim();
+  const serviceFeeMode: NfceServiceFeeMode = configuration.ok ? configuration.configuration.serviceFeeMode
+    : feeModeText === "voutro" ? "voutro" : NFCE_DEFAULTS.serviceFeeMode;
+  // Lançamento à mão não tem taxa de serviço separada: o valor da nota é a soma dos produtos.
+  const itemsHash = nfceItemsHash({ accountId: chargeId, items, serviceFeeMode, serviceFeeCents: 0, amountCents: productsCents, tPag: null });
+
+  const live = documents.documents.find(document => document.status === "issued")
+    ?? documents.documents.find(document => document.status === "submitting" || document.status === "unknown");
+  const existing = live ?? documents.documents[0] ?? null;
+  if (live?.status === "issued") blocks.unshift({ code: "ALREADY_ISSUED", message: `Este consumo já tem a nota de consumo nº ${live.number} emitida.` });
+  else if (live) blocks.unshift({ code: "IN_PROGRESS", message: "Já existe uma nota deste consumo aguardando resposta da SEFAZ. Consulte o resultado antes de qualquer novo envio." });
+  const preview: NfceIssuePreview = {
+    accountId: chargeId, source: "manual", reservationExternalId: charge.reservationExternalId, reservationReference: charge.reservationReference,
+    environment, suiteLabel: charge.listingName, accountStatus: "paid", accountVersion: charge.revision, itemsHash, items,
+    productsCents, serviceFeeCents: 0, serviceFeeMode, amountCents: productsCents, paidCents: charge.amountCents,
+    payment: { method: payment.method, label: payment.label, tPag: payment.tPag }, paidAt: null,
+    ...(paymentChoice ? { paymentChoice } : {}),
+    ...(manualItemsRequired ? { manualItemsRequired: true } : {}),
+    blocks, canIssue: blocks.length === 0 && items.length > 0 && items.every(item => item.blocks.length === 0), existing,
+  };
+  const recheck = async () => {
+    const current = await getManualConsumptionCharge(chargeId);
+    if (current.state !== "connected") return "unavailable" as const;
+    return current.charge && current.charge.status === "active" && current.charge.revision === charge.revision
+      && current.charge.amountCents === charge.amountCents ? "same" as const : "changed" as const;
+  };
+  return { preview, recheck };
 }
 
 /**
  * Prévia da nota de consumo de uma conta, lida AO VIVO. Bloqueios vêm em frases prontas (preview.blocks e
  * preview.items[].blocks). Lança NfceError só quando nem dá para montar a prévia (conta não encontrada, leitura
- * indisponível).
+ * indisponível). options.source "manual" = consumo lançado à mão (accountId é a cobrança da reserva).
  */
-export async function previewNfce(accountId: string): Promise<NfceIssuePreview> {
-  return (await computePreview(accountId)).preview;
+export async function previewNfce(accountId: string, options: NfcePreviewOptions = {}): Promise<NfceIssuePreview> {
+  return (await computePreview(accountId, options)).preview;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -472,6 +626,13 @@ export type NfceIssueInput = {
    * AMOUNT_CHANGED com o valor de agora, para a tela mostrar e pedir a confirmação.
    */
   requireConfirmation?: boolean;
+  /** "manual" = accountId é a cobrança de um consumo lançado à mão na reserva. Padrão: conta do aplicativo. */
+  source?: "account" | "manual";
+  /**
+   * d) Forma de pagamento escolhida na confirmação, quando a conta não tem forma registrada (e sempre no consumo
+   * lançado à mão). Fica gravada só na nota; a conta do aplicativo não é alterada. Com forma registrada, é ignorada.
+   */
+  paymentMethod?: string | null;
 };
 
 /**
@@ -483,7 +644,11 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
     || typeof input.actor !== "string" || !input.actor.trim() || input.actor.length > 120
     || (input.expectedAccountVersion !== undefined && !Number.isSafeInteger(input.expectedAccountVersion))
     || (input.expectedAmountCents !== undefined && (!Number.isSafeInteger(input.expectedAmountCents) || input.expectedAmountCents < 1))
-    || (input.expectedItemsHash !== undefined && !/^[0-9a-f]{64}$/.test(input.expectedItemsHash))) throw new NfceError("INVALID_INPUT");
+    || (input.expectedItemsHash !== undefined && !/^[0-9a-f]{64}$/.test(input.expectedItemsHash))
+    || (input.source !== undefined && input.source !== "account" && input.source !== "manual")
+    || (input.paymentMethod !== undefined && input.paymentMethod !== null && typeof input.paymentMethod !== "string")
+    // Produto digitado na hora de emitir não é aceito: a nota sai só com o que está registrado.
+    || (input as { manualItems?: unknown }).manualItems !== undefined) throw new NfceError("INVALID_INPUT");
   const accountId = input.accountId.toLowerCase();
   const requestId = input.requestId.toLowerCase();
   // CPF ou CNPJ e nome do cliente: tudo opcional. Documento com dígito errado ou nome fora do tamanho param aqui.
@@ -508,12 +673,16 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
   }
 
   // Camada 2: conta relida ao vivo, com todos os bloqueios.
-  const { preview } = await computePreview(accountId);
+  const { preview, recheck } = await computePreview(accountId, { source: input.source ?? "account",
+    paymentMethod: input.paymentMethod ?? null });
   if (!preview.canIssue) {
     const blocks = [...preview.blocks, ...preview.items.flatMap(item => item.blocks)];
-    const code = blocks[0]?.code === "ALREADY_ISSUED" ? "ALREADY_ISSUED" : blocks[0]?.code === "IN_PROGRESS" ? "IN_PROGRESS" : "ISSUE_BLOCKED";
+    const code = blocks[0]?.code === "ALREADY_ISSUED" ? "ALREADY_ISSUED" : blocks[0]?.code === "IN_PROGRESS" ? "IN_PROGRESS"
+      : blocks[0]?.code === "MANUAL_ITEMS_REQUIRED" ? "MANUAL_ITEMS_REQUIRED" : "ISSUE_BLOCKED";
     throw new NfceError(code, { text: blocks[0]?.message, blocks, ...(preview.existing ? { document: preview.existing } : {}) });
   }
+  // d) Conta sem forma de pagamento registrada: sem a forma escolhida na confirmação, nada é enviado.
+  if (preview.paymentChoice && !preview.paymentChoice.chosen) throw new NfceError("PAYMENT_METHOD_REQUIRED");
   // O valor que a pessoa confirmou tem de ser o valor de agora. Diferente (ou não informado, quando exigido): nada é
   // enviado e a resposta leva o valor novo e o que identifica a prévia nova, para a tela confirmar de novo.
   const confirmation = { amountCents: preview.amountCents, itemsHash: preview.itemsHash, accountVersion: preview.accountVersion };
@@ -599,10 +768,10 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
     }
 
     // Camada 2 de novo, no instante de enviar: a conta tem de estar igual à que foi conferida.
-    const recheck = await readConsumptionBillVersion(accountId);
-    if (recheck.state !== "ready" || recheck.version !== preview.accountVersion || recheck.status !== "paid") {
+    const rechecked = await recheck();
+    if (rechecked !== "same") {
       await rejectUnsent("ACCOUNT_CHANGED", "A conta mudou enquanto a nota era preparada. Nada foi enviado.");
-      throw new NfceError(recheck.state === "unavailable" ? "SOURCE_UNAVAILABLE" : "ACCOUNT_CHANGED");
+      throw new NfceError(rechecked === "unavailable" ? "SOURCE_UNAVAILABLE" : "ACCOUNT_CHANGED");
     }
 
     // Camada 4b: XML assinado gravado ANTES do envio. Só quem vence esta troca de revisão transmite.

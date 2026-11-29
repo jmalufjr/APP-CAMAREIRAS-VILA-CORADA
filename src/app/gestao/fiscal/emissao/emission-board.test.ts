@@ -117,20 +117,23 @@ describe("onde o consumo sai e quanto a nota de hospedagem leva", () => {
     { kind: "consumption", source: "manual", status: "active", amountCents: 1500 },     // lançado à mão, sem itens
   ];
 
-  it("consumo do aplicativo tem nota própria; o que foi ajustado à mão e o lançado à mão ficam na hospedagem", () => {
-    expect(splitConsumption(charges)).toEqual({ ownNoteCents: 5000, adjustedCents: 5000, accountIds: [ACCOUNT_A] });
-    expect(splitConsumption([])).toEqual({ ownNoteCents: 0, adjustedCents: 0, accountIds: [] });
+  it("todo consumo sai em nota de consumo: o ajustado à mão e o lançado à mão também (pendentes), nunca na hospedagem", () => {
+    expect(splitConsumption(charges)).toEqual({ ownNoteCents: 11500, adjustedCents: 5000, manualCents: 1500, consumptionCents: [5000, 3000, 2000, 1500],
+      accountIds: [ACCOUNT_A, ACCOUNT_B, "00000000-0000-4000-8000-00000000000c"] });
+    expect(splitConsumption([])).toEqual({ ownNoteCents: 0, adjustedCents: 0, manualCents: 0, consumptionCents: [], accountIds: [] });
     // Regra única (consumption-note-routing.ts): itens corrigidos presentes, mesmo vazios, contam como ajuste à mão.
-    expect(splitConsumption([imported(ACCOUNT_A, 700, { localItems: [] })])).toEqual({ ownNoteCents: 0, adjustedCents: 700, accountIds: [] });
+    expect(splitConsumption([imported(ACCOUNT_A, 700, { localItems: [] })])).toEqual({ ownNoteCents: 700, adjustedCents: 700, manualCents: 0,
+      consumptionCents: [700], accountIds: [ACCOUNT_A] });
     // Duas cobranças da mesma conta não viram duas contas; chave fora do padrão não vira conta.
     expect(splitConsumption([imported(ACCOUNT_A, 100), imported(ACCOUNT_A.toUpperCase(), 200), imported("x", 300, { sourceKey: "outra-coisa" })]))
-      .toEqual({ ownNoteCents: 600, adjustedCents: 0, accountIds: [ACCOUNT_A] });
+      .toMatchObject({ ownNoteCents: 600, adjustedCents: 0, accountIds: [ACCOUNT_A] });
   });
 
-  it("valor previsto: com a nota de consumo valendo, o consumo com nota própria sai; fora disso a hospedagem leva tudo", () => {
+  it("valor previsto da nota de hospedagem: só diárias + extras, com a nota de consumo ligada, em teste ou desligada", () => {
     const split = splitConsumption(charges);
-    expect(lodgingForecastCents(111500, split, true)).toBe(106500);
-    expect(lodgingForecastCents(111500, split, false)).toBe(111500);
+    expect(lodgingForecastCents(111500, split, true)).toBe(100000);
+    expect(lodgingForecastCents(111500, split, false)).toBe(100000);
+    expect(lodgingForecastCents(111500, split)).toBe(100000);
   });
 
   it("aviso de diferença: nota emitida menor ou maior que o valor de hoje, conforme o que ela cobria", () => {
@@ -138,9 +141,14 @@ describe("onde o consumo sai e quanto a nota de hospedagem leva", () => {
     // Nota antiga, com o consumo dentro: compara com o total. Entrou um extra de R$ 200 depois.
     expect(lodgingDifferenceCents({ state: "issued", amountCents: 100000, scope: "total" }, 120000, split)).toBe(20000);
     expect(lodgingDifferenceCents({ state: "issued", amountCents: 120000, scope: "total" }, 120000, split)).toBe(0);
-    // Nota só de hospedagem: o consumo com nota própria não é diferença.
+    // Nota só de hospedagem: o consumo não é diferença.
+    expect(lodgingDifferenceCents({ state: "issued", amountCents: 100000, scope: "lodging_only" }, 111500, split)).toBe(0);
+    // Nota só de hospedagem ANTIGA, que saiu levando parte do consumo pela regra antiga: também não é diferença.
     expect(lodgingDifferenceCents({ state: "issued", amountCents: 106500, scope: "lodging_only" }, 111500, split)).toBe(0);
-    expect(lodgingDifferenceCents({ state: "issued", amountCents: 111500, scope: "lodging_only" }, 111500, split)).toBe(-5000);
+    expect(lodgingDifferenceCents({ state: "issued", amountCents: 111500, scope: "lodging_only" }, 111500, split)).toBe(0);
+    // Diárias que mudaram depois da emissão: diferença.
+    expect(lodgingDifferenceCents({ state: "issued", amountCents: 99000, scope: "lodging_only" }, 111500, split)).toBe(1000);
+    expect(lodgingDifferenceCents({ state: "issued", amountCents: 130000, scope: "lodging_only" }, 111500, split)).toBe(-30000);
     // Sem dados confiáveis, sem nota emitida ou sem saber o que a nota cobria: não afirma nada.
     expect(lodgingDifferenceCents({ state: "issued", amountCents: 100000, scope: "total" }, null, split)).toBeNull();
     expect(lodgingDifferenceCents({ state: "pending" }, 120000, split)).toBeNull();
@@ -149,10 +157,12 @@ describe("onde o consumo sai e quanto a nota de hospedagem leva", () => {
   });
 
   it("na tela de uma reserva a diferença usa o valor recalculado pelo servidor", () => {
-    const current = { scope: "lodging_only", amountCents: 106500, stayTotalCents: 111500 };
+    const current = { scope: "lodging_only", amountCents: 100000, stayTotalCents: 111500 };
     expect(issuedInvoiceDifferenceCents({ status: "issued", amountCents: 100000, scope: "total" }, current)).toBe(11500);
-    expect(issuedInvoiceDifferenceCents({ status: "issued", amountCents: 106500, scope: "lodging_only" }, current)).toBe(0);
-    expect(issuedInvoiceDifferenceCents({ status: "issued", amountCents: 100000, scope: "lodging_only" }, current)).toBe(6500);
+    expect(issuedInvoiceDifferenceCents({ status: "issued", amountCents: 100000, scope: "lodging_only" }, current)).toBe(0);
+    expect(issuedInvoiceDifferenceCents({ status: "issued", amountCents: 98000, scope: "lodging_only" }, current)).toBe(2000);
+    // Com o valor esperado da nota já gravada (getInvoiceEditor), é ele que vale: nota antiga com consumo dentro não é diferença.
+    expect(issuedInvoiceDifferenceCents({ status: "issued", amountCents: 106500, scope: "lodging_only" }, { ...current, expectedCents: 106500 })).toBe(0);
     // Nota só de hospedagem e regra de hoje diferente: não há como comparar.
     expect(issuedInvoiceDifferenceCents({ status: "issued", amountCents: 100000, scope: "lodging_only" }, { ...current, scope: "total" })).toBeNull();
     expect(issuedInvoiceDifferenceCents({ status: "draft", amountCents: 100000, scope: "total" }, current)).toBeNull();

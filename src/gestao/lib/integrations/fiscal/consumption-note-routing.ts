@@ -1,29 +1,28 @@
 /**
- * REGRA ÚNICA de "em qual nota o consumo sai". Só funções puras: sem banco, sem rede e sem "server-only".
+ * REGRA ÚNICA do consumo nas notas. Só funções puras: sem banco, sem rede e sem "server-only".
  * É a mesma regra para a nota de hospedagem (NFS-e), a nota de consumo (NFC-e), os selos e as telas.
  *
- *  a) Nota de consumo NÃO ligada em produção (chave desligada, ou ambiente diferente de produção): nada muda em
- *     relação a antes. O consumo importado do aplicativo continua dentro da nota de hospedagem ("total") e aparece
- *     como "Incluído na hospedagem". Em ambiente de teste a nota de consumo pode ser emitida como TESTE, sem tirar
- *     nada da nota de hospedagem.
- *  b) Nota de consumo ligada em produção: o consumo importado sai na nota de consumo e a nota de hospedagem nova
- *     é só de hospedagem ("lodging_only").
- *  c) Reserva cuja nota de hospedagem já saiu com o consumo dentro (scope "total", emitida ou aguardando
- *     confirmação): o consumo dela já está coberto. A nota de consumo fica BLOQUEADA. Se essa nota de hospedagem for
- *     cancelada (ou recusada), a regra volta a valer normalmente.
- *  d) Consumo importado com valor corrigido à mão (valor diferente do aplicativo, ou itens corrigidos): não vai
- *     para a nota de consumo; continua na nota de hospedagem.
- *  e) Consumo lançado à mão, sem itens: sempre na nota de hospedagem.
+ * DECISÃO DO DONO: o consumo NUNCA mais entra na nota de hospedagem. Todo consumo tem a sua nota de consumo, com o
+ * botão "Emitir nota de consumo". Quando não dá para emitir, o consumo fica PENDENTE com o motivo e o caminho.
  *
- * Proteção extra, nos dois sentidos: conta que já tem nota de consumo de PRODUÇÃO viva (enviando, aguardando ou
- * emitida) nunca volta para a nota de hospedagem, mesmo que a chave seja desligada depois.
+ *  R1. A nota de hospedagem NOVA é sempre só de hospedagem ("lodging_only"): diárias + extras. Nenhum consumo (do
+ *      aplicativo, lançado à mão, ajustado à mão, conta antiga, sem forma de pagamento) entra no valor nem no texto.
+ *      A única exceção é HISTÓRICA: nota de hospedagem que já saiu no passado levando consumo dentro. O consumo dela
+ *      aparece como "Incluído na hospedagem (nota antiga)" e a nota de consumo fica bloqueada, para o imposto não
+ *      ser cobrado duas vezes. Se essa nota antiga for cancelada, o consumo volta a ficar pendente.
+ *  R2. Motivos de pendência decididos aqui:
+ *      e) consumo do aplicativo com valor ajustado à mão que não fecha com produtos de verdade;
+ *      f) consumo lançado à mão sem os produtos. Hoje o banco não guarda os produtos de um lançamento à mão
+ *         (save_manual_consumption só grava descrição, valor e competência): o caminho é lançar os produtos pelo
+ *         aplicativo de consumo, na conta da suíte, e cancelar o lançamento à mão. Com produtos gravados na
+ *         cobrança (local_items), a nota sai com eles.
+ *      (produto sem vínculo e produto aguardando a contabilidade vêm da prévia da nota, com as frases daqui;
+ *       conta ainda sem pagamento vira "aguardando pagamento".)
+ *      d) conta paga sem forma de pagamento NÃO bloqueia: a confirmação da emissão pede a forma de pagamento.
+ *      g) conta paga antes da data de início (FISCAL_NFCE_START_DATE) NÃO bloqueia: só ganha o aviso de conta antiga.
+ *  R4. Nota de consumo desligada ou em teste: o consumo fica pendente com a frase própria. Nunca migra para a hospedagem.
  *
- * Casos que a regra também fecha:
- *  f) Nota de hospedagem viva que saiu SÓ de hospedagem ("lodging_only") e a nota de consumo foi desligada (ou voltou
- *     para teste) depois: o consumo importado NÃO está coberto. Fica "pendente", nunca "incluído na hospedagem".
- *  g) Conta paga antes da data de início da nota de consumo (FISCAL_NFCE_START_DATE): não tem nota de consumo; sai
- *     na nota de hospedagem.
- *  h) Conta paga sem forma de pagamento reconhecida: a nota de consumo não pode ser montada; sai na nota de hospedagem.
+ * Proteção: conta que já tem nota de consumo de PRODUÇÃO viva (enviando, aguardando ou emitida) vale pela nota dela.
  */
 import type { InvoiceScope, InvoiceState } from "./invoice";
 import { nfcePaymentForMethod } from "./nfce/payments";
@@ -31,20 +30,38 @@ import type { NfceDocumentStatus, NfceEnvironment, NoteState } from "./notes-con
 
 type Env = Record<string, string | undefined>;
 
-/** true só com a chave de emissão ligada E o ambiente em produção (regra a/b). */
+/** Como a nota de consumo está no servidor: valendo de verdade, em teste, ou desligada. */
+export type NfceMode = "production" | "test" | "off";
+export function nfceMode(env: Env = process.env): NfceMode {
+  if (env.FISCAL_NFCE_ISSUANCE_ENABLED !== "true") return "off";
+  return env.FISCAL_NFCE_ENVIRONMENT === "production" ? "production" : env.FISCAL_NFCE_ENVIRONMENT === "homologation" ? "test" : "off";
+}
+/** true só com a chave de emissão ligada E o ambiente em produção. */
 export function nfceProductionActive(env: Env = process.env): boolean {
-  return env.FISCAL_NFCE_ISSUANCE_ENABLED === "true" && env.FISCAL_NFCE_ENVIRONMENT === "production";
+  return nfceMode(env) === "production";
 }
 
+const isoDayText = (value: string | undefined): string | null => {
+  const text = (value ?? "").trim();
+  if (!/^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(text)) return null;
+  const parsed = new Date(`${text}T12:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === text ? text : null;
+};
 /**
- * Data de início da nota de consumo (AAAA-MM-DD, dia de calendário da pousada). Conta paga ANTES desse dia não tem
- * nota de consumo: sai na nota de hospedagem (regra g). null = não informada ou em formato inválido.
+ * Data de início da nota de consumo (AAAA-MM-DD, dia de calendário da pousada). Ela NÃO manda mais consumo para a
+ * nota de hospedagem: conta paga antes desse dia só ganha o aviso "conta antiga". null = não informada ou inválida.
  */
 export function nfceStartDate(env: Env = process.env): string | null {
-  const value = (env.FISCAL_NFCE_START_DATE ?? "").trim();
-  if (!/^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(value)) return null;
-  const parsed = new Date(`${value}T12:00:00Z`);
-  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value ? value : null;
+  return isoDayText(env.FISCAL_NFCE_START_DATE);
+}
+/**
+ * Dia (da pousada) a partir do qual nenhuma nota de hospedagem leva consumo. Só é usado onde não há o valor de hoje
+ * para comparar (selos da lista e do mapa): nota só de hospedagem emitida ANTES desse dia é tratada como nota antiga.
+ * Pode ser ajustado por FISCAL_CONSUMPTION_SEPARATE_SINCE (AAAA-MM-DD).
+ */
+export const CONSUMPTION_SEPARATE_DEFAULT_SINCE = "2026-11-30";
+export function consumptionSeparateSince(env: Env = process.env): string {
+  return isoDayText(env.FISCAL_CONSUMPTION_SEPARATE_SINCE) ?? CONSUMPTION_SEPARATE_DEFAULT_SINCE;
 }
 /** Dia de calendário da pousada (UTC-3, sem horário de verão) de um instante ISO; null quando não dá para ler. */
 export function pousadaDay(instant: string | null | undefined): string | null {
@@ -54,39 +71,47 @@ export function pousadaDay(instant: string | null | undefined): string | null {
 
 export type ConsumptionRoute = "consumption_note" | "lodging_note";
 export type ConsumptionRouteReason =
-  /** b) nota de consumo ligada em produção */
-  | "nfce_production"
+  /** pode ter nota de consumo: nada da regra impede */
+  | "ready"
   /** a conta já tem nota de consumo de produção viva */
   | "consumption_note_exists"
-  /** a) nota de consumo desligada ou em teste */
-  | "nfce_not_in_production"
-  /** c) a nota de hospedagem já saiu (ou foi enviada) com o consumo dentro */
+  /** R1 histórico: nota de hospedagem antiga ("total") que já saiu com o consumo dentro */
   | "lodging_note_total"
-  /** d) valor corrigido à mão */
+  /** R1 histórico: nota só de hospedagem emitida pela regra antiga, que levou este consumo dentro */
+  | "lodging_note_legacy"
+  /** R4: nota de consumo desligada */
+  | "nfce_off"
+  /** R4: nota de consumo em teste */
+  | "nfce_test"
+  /** e) valor ajustado à mão que não fecha com os produtos */
   | "adjusted_by_hand"
-  /** e) consumo lançado à mão, sem itens */
-  | "manual_without_items"
-  /** f) a nota de hospedagem viva saiu sem o consumo e a nota de consumo não está em produção */
-  | "lodging_note_without_consumption"
-  /** g) conta paga antes da data de início da nota de consumo */
-  | "before_nfce_start"
-  /** h) conta paga sem forma de pagamento reconhecida */
-  | "payment_method_missing";
+  /** f) consumo lançado à mão sem os produtos */
+  | "manual_without_items";
+/** Onde a pessoa resolve a pendência. A tela transforma em link. */
+export type ConsumptionResolve = "fiscal_status" | "reservation";
 
+/** Um item de consumo como fica gravado na cobrança (itens do aplicativo ou itens corrigidos à mão). */
+export type RoutingChargeItem = { id?: unknown; category?: unknown; description?: unknown; quantity?: unknown; totalCents?: unknown; serviceChargeCents?: unknown };
 /** O mínimo de uma cobrança da reserva (gestao.stay_charges) para decidir a rota. */
 export type RoutingCharge = {
+  /** id da cobrança: é a chave da nota de consumo do consumo lançado à mão. */
+  id?: string | null;
   kind: string;
   source?: string | null;
   status: string;
   amountCents: number;
   /** Valor que veio do aplicativo; ausente = igual ao valor da cobrança. */
   sourceAmountCents?: number | null;
-  /** Itens corrigidos à mão na reserva; presente = houve correção. */
+  /** Itens corrigidos à mão na reserva (ou os produtos de um consumo lançado à mão); presente = há itens próprios. */
   localItems?: readonly unknown[] | null;
+  /** Itens como vieram do aplicativo. */
+  sourceItems?: readonly unknown[] | null;
   /** "consumption-account:<id da conta>" nas cobranças importadas. */
   sourceKey?: string | null;
 };
-export type RoutingLodgingInvoice = { status: InvoiceState; scope: InvoiceScope; number?: string | null } | null | undefined;
+export type RoutingLodgingInvoice = { status: InvoiceState; scope: InvoiceScope; number?: string | null;
+  /** Valor da nota, quando conhecido. */ amountCents?: number | null; amount_cents?: number | string | null;
+  /** Última mudança da nota (para nota emitida, o instante da emissão). */ updatedAt?: string | null; updated_at?: string | null } | null | undefined;
 /** O que o aplicativo diz do pagamento de uma conta (public.room_bills). */
 export type RoutingBillFacts = {
   /** A conta está paga no aplicativo. */
@@ -98,136 +123,261 @@ export type RoutingBillFacts = {
 };
 export type ConsumptionRoutingContext = {
   nfceProduction: boolean;
+  /** Em teste ou desligada, quando se sabe. Sem informar, nfceProduction decide entre "production" e "off". */
+  nfceMode?: NfceMode;
   /** Nota de hospedagem da reserva, quando existe. */
   lodgingInvoice?: RoutingLodgingInvoice;
-  /** Contas (id em minúsculas) com nota de consumo de PRODUÇÃO viva: enviando, aguardando ou emitida. */
+  /** Chaves (id da conta, ou id da cobrança lançada à mão; minúsculas) com nota de consumo de PRODUÇÃO viva. */
   liveNfceAccountIds?: ReadonlySet<string>;
-  /** Data de início da nota de consumo (nfceStartDate). Sem ela, nenhuma conta é "antiga". */
+  /** Data de início da nota de consumo (nfceStartDate). Só serve para o aviso de conta antiga e para reconhecer nota antiga. */
   nfceStartDate?: string | null;
-  /** Pagamento de cada conta (id em minúsculas), lido do aplicativo. Conta ausente = não lida: as regras g e h não valem para ela. */
+  /** Pagamento de cada conta (id em minúsculas), lido do aplicativo. Conta ausente = não lida. */
   billFacts?: ReadonlyMap<string, RoutingBillFacts>;
+  /**
+   * Quanto uma nota só de hospedagem valeria HOJE (diárias + extras, sem consumo nenhum). Com isto, a nota só de
+   * hospedagem já emitida por valor MAIOR é reconhecida como nota antiga que levou consumo dentro.
+   */
+  lodgingOnlyTodayCents?: number | null;
+  /** Dia a partir do qual nenhuma nota de hospedagem leva consumo (consumptionSeparateSince). Usado só sem lodgingOnlyTodayCents. */
+  separateSince?: string | null;
 };
 /** Fatos de pagamento de uma conta no formato da regra. O código da forma de pagamento é o do mapa único (nfce/payments.ts). */
 export function routingBillFacts(bill: { paid: boolean; paidAt: string | null; paymentMethod: string | null }): RoutingBillFacts {
   return { paid: bill.paid, paidAt: bill.paidAt, paymentRecognized: nfcePaymentForMethod(bill.paymentMethod) !== null };
 }
-/** O que, além da chave ligada, muda o valor de uma nota de hospedagem: é o mesmo para a nota nova e para a conferência da emitida. */
-export type LodgingAmountFacts = Pick<ConsumptionRoutingContext, "nfceStartDate" | "billFacts">;
 export type ConsumptionRouteDecision = {
   route: ConsumptionRoute;
   reason: ConsumptionRouteReason;
-  /** Frase curta para a tela; null quando não há o que explicar (o consumo sai na nota de consumo). */
+  /** Frase curta do motivo para a tela; null quando não há o que explicar. */
   message: string | null;
-  /** true = a nota de consumo de PRODUÇÃO desta conta não pode ser emitida por causa da rota. */
+  /** true = a nota de consumo de PRODUÇÃO desta conta não pode ser emitida agora por causa da regra. */
   nfceBlocked: boolean;
+  /** Onde resolver, quando há pendência. */
+  resolve: ConsumptionResolve | null;
+  /** d) a conta foi paga sem forma de pagamento registrada: a confirmação da emissão pede a forma. */
+  paymentChoiceRequired: boolean;
+  /** g) aviso que não bloqueia (conta antiga). */
+  warning: string | null;
 };
 
+export const INCLUDED_IN_OLD_LODGING_NOTE = "Incluído na hospedagem (nota antiga)";
+/**
+ * f) Consumo lançado à mão sem os produtos. O banco ainda não guarda produtos num lançamento à mão, então o caminho
+ * é lançar os produtos pelo aplicativo de consumo (conta da suíte), que gera a nota de consumo, e cancelar o
+ * lançamento à mão (para o hóspede não pagar duas vezes).
+ */
+export const MANUAL_WITHOUT_ITEMS_MESSAGE = "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão.";
 export const CONSUMPTION_ROUTE_MESSAGES: Record<ConsumptionRouteReason, string | null> = {
-  nfce_production: null,
+  ready: null,
   consumption_note_exists: null,
-  nfce_not_in_production: "Incluído na nota de hospedagem",
-  lodging_note_total: "O consumo desta reserva já saiu na nota de hospedagem",
-  adjusted_by_hand: "Valor ajustado à mão: sai na nota de hospedagem",
-  manual_without_items: "Consumo lançado à mão: sai na nota de hospedagem",
-  lodging_note_without_consumption: "A nota de hospedagem desta reserva saiu sem este consumo. Falta a nota de consumo",
-  before_nfce_start: "Conta paga antes do início da nota de consumo: sai na nota de hospedagem",
-  payment_method_missing: "Conta sem forma de pagamento registrada: sai na nota de hospedagem",
+  lodging_note_total: INCLUDED_IN_OLD_LODGING_NOTE,
+  lodging_note_legacy: INCLUDED_IN_OLD_LODGING_NOTE,
+  nfce_off: "A nota de consumo está desligada",
+  nfce_test: "A nota de consumo está em teste",
+  adjusted_by_hand: "O valor foi ajustado à mão e não bate com os produtos. Desfaça o ajuste ou corrija os itens.",
+  manual_without_items: MANUAL_WITHOUT_ITEMS_MESSAGE,
 };
-/** Frase completa do caso f, com a saída: o consumo não está em nota nenhuma enquanto a nota de consumo não sair. */
-export const LODGING_WITHOUT_CONSUMPTION_HELP = "A nota de hospedagem desta reserva saiu sem este consumo. A nota de consumo precisa ser emitida: "
-  + "ligue a emissão de verdade da nota de consumo, ou cancele a nota de hospedagem no portal e emita de novo.";
+const CONSUMPTION_ROUTE_RESOLVE: Record<ConsumptionRouteReason, ConsumptionResolve | null> = {
+  ready: null, consumption_note_exists: null, lodging_note_total: null, lodging_note_legacy: null,
+  nfce_off: "fiscal_status", nfce_test: "fiscal_status", adjusted_by_hand: "reservation", manual_without_items: "reservation",
+};
+/** c) conta ainda sem pagamento. */
+export const AWAITING_PAYMENT_MESSAGE = "Aguardando pagamento da conta";
+/** d) conta paga sem forma de pagamento: não bloqueia, a confirmação pede a forma. */
+export const PAYMENT_CHOICE_MESSAGE = "A conta foi paga sem a forma de pagamento registrada. Escolha a forma de pagamento ao emitir a nota.";
+/** g) conta paga antes da data de início da nota de consumo: não bloqueia. */
+export const OLD_ACCOUNT_WARNING = "Conta antiga: confira antes de emitir";
+/** Nome do botão que emite a nota de consumo. */
+export const ISSUE_CONSUMPTION_NOTE_LABEL = "Emitir nota de consumo";
+/** a) produto sem vínculo aprovado. */
+export const productUnlinkedMessage = (name: string) => `Falta vincular o produto ${name}`;
+/** b) produto vinculado a um item que a contabilidade ainda não classificou. */
+export const productAwaitingAccountantMessage = (name: string) => `Aguardando classificação da contabilidade: ${name}`;
 /** Conta paga no aplicativo, com consumo, que ainda não foi lançada na reserva: não entra em nota nenhuma até ser lançada. */
 export const UNCHARGED_PAID_ACCOUNT_MESSAGE = "Conta paga no aplicativo ainda não lançada na reserva. Lance o consumo na reserva para ele entrar nas notas.";
+/** Frase do selo e do cartão para cada motivo; a de nota desligada/em teste já diz onde olhar. */
+export function consumptionReasonSentence(reason: ConsumptionRouteReason | null | undefined): string | null {
+  if (!reason) return null;
+  const message = CONSUMPTION_ROUTE_MESSAGES[reason];
+  return message && (reason === "nfce_off" || reason === "nfce_test") ? `${message}. Veja em Fiscal > Situação.` : message;
+}
 
 const ACCOUNT_SOURCE_KEY = /^consumption-account:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PRODUCT_ITEM_ID = /^(minibar|pool_bar):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 /** Consumo importado do aplicativo (conta de frigobar e bar). */
 export function isImportedConsumption(charge: Pick<RoutingCharge, "kind" | "source">): boolean {
   return charge.kind === "consumption" && charge.source === "consumption_api";
+}
+/** Consumo lançado à mão na reserva. */
+export function isManualConsumption(charge: Pick<RoutingCharge, "kind" | "source">): boolean {
+  return charge.kind === "consumption" && charge.source !== "consumption_api";
 }
 /** Id da conta de consumo (minúsculas) de uma cobrança importada; null nas demais. */
 export function consumptionChargeAccountId(charge: Pick<RoutingCharge, "sourceKey">): string | null {
   const match = ACCOUNT_SOURCE_KEY.exec(charge.sourceKey ?? "");
   return match ? match[1].toLowerCase() : null;
 }
-/** d) valor diferente do que veio do aplicativo, ou itens corrigidos na reserva. */
+/**
+ * Chave da nota de consumo de uma cobrança (minúsculas): a conta do aplicativo, para consumo importado; a própria
+ * cobrança, para consumo lançado à mão. É o que fica em nfce_documents.account_id.
+ */
+export function consumptionNoteKey(charge: Pick<RoutingCharge, "id" | "kind" | "source" | "sourceKey">): string | null {
+  if (isImportedConsumption(charge)) return consumptionChargeAccountId(charge);
+  return charge.kind === "consumption" && typeof charge.id === "string" && UUID.test(charge.id) ? charge.id.toLowerCase() : null;
+}
+/** Valor diferente do que veio do aplicativo, ou itens corrigidos na reserva. */
 export function isHandAdjustedCharge(charge: Pick<RoutingCharge, "amountCents" | "sourceAmountCents" | "localItems">): boolean {
   if (charge.localItems !== null && charge.localItems !== undefined) return true;
   return typeof charge.sourceAmountCents === "number" && charge.sourceAmountCents !== charge.amountCents;
 }
+
+/** Uma linha de produto pronta para a nota de consumo (o mesmo formato de RawNfceLine, de nfce-items.ts). */
+export type ItemizedConsumptionLine = { category: "minibar" | "pool_bar"; productId: string; description: string; quantity: number; unitPriceCents: number };
 /**
- * c) a nota de hospedagem cobre o consumo: scope "total" e emitida, ou enviada e ainda sem confirmação (pode ter
- * sido registrada). Rascunho, recusada e cancelada não cobrem nada.
+ * Os itens gravados na cobrança viram linhas de nota de consumo? Só quando TODOS são produtos de verdade (id
+ * "minibar:<produto>" ou "pool_bar:<produto>"), com quantidade inteira, valor que divide certo pela quantidade e
+ * soma igual ao valor da cobrança. Item que carrega taxa de serviço junto (bar com 10%) não serve: o valor dele não
+ * é só do produto. null = não dá para emitir com estes itens.
+ */
+export function itemizedConsumptionLines(items: readonly unknown[] | null | undefined, expectedTotalCents: number,
+  sourceItems?: readonly unknown[] | null): ItemizedConsumptionLine[] | null {
+  if (!Array.isArray(items) || !items.length || !Number.isSafeInteger(expectedTotalCents) || expectedTotalCents < 1) return null;
+  const withFee = new Set<string>();
+  for (const raw of sourceItems ?? []) {
+    const item = raw as RoutingChargeItem | null;
+    if (item && typeof item.id === "string" && Number(item.serviceChargeCents) > 0) withFee.add(item.id.toLowerCase());
+  }
+  const lines: ItemizedConsumptionLine[] = [];
+  let total = 0;
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const item = raw as RoutingChargeItem;
+    const match = typeof item.id === "string" ? PRODUCT_ITEM_ID.exec(item.id) : null;
+    const quantity = Number(item.quantity);
+    const totalCents = Number(item.totalCents);
+    if (!match || match[1].toLowerCase() !== item.category || typeof item.description !== "string" || !item.description.trim()
+      || !Number.isSafeInteger(quantity) || quantity < 1 || !Number.isSafeInteger(totalCents) || totalCents < 1 || totalCents % quantity !== 0
+      || Number(item.serviceChargeCents) > 0 || withFee.has((item.id as string).toLowerCase())) return null;
+    total += totalCents;
+    lines.push({ category: item.category as ItemizedConsumptionLine["category"], productId: match[2].toLowerCase(),
+      description: item.description.trim(), quantity, unitPriceCents: totalCents / quantity });
+  }
+  return total === expectedTotalCents ? lines : null;
+}
+
+/** Nota de hospedagem viva: emitida, ou enviada e ainda sem confirmação. */
+export function lodgingNoteLive(invoice: RoutingLodgingInvoice): boolean {
+  return !!invoice && (invoice.status === "issued" || invoice.status === "submitting" || invoice.status === "unknown");
+}
+/**
+ * R1 histórico: nota de hospedagem antiga, com TODO o consumo dentro (scope "total"), emitida ou enviada e ainda sem
+ * confirmação (pode ter sido registrada). Rascunho, recusada e cancelada não cobrem nada.
  */
 export function lodgingNoteCoversConsumption(invoice: RoutingLodgingInvoice): boolean {
   return lodgingNoteLive(invoice) && invoice!.scope === "total";
 }
-/** Nota de hospedagem viva: emitida, ou enviada e ainda sem confirmação. */
-export function lodgingNoteLive(invoice: RoutingLodgingInvoice): boolean {
-  return !!invoice && (invoice.status === "issued" || invoice.status === "submitting" || invoice.status === "unknown");
+const invoiceCents = (invoice: NonNullable<RoutingLodgingInvoice>): number | null => {
+  const value = invoice.amountCents ?? (invoice.amount_cents === null || invoice.amount_cents === undefined ? null : Number(invoice.amount_cents));
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+};
+/**
+ * Nota SÓ de hospedagem viva que saiu pela regra antiga levando consumo dentro (consumo lançado à mão, ajustado à
+ * mão, conta antiga ou sem forma de pagamento). Com o valor de hoje em mãos, a prova é o valor: a nota vale MAIS do
+ * que diárias + extras. Sem ele (selos), vale a data: nota anterior ao dia em que o consumo saiu de vez da hospedagem.
+ */
+export function lodgingOnlyNoteCarriedConsumption(invoice: RoutingLodgingInvoice,
+  context: Pick<ConsumptionRoutingContext, "lodgingOnlyTodayCents" | "separateSince">): boolean {
+  if (!lodgingNoteLive(invoice) || invoice!.scope !== "lodging_only") return false;
+  const cents = invoiceCents(invoice!);
+  if (cents !== null && typeof context.lodgingOnlyTodayCents === "number") return cents > context.lodgingOnlyTodayCents;
+  const day = pousadaDay(invoice!.updatedAt ?? invoice!.updated_at);
+  return !!context.separateSince && !!day && day < context.separateSince;
 }
 /** g) a conta foi paga antes do dia de início da nota de consumo. Sem data de início ou sem data de pagamento, não. */
 export function paidBeforeNfceStart(facts: Pick<RoutingBillFacts, "paidAt"> | null | undefined, startDate: string | null | undefined): boolean {
   const day = pousadaDay(facts?.paidAt);
   return !!startDate && !!day && day < startDate;
 }
-
-/** Em qual nota UMA cobrança de consumo sai. Só faz sentido para cobrança de consumo ativa. */
-export function routeConsumptionCharge(charge: RoutingCharge, context: ConsumptionRoutingContext): ConsumptionRouteDecision {
-  const decide = (route: ConsumptionRoute, reason: ConsumptionRouteReason, nfceBlocked: boolean): ConsumptionRouteDecision =>
-    ({ route, reason, message: CONSUMPTION_ROUTE_MESSAGES[reason], nfceBlocked });
-  if (!isImportedConsumption(charge)) return decide("lodging_note", "manual_without_items", true);
-  const accountId = consumptionChargeAccountId(charge);
-  if (accountId && context.liveNfceAccountIds?.has(accountId)) return decide("consumption_note", "consumption_note_exists", false);
-  if (lodgingNoteCoversConsumption(context.lodgingInvoice)) return decide("lodging_note", "lodging_note_total", true);
-  const adjusted = isHandAdjustedCharge(charge);
-  const facts = accountId ? context.billFacts?.get(accountId) : undefined;
-  const beforeStart = paidBeforeNfceStart(facts, context.nfceStartDate);
-  const paymentMissing = !!facts && facts.paid && (!facts.paymentRecognized || !facts.paidAt);
-  if (!context.nfceProduction) {
-    // f) A nota de hospedagem viva saiu só de hospedagem: o consumo que ela deixou de fora (o que iria para a nota de
-    // consumo) não está coberto por nota nenhuma. Nunca "incluído na hospedagem".
-    if (lodgingNoteLive(context.lodgingInvoice) && context.lodgingInvoice!.scope === "lodging_only" && !adjusted && !beforeStart && !paymentMissing)
-      return decide("consumption_note", "lodging_note_without_consumption", false);
-    return decide("lodging_note", "nfce_not_in_production", false);
-  }
-  if (adjusted) return decide("lodging_note", "adjusted_by_hand", true);
-  if (beforeStart) return decide("lodging_note", "before_nfce_start", true);
-  if (paymentMissing) return decide("lodging_note", "payment_method_missing", true);
-  return decide("consumption_note", "nfce_production", false);
+/** d) conta paga sem forma de pagamento reconhecida (ou sem data de pagamento). */
+export function paymentChoiceRequired(facts: RoutingBillFacts | null | undefined): boolean {
+  return !!facts && facts.paid && !facts.paymentRecognized;
 }
-
 /**
- * Valor de uma nota de hospedagem NOVA: tudo o que a reserva cobra menos o consumo que sai em nota de consumo.
- * stayTotalCents é o total da estadia já com todo o consumo ativo somado.
- * includedConsumption = cobranças de consumo que ENTRAM nesta nota (para o hash da preparação).
+ * O que a regra ANTIGA colocava dentro de uma nota só de hospedagem: consumo lançado à mão, ajustado à mão, conta
+ * paga antes da data de início e conta sem forma de pagamento. Só serve para reconhecer o consumo de nota antiga.
  */
-export function lodgingNoteAmount<Charge extends RoutingCharge>(stayTotalCents: number, charges: readonly Charge[],
-  context: Pick<ConsumptionRoutingContext, "nfceProduction" | "liveNfceAccountIds" | "nfceStartDate" | "billFacts">) {
-  const consumption = charges.filter(charge => charge.status === "active" && charge.kind === "consumption");
-  // A nota nova ainda não existe: a nota de hospedagem atual (se houver) não entra na decisão.
-  const outside = consumption.filter(charge => routeConsumptionCharge(charge, context).route === "consumption_note");
-  const outsideCents = outside.reduce((sum, charge) => sum + charge.amountCents, 0);
-  return {
-    scope: (context.nfceProduction ? "lodging_only" : "total") as InvoiceScope,
-    importedConsumptionCents: outsideCents,
-    amountCents: stayTotalCents - outsideCents,
-    includedConsumption: consumption.filter(charge => !outside.includes(charge)),
-  };
+export function wasInsideLodgingOnlyNote(charge: RoutingCharge, context: Pick<ConsumptionRoutingContext, "billFacts" | "nfceStartDate">): boolean {
+  if (!isImportedConsumption(charge)) return charge.kind === "consumption";
+  if (isHandAdjustedCharge(charge)) return true;
+  const accountId = consumptionChargeAccountId(charge);
+  const facts = accountId ? context.billFacts?.get(accountId) : undefined;
+  return paidBeforeNfceStart(facts, context.nfceStartDate) || (!!facts && facts.paid && (!facts.paymentRecognized || !facts.paidAt));
+}
+
+/** A situação de UMA cobrança de consumo ativa: tem nota de consumo (sempre), salvo o caso histórico da nota antiga. */
+export function routeConsumptionCharge(charge: RoutingCharge, context: ConsumptionRoutingContext): ConsumptionRouteDecision {
+  const accountId = consumptionChargeAccountId(charge);
+  const facts = accountId ? context.billFacts?.get(accountId) : undefined;
+  const extras = { paymentChoiceRequired: isImportedConsumption(charge) ? paymentChoiceRequired(facts) : true,
+    warning: paidBeforeNfceStart(facts, context.nfceStartDate) ? OLD_ACCOUNT_WARNING : null };
+  const decide = (route: ConsumptionRoute, reason: ConsumptionRouteReason, nfceBlocked: boolean): ConsumptionRouteDecision =>
+    ({ route, reason, message: CONSUMPTION_ROUTE_MESSAGES[reason], nfceBlocked, resolve: CONSUMPTION_ROUTE_RESOLVE[reason],
+      ...(route === "lodging_note" || reason === "consumption_note_exists" ? { paymentChoiceRequired: false, warning: null } : extras) });
+  const key = consumptionNoteKey(charge);
+  if (key && context.liveNfceAccountIds?.has(key)) return decide("consumption_note", "consumption_note_exists", false);
+  // R1 histórico: a nota de hospedagem antiga já levou este consumo. Nunca dois impostos sobre o mesmo consumo.
+  if (lodgingNoteCoversConsumption(context.lodgingInvoice)) return decide("lodging_note", "lodging_note_total", true);
+  if (wasInsideLodgingOnlyNote(charge, context) && lodgingOnlyNoteCarriedConsumption(context.lodgingInvoice, context))
+    return decide("lodging_note", "lodging_note_legacy", true);
+  // f) consumo lançado à mão: só tem nota com os produtos informados.
+  if (!isImportedConsumption(charge)) {
+    if (!itemizedConsumptionLines(charge.localItems, charge.amountCents)) return decide("consumption_note", "manual_without_items", true);
+  // e) valor ajustado à mão: só tem nota quando os itens ajustados são produtos de verdade e a soma fecha.
+  } else if (isHandAdjustedCharge(charge) && !itemizedConsumptionLines(charge.localItems, charge.amountCents, charge.sourceItems))
+    return decide("consumption_note", "adjusted_by_hand", true);
+  // R4: desligada ou em teste, o consumo fica pendente. Nunca vai para a nota de hospedagem.
+  const mode: NfceMode = context.nfceProduction ? "production" : context.nfceMode === "test" ? "test" : "off";
+  if (mode !== "production") return decide("consumption_note", mode === "test" ? "nfce_test" : "nfce_off", true);
+  return decide("consumption_note", "ready", false);
 }
 
 /**
- * Valor que uma nota de hospedagem JÁ EMITIDA deveria ter hoje, conforme o scope dela: serve para avisar quando
- * a reserva mudou depois da emissão. "total" = tudo (menos o que tem nota de consumo viva); "lodging_only" = sem o
- * consumo que sai em nota de consumo (o corrigido à mão e o lançado à mão continuam dentro).
+ * Valor de uma nota de hospedagem NOVA: diárias + extras. Todo o consumo ativo fica de fora, sempre.
+ * stayTotalCents é o total da estadia já com todo o consumo ativo somado.
+ * consumptionOutsideCents (e importedConsumptionCents, o nome antigo) = consumo que fica FORA desta nota.
+ */
+export function lodgingNoteAmount(stayTotalCents: number, charges: readonly RoutingCharge[]) {
+  const outsideCents = charges.filter(charge => charge.status === "active" && charge.kind === "consumption")
+    .reduce((sum, charge) => sum + charge.amountCents, 0);
+  return { scope: "lodging_only" as InvoiceScope, consumptionOutsideCents: outsideCents, importedConsumptionCents: outsideCents,
+    amountCents: stayTotalCents - outsideCents };
+}
+
+/**
+ * Valor que uma nota de hospedagem JÁ EMITIDA deveria ter hoje, conforme o scope dela: serve para avisar quando a
+ * reserva mudou depois da emissão. "lodging_only" = diárias + extras, sem consumo nenhum. "total" (nota antiga) =
+ * tudo, menos o consumo que tem nota de consumo viva.
+ * Nota só de hospedagem ANTIGA (legacy.invoiceCents maior que diárias + extras): ela saiu levando o consumo que a
+ * regra antiga colocava dentro dela, e esse consumo conta no valor esperado, para a nota antiga não virar "diferença".
  */
 export function lodgingNoteExpectedCents(scope: InvoiceScope, stayTotalCents: number, charges: readonly RoutingCharge[],
-  liveNfceAccountIds?: ReadonlySet<string>, facts: LodgingAmountFacts = {}): number {
-  return lodgingNoteAmount(stayTotalCents, charges, { nfceProduction: scope === "lodging_only", liveNfceAccountIds, ...facts }).amountCents;
+  liveNfceAccountIds?: ReadonlySet<string>,
+  legacy: Pick<ConsumptionRoutingContext, "billFacts" | "nfceStartDate"> & { /** Valor da nota já emitida. */ invoiceCents?: number | null } = {}): number {
+  const consumption = charges.filter(charge => charge.status === "active" && charge.kind === "consumption");
+  const hasOwnNote = (charge: RoutingCharge) => { const key = consumptionNoteKey(charge); return !!key && liveNfceAccountIds?.has(key) === true; };
+  const sum = (list: readonly RoutingCharge[]) => list.reduce((total, charge) => total + charge.amountCents, 0);
+  if (scope === "lodging_only") {
+    const base = stayTotalCents - sum(consumption);
+    if (typeof legacy.invoiceCents !== "number" || legacy.invoiceCents <= base) return base;
+    return base + sum(consumption.filter(charge => !hasOwnNote(charge) && wasInsideLodgingOnlyNote(charge, legacy)));
+  }
+  return stayTotalCents - sum(consumption.filter(hasOwnNote));
 }
 
 export type ConsumptionAccountFacts = {
-  /** Cobrança ATIVA de consumo importado desta conta na reserva; null quando não há. */
+  /** Cobrança ATIVA de consumo (do aplicativo ou lançada à mão) na reserva; null quando não há. */
   charge: RoutingCharge | null;
   /** Todas as notas de consumo da conta, de qualquer ambiente e em qualquer ordem. */
   documents: readonly { status: NfceDocumentStatus; createdAt: string; environment?: NfceEnvironment }[];
@@ -244,30 +394,37 @@ export type ConsumptionAccountState = {
   state: NoteState | null;
   route: ConsumptionRoute | null;
   reason: ConsumptionRouteReason | null;
+  /** Motivo da pendência, em frase curta. */
   message: string | null;
+  resolve: ConsumptionResolve | null;
+  paymentChoiceRequired: boolean;
+  warning: string | null;
   /** Existe nota de TESTE (homologação) emitida para esta conta. Nunca conta como emitida. */
   hasTestNote: boolean;
 };
 
 /**
- * Estado de UMA conta de consumo: a única fonte para o painel, o selo do topo, a lista e o mapa.
- * Só nota de PRODUÇÃO define o estado real; nota de teste só acende hasTestNote.
+ * Estado de UMA conta de consumo (ou de um consumo lançado à mão): a única fonte para o painel, o selo do topo, a
+ * lista e o mapa. Só nota de PRODUÇÃO define o estado real; nota de teste só acende hasTestNote.
+ * "included_in_lodging" só existe para o consumo de nota de hospedagem ANTIGA (R1 histórico).
  */
 export function consumptionAccountState(facts: ConsumptionAccountFacts, context: ConsumptionRoutingContext): ConsumptionAccountState {
   const real = facts.documents.filter(document => document.environment !== "homologation");
   const hasTestNote = facts.documents.some(document => document.environment === "homologation" && document.status === "issued");
-  const result = (state: NoteState | null, decision: ConsumptionRouteDecision | null = null): ConsumptionAccountState =>
-    ({ state, route: decision?.route ?? null, reason: decision?.reason ?? null, message: decision?.message ?? null, hasTestNote });
+  const result = (state: NoteState | null, decision: ConsumptionRouteDecision | null = null, message: string | null = decision?.message ?? null): ConsumptionAccountState =>
+    ({ state, route: decision?.route ?? null, reason: decision?.reason ?? null, message, resolve: decision?.resolve ?? null,
+      paymentChoiceRequired: decision?.paymentChoiceRequired ?? false, warning: decision?.warning ?? null, hasTestNote });
   if (real.some(document => document.status === "issued")) return result("issued");
   if (real.some(document => document.status === "submitting" || document.status === "unknown")) return result("processing");
   const unpaid = facts.accountStatus === "open" || facts.accountStatus === "closed_pending_payment";
   // Conta paga ainda não lançada na reserva não conta para o estado (null): os selos não a enxergam e o cartão da
   // conta mostra o mesmo estado da reserva, com a frase UNCHARGED_PAID_ACCOUNT_MESSAGE e o caminho para lançar.
-  if (!facts.charge || facts.charge.status !== "active") return result(unpaid && facts.hasConsumption === true ? "awaiting_payment" : null);
+  if (!facts.charge || facts.charge.status !== "active") return result(unpaid && facts.hasConsumption === true ? "awaiting_payment" : null,
+    null, unpaid && facts.hasConsumption === true ? AWAITING_PAYMENT_MESSAGE : null);
   const decision = routeConsumptionCharge(facts.charge, context);
   if (decision.route === "lodging_note") return result("included_in_lodging", decision);
-  // Sai em nota de consumo: antes do pagamento não há o que emitir.
-  if (unpaid) return result("awaiting_payment", decision);
+  // c) antes do pagamento não há o que emitir.
+  if (unpaid) return result("awaiting_payment", decision, AWAITING_PAYMENT_MESSAGE);
   const latest = [...real].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
   if (!latest) return result("pending", decision);
   return result(latest.status === "rejected" ? "rejected" : "cancelled", decision);

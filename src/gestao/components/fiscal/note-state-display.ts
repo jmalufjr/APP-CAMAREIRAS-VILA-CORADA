@@ -20,7 +20,7 @@ export type ShownNoteState = string;
 
 /** Nota emitida em ambiente de teste: nunca conta como "Emitida". */
 export const TEST_NOTE_STATE = "test";
-/** Consumo que sai dentro da nota de hospedagem (nota antiga com o consumo junto, ou valor ajustado à mão). */
+/** Só histórico: consumo que já saiu dentro de uma nota de hospedagem ANTIGA. Consumo novo nunca fica neste estado. */
 export const INCLUDED_IN_LODGING_STATE = "included_in_lodging";
 /** Conta de consumo aberta ou fechada sem pagamento: a nota só sai depois de paga. */
 export const AWAITING_PAYMENT_STATE = "awaiting_payment";
@@ -31,7 +31,7 @@ export const UNKNOWN_NOTE_STATE_LABEL = "A conferir";
 
 const LOCAL_LABELS: Record<string, string> = {
   [TEST_NOTE_STATE]: "Teste",
-  [INCLUDED_IN_LODGING_STATE]: "Incluído na hospedagem",
+  [INCLUDED_IN_LODGING_STATE]: "Incluído na hospedagem (nota antiga)",
   [AWAITING_PAYMENT_STATE]: "Aguardando pagamento da conta",
   [AFTER_CHECKOUT_STATE]: "Após o check-out",
 };
@@ -42,7 +42,7 @@ const LOCAL_DESCRIPTIONS: Record<NoteKind, Record<string, string>> = {
   },
   consumption: {
     [TEST_NOTE_STATE]: "Nota de consumo de teste, sem valor fiscal",
-    [INCLUDED_IN_LODGING_STATE]: "O consumo desta reserva sai na nota de hospedagem",
+    [INCLUDED_IN_LODGING_STATE]: "O consumo desta reserva já saiu em uma nota de hospedagem antiga",
     [AWAITING_PAYMENT_STATE]: "Conta de consumo ainda não paga: a nota sai depois do pagamento",
   },
 };
@@ -174,31 +174,48 @@ type ChargeLike = {
   sourceAmountCents?: number | null; localItems?: readonly unknown[] | null; sourceKey?: string | null;
 };
 /**
- * Consumo importado do aplicativo cujo valor foi corrigido à mão na reserva: continua na nota de hospedagem.
+ * Consumo importado do aplicativo cujo valor foi corrigido à mão na reserva. Ele NÃO vai para a nota de hospedagem:
+ * tem nota de consumo com os itens corrigidos, ou fica pendente até o ajuste ser desfeito ou os itens corrigidos.
  * A regra é a de consumption-note-routing.ts (a mesma do servidor); aqui não há regra própria.
  */
 export function isHandAdjustedConsumption(charge: ChargeLike): boolean {
   return isImportedConsumption(charge) && isHandAdjustedCharge(charge);
 }
+/** Acima disto os valores possíveis de nota antiga não são calculados (são 2^n combinações). */
+const OLD_NOTE_MAX_CHARGES = 12;
 /**
- * Quanto a nota de hospedagem deveria valer hoje, nos dois modelos:
- * - totalCents: nota com o consumo junto (modelo "total");
- * - lodgingOnlyCents: nota sem o consumo que vai para a nota de consumo. O consumo lançado à mão e o consumo
- *   importado com valor ajustado à mão ficam na nota de hospedagem.
+ * Quanto a nota de hospedagem deveria valer hoje:
+ * - lodgingOnlyCents: nota só de hospedagem, diárias + extras, sem consumo nenhum (é a nota NOVA, sempre);
+ * - totalCents: nota antiga com todo o consumo junto (modelo "total");
+ * - oldNoteCents: valores que uma nota só de hospedagem ANTIGA pode ter tido, quando a regra antiga ainda colocava
+ *   parte do consumo dentro dela (diárias + extras + alguma combinação dos consumos da reserva).
  * stayTotalCents é o total da estadia já com todo o consumo ativo somado.
  * A conta é a de consumption-note-routing.ts (lodgingNoteExpectedCents), a mesma que o servidor usa.
  */
-export function lodgingNoteExpectedAmounts(stayTotalCents: number, charges: readonly ChargeLike[]): { totalCents: number; lodgingOnlyCents: number } {
-  return { totalCents: lodgingNoteExpectedCents("total", stayTotalCents, charges), lodgingOnlyCents: lodgingNoteExpectedCents("lodging_only", stayTotalCents, charges) };
+export function lodgingNoteExpectedAmounts(stayTotalCents: number, charges: readonly ChargeLike[]): { totalCents: number; lodgingOnlyCents: number; oldNoteCents: number[] } {
+  const lodgingOnlyCents = lodgingNoteExpectedCents("lodging_only", stayTotalCents, charges);
+  const consumption = charges.filter(charge => charge.status === "active" && charge.kind === "consumption").map(charge => charge.amountCents);
+  return { totalCents: lodgingNoteExpectedCents("total", stayTotalCents, charges), lodgingOnlyCents, oldNoteCents: oldLodgingNoteAmounts(lodgingOnlyCents, consumption) };
 }
-export type LodgingExpectedAmounts = { totalCents?: number | null; lodgingOnlyCents?: number | null };
+/**
+ * Valores que uma nota só de hospedagem ANTIGA pode ter tido: diárias + extras + alguma combinação dos consumos da
+ * reserva (a regra antiga colocava parte do consumo dentro dela). Com consumos demais, não calcula (lista vazia).
+ */
+export function oldLodgingNoteAmounts(lodgingOnlyCents: number, consumptionCents: readonly number[]): number[] {
+  let sums = new Set<number>();
+  if (consumptionCents.length <= OLD_NOTE_MAX_CHARGES) for (const cents of consumptionCents) sums = new Set([...sums, cents, ...[...sums].map(sum => sum + cents)]);
+  return [...sums].map(sum => lodgingOnlyCents + sum);
+}
+export type LodgingExpectedAmounts = { totalCents?: number | null; lodgingOnlyCents?: number | null; oldNoteCents?: readonly number[] | null };
 /**
  * A nota emitida vale diferente do que a reserva vale hoje? Só responde "sim" com os dois valores em mãos;
- * sem o valor atual (leitura que falhou) não acusa diferença.
+ * sem o valor atual (leitura que falhou) não acusa diferença. Nota só de hospedagem ANTIGA, que saiu levando parte
+ * do consumo pela regra antiga, não é diferença: o valor dela bate com um dos valores de oldNoteCents.
  */
 export function lodgingNoteDiffers(lodging: { state?: string | null; amountCents?: number | null; scope?: string | null } | null | undefined,
   expected: LodgingExpectedAmounts | null | undefined): boolean {
   if (!lodging || lodging.state !== "issued" || typeof lodging.amountCents !== "number" || !expected) return false;
   const current = lodging.scope === "lodging_only" ? expected.lodgingOnlyCents : expected.totalCents;
+  if (lodging.scope === "lodging_only" && expected.oldNoteCents?.includes(lodging.amountCents)) return false;
   return typeof current === "number" && current !== lodging.amountCents;
 }

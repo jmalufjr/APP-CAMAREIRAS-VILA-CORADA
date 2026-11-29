@@ -64,13 +64,18 @@ export function ConsumptionCell({ notes, split }: {
 }) {
   const { consumption } = notes;
   const state: string = consumption.state;
-  const adjusted = split && split.adjustedCents > 0 ? <small>Valor ajustado à mão: sai na nota de hospedagem ({money(split.adjustedCents)})</small> : null;
+  // Motivos de pendência que a linha já sabe dizer sozinha; o motivo completo vem do servidor (consumption.detail).
+  const adjusted = <>
+    {split && split.adjustedCents > 0 ? <small>Valor ajustado à mão ({money(split.adjustedCents)}): pendente até os itens fecharem com o valor</small> : null}
+    {split && split.manualCents > 0 ? <small>Consumo lançado sem os produtos ({money(split.manualCents)}): lance os produtos pelo aplicativo de consumo, na conta da suíte</small> : null}
+  </>;
   const testNote = hasTestNote(consumption) ? <small>Já existe nota de teste (sem valor fiscal)</small> : null;
   if (state === "not_applicable") return <NoteBlock title="Consumo" state={state}><small>Nada lançado pelo bar ou frigobar</small>{adjusted}</NoteBlock>;
   if (state === "unavailable") return <NoteBlock title="Consumo" state={state}><small>Consulta indisponível agora</small></NoteBlock>;
   if (state === "awaiting_payment") return <NoteBlock title="Consumo" state={state}><small>A nota de consumo sai depois que a conta for paga</small></NoteBlock>;
-  if (state === "included_in_lodging") return <NoteBlock title="Consumo" state={state} value={split ? money(split.ownNoteCents + split.adjustedCents) : null}>
-    <small>O consumo sai junto na nota de hospedagem</small>{testNote}</NoteBlock>;
+  // Só histórico: o consumo já saiu numa nota de hospedagem ANTIGA. Consumo novo nunca entra na nota de hospedagem.
+  if (state === "included_in_lodging") return <NoteBlock title="Consumo" state={state} value={split ? money(split.ownNoteCents) : null}>
+    <small>Este consumo já saiu na nota de hospedagem antiga desta reserva</small>{testNote}</NoteBlock>;
   if (state === "test") return <NoteBlock title="Consumo" state={state}><small>Nota emitida só em teste, sem valor fiscal</small>{adjusted}</NoteBlock>;
   // Estado que esta tela não conhece nunca vira "falta emitir": mostra o selo e manda conferir na reserva.
   if (!["issued", "processing", "pending", "rejected", "cancelled"].includes(state))
@@ -81,6 +86,8 @@ export function ConsumptionCell({ notes, split }: {
       : state === "processing" ? "Enviada, aguardando resposta"
       : `Consumo lançado · ${plural(Math.max(1, consumption.pendingCount), "conta sem nota", "contas sem nota")}${consumption.issuedCount ? ` · ${plural(consumption.issuedCount, "já emitida", "já emitidas")}` : ""}`}</small>
     {testNote}
+    {/* Motivo da pendência, na frase da regra única (ex.: "A nota de consumo está desligada. Veja em Fiscal > Situação."). */}
+    {!issued && state !== "processing" && consumption.detail && !/ajustado à mão|sem os produtos/.test(consumption.detail) ? <small>{consumption.detail}</small> : null}
     {adjusted}
   </NoteBlock>;
 }

@@ -7,6 +7,7 @@ import {
   type ConsumptionAccountPanel, type LodgingBreakdown, type NoteBlock, type NoteFeedback, type ReservationNotesPanelData,
 } from "@/gestao/components/reservations/reservation-notes-model";
 import styles from "@/gestao/components/reservations/reservation-notes-panel.module.css";
+import { PaymentChoiceField } from "./consumption-issue-extras";
 import { browserIssueTransport, loadReservationNotes, notesLoadMessage } from "./note-issue-client";
 import {
   afterIssue, consumerKey, consumptionIssuePlan, consumptionRequestId, issuableAccounts, issueConsumptionNote, issueLodgingNote, lodgingIssuePlan, settleConsumptionRequest,
@@ -164,15 +165,14 @@ export function RecipientFields({ kind, identity, check, lookup = IDLE_LOOKUP, b
 }
 
 /**
- * O que a nota de hospedagem leva, pelo CONTEÚDO dela, em frases curtas: a primeira diz o que entra (sempre diárias
- * e extras; quando há, todo o consumo ou só o consumo sem nota própria) e a segunda, quando existe, o que fica de fora.
+ * O que a nota de hospedagem que vai ser emitida AGORA leva, em frases curtas: sempre e só diárias + extras lançados
+ * na reserva. Nenhum consumo entra nela (decisão do dono); o consumo da reserva é dito à parte, como o que fica de fora.
+ * includesConsumption e carriesConsumption continuam aceitos por quem já chama, mas não mudam mais as frases.
  */
-export function lodgingContentSentences(input: { includesConsumption: boolean; carriesConsumption: boolean; consumptionOutsideCents: number | null }): string[] {
-  const inside = input.includesConsumption ? "Entra nesta nota: diárias, extras e o consumo da estadia."
-    : input.carriesConsumption ? "Entra nesta nota: diárias, extras e o consumo sem nota própria (lançado ou ajustado à mão)."
-    : "Entra nesta nota: diárias e extras lançados na reserva.";
-  const outside = !input.includesConsumption && typeof input.consumptionOutsideCents === "number" && input.consumptionOutsideCents > 0
-    ? `Fica de fora: bar e frigobar do aplicativo (${formatCents(input.consumptionOutsideCents)}, com a taxa de serviço), que saem na nota de consumo.` : null;
+export function lodgingContentSentences(input: { includesConsumption?: boolean; carriesConsumption?: boolean; consumptionOutsideCents: number | null }): string[] {
+  const inside = "Entra nesta nota: diárias e extras lançados na reserva.";
+  const outside = typeof input.consumptionOutsideCents === "number" && input.consumptionOutsideCents > 0
+    ? `Fica de fora: o consumo da reserva (${formatCents(input.consumptionOutsideCents)}, com a taxa de serviço), que sai na nota de consumo.` : null;
   return outside ? [inside, outside] : [inside];
 }
 
@@ -276,6 +276,8 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
   const [typedIdentity, setTypedIdentity] = useState<NoteIdentity | null>(null);
   /** Última resposta da consulta do CPF ou CNPJ. */
   const [settledLookup, setSettledLookup] = useState<TaxIdLookupState>(IDLE_LOOKUP);
+  /** Forma de pagamento escolhida, quando a conta não tem forma registrada. */
+  const [paymentMethod, setPaymentMethod] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Valor novo informado pelo servidor na recusa: é o que a confirmação reaberta mostra e envia. */
@@ -327,7 +329,10 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
   const check = checkIdentity(kind, identity, lookupInvalidMessage(lookup));
   const lodgingAmount = lodgingPlan?.ready ? seenOverride ?? lodgingPlan.amountCents : null;
   const ready = phase === "confirm" && !loadError && (lodgingPlan?.ready === true || consumptionPlan?.ready === true);
-  const canConfirm = ready && check.ok && (kind === "lodging" ? lodgingAmount !== null : true);
+  // Conta paga sem forma de pagamento registrada: a forma é escolhida aqui.
+  const paymentOptions = consumptionPlan?.ready ? consumptionPlan.paymentOptions : [];
+  const paymentChosen = !paymentOptions.length || paymentOptions.some(option => option.method === paymentMethod);
+  const canConfirm = ready && check.ok && (kind === "lodging" ? lodgingAmount !== null : paymentChosen);
   const busy = phase === "sending";
 
   // A consulta do CPF ou CNPJ: espera a pessoa parar de digitar, cancela a anterior e nunca trava a emissão.
@@ -378,7 +383,8 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
         const consumer = consumerKey(check.document, check.name);
         const requestId = consumptionRequestId(account.accountId, consumer, itemsHash);
         const issued = await issueConsumptionNote(transport, { reference, accountId: account.accountId, consumerDocument: check.document, consumerName: check.name, requestId,
-          seen: { amountCents, itemsHash, accountVersion } });
+          seen: { amountCents, itemsHash, accountVersion },
+          ...(paymentOptions.length ? { paymentMethod } : {}), ...(account.source === "manual" ? { source: "manual" as const } : {}) });
         if (issued.answered) settleConsumptionRequest(account.accountId, consumer, itemsHash);
         settle(withCnpjRejectionHint(issued, account.accountId, check.document), account.accountId);
       }
@@ -409,8 +415,9 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
         {consumptionPlan?.ready ? <ConsumptionConfirmContent account={consumptionPlan.account} amountCents={consumptionPlan.amountCents} test={consumptionPlan.test}
           nfceProduction={data?.consumption.nfceProduction}
           identity={identity} lookup={lookup} busy={busy} notice={notice} error={error} onIdentity={setTypedIdentity}/> : null}
+        {consumptionPlan?.ready ? <PaymentChoiceField options={paymentOptions} value={paymentMethod} busy={busy} onChange={setPaymentMethod}/> : null}
         {consumptionPlan && !consumptionPlan.ready ? (consumptionPlan.choices.length
-          ? <AccountChoiceContent message={consumptionPlan.message} choices={consumptionPlan.choices} onChoose={setChosenAccount}/>
+          ? <AccountChoiceContent message={consumptionPlan.message} choices={consumptionPlan.choices} onChoose={chosen => { setChosenAccount(chosen); setPaymentMethod(""); }}/>
           : <><ChangeNotice message={notice}/><NotReadyContent message={consumptionPlan.message} blocks={consumptionPlan.blocks}/>
             {error ? <p className={styles.feedback} data-tone="danger" role="alert">{error}</p> : null}</>) : null}
       </> : null}
@@ -419,7 +426,7 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
       <button type="button" className={styles.secondary} onClick={close} disabled={busy}>{ready || busy ? "Voltar" : "Fechar"}</button>
       {phase !== "loading" && loadError ? <button type="button" className={styles.button} onClick={retryLoad}>Tentar de novo</button> : null}
       {phase === "result" && next.length ? <button type="button" className={styles.button}
-        onClick={() => { setChosenAccount(next.length === 1 ? next[0].accountId : null); setTypedIdentity(null); setResult(null); setPhase("confirm"); }}>
+        onClick={() => { setChosenAccount(next.length === 1 ? next[0].accountId : null); setTypedIdentity(null); setPaymentMethod(""); setResult(null); setPhase("confirm"); }}>
         Emitir a nota de outra conta</button> : null}
       {ready || busy ? <button type="button" className={styles.button} onClick={() => void confirm()} disabled={busy || !canConfirm} aria-busy={busy}>
         {confirmLabel}</button> : null}

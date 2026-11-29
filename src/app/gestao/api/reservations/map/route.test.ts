@@ -165,7 +165,7 @@ describe("protected reservation map API", () => {
     mock.financials.mockResolvedValue(financial(100000));
     expect(await notesOf()).toEqual({ lodging: "issued", consumption: "not_applicable", checkoutPassed: true });
 
-    // Nota só de hospedagem: o consumo que vai para a nota de consumo não é diferença; o ajustado à mão fica nela.
+    // Nota só de hospedagem: o consumo (todo ele vai para a nota de consumo) não é diferença.
     clearReservationMapResponseCache();
     mock.notes.mockResolvedValue(noteStore({ state: "issued", number: "987654", amountCents: 100000, scope: "lodging_only" }));
     mock.financials.mockResolvedValue(financial(108450));
@@ -174,9 +174,14 @@ describe("protected reservation map API", () => {
     expect(await notesOf()).toEqual({ lodging: "issued", consumption: "not_applicable", checkoutPassed: true });
     expect(mock.charges).toHaveBeenCalledWith(["r1"]);
 
+    // Consumo ajustado à mão também fica fora da nota de hospedagem: continua sem diferença.
     clearReservationMapResponseCache();
     mock.charges.mockResolvedValue({ state: "connected", charges: new Map([["r1", [
       { id: "c1", revision: 2, kind: "consumption", source: "consumption_api", status: "active", amountCents: 8450, sourceAmountCents: 9000, localItems: null }]]]) });
+    expect((await notesOf()).lodgingDiffers).toBeUndefined();
+    // As diárias mudaram depois da emissão: aí sim é diferença.
+    clearReservationMapResponseCache();
+    mock.financials.mockResolvedValue(financial(118450));
     expect((await notesOf()).lodgingDiffers).toBe(true);
 
     // Falha fechada: sem o total ou sem as cobranças, não se afirma diferença.

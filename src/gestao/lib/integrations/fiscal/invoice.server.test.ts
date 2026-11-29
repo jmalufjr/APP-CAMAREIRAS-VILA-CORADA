@@ -7,10 +7,9 @@ const importedConsumption={id:"imported-synthetic",kind:"consumption",source:"co
 vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server",()=>({getStaysHospitalitySnapshot:async()=>({state:state.sourceUnavailable?"unavailable":"connected",complete:true,reservations:[{
   externalId:"synthetic",reference:"QA",checkInDate:"2026-09-27",checkOutDate:state.checkout,checkOutTime:"12:00",grossCents:state.total,
   hostingCents:10000,extrasCents:1000,currency:"BRL",status:state.status,originName:state.channel,primaryGuestName:state.guest,client:state.clientName?{name:state.clientName}:null}]}),getStaysReservationDetail:async(_r:unknown,_e:unknown,fallback:unknown)=>({state:"connected",detail:fallback})}));
-// Pagamento das contas de consumo (lido do aplicativo): data e forma decidem em qual nota a conta sai.
-const bills=vi.hoisted(()=>({facts:new Map<string,{paid:boolean;paidAt:string|null;paymentRecognized:boolean}>() as Map<string,{paid:boolean;paidAt:string|null;paymentRecognized:boolean}>|null,startDate:null as string|null,asked:[] as string[][]}));
-vi.mock("./consumption-bill-facts.server",()=>({readConsumptionBillFacts:async(ids:string[])=>{bills.asked.push([...ids]);return bills.facts;},
-  lodgingAmountFacts:(billFacts:unknown)=>({nfceStartDate:bills.startDate,billFacts})}));
+// Pagamento das contas de consumo (lido do aplicativo): não muda mais o valor da nota nova; só ajuda a reconhecer nota antiga.
+const bills=vi.hoisted(()=>({facts:new Map<string,{paid:boolean;paidAt:string|null;paymentRecognized:boolean}>() as Map<string,{paid:boolean;paidAt:string|null;paymentRecognized:boolean}>|null,asked:[] as string[][]}));
+vi.mock("./consumption-bill-facts.server",()=>({readConsumptionBillFacts:async(ids:string[])=>{bills.asked.push([...ids]);return bills.facts;}}));
 vi.mock("@/gestao/lib/finance/reservation-pricing.server",()=>({listPriceBooks:async()=>({state:"connected",books:new Map()})}));
 vi.mock("@/gestao/lib/finance/receipt-distributions.server",()=>({listStayCharges:async()=>({state:"connected",charges:structuredClone(state.charges)})}));
 vi.mock("./invoice-transport.server",()=>({dpsId:(n:number)=>`DPS${n}`,fiscalRequest:(...args:unknown[])=>state.post(...args),signDps:(...args:unknown[])=>state.sign(...args),verifyIssuedXml:(...args:unknown[])=>state.verify(...args),verifyCancellation:(...args:unknown[])=>state.cancel(...args)}));
@@ -36,10 +35,10 @@ vi.mock("@supabase/supabase-js",()=>({createClient:()=>({from:(table:string)=>{
 }})}));
 import {InvoiceAmountChangedError,authorizeInvoice,checkInvoice,getInvoiceEditor,getInvoiceXmlSource,invoiceSource,prepareInvoice} from "./invoice.server";
 const recipient={document:"",name:"",email:""};
-/** Nota de consumo ligada em produção: é o que tira o consumo importado da nota de hospedagem. */
+/** Nota de consumo ligada em produção. Não muda a nota de hospedagem: o consumo fica fora dela de qualquer jeito. */
 const nfceInProduction=()=>{vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED","true");vi.stubEnv("FISCAL_NFCE_ENVIRONMENT","production");};
 beforeEach(()=>{
-  bills.facts=new Map();bills.startDate=null;bills.asked=[];
+  bills.facts=new Map();bills.asked=[];vi.stubEnv("FISCAL_NFCE_START_DATE","");
   state.liveNfce=[];state.nfceError=false;state.nfceReads=0;state.status="booked";
   vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED","");vi.stubEnv("FISCAL_NFCE_ENVIRONMENT","");
   state.row=null;state.sourceUnavailable=false;state.checkout="2026-09-29";state.total=11000;state.guest="Hóspede Sintético";state.clientName=null;state.channel="Booking.com";state.charges=[manualConsumption];
@@ -61,9 +60,10 @@ describe("explicit reservation issuance workflow",()=>{
     await expect(authorizeInvoice("QA",1,"synthetic-actor")).rejects.toThrow("TOTAL_CHANGED");
     expect(state.sign).not.toHaveBeenCalled();expect(state.post).not.toHaveBeenCalled();
   });
-  it("prepares exact gross plus extras plus consumption without sending, independent of OTA commission",async()=>{
+  it("prepares exact gross plus extras, never the consumption, without sending, independent of OTA commission",async()=>{
     await prepareInvoice("QA",recipient,0,"synthetic-actor");
-    expect(state.row?.amount_cents).toBe(13000);expect(state.row?.status).toBe("draft");
+    // 11000 de hospedagem e extras; os 2000 de consumo lançado à mão ficam fora (saem em nota de consumo).
+    expect(state.row?.amount_cents).toBe(11000);expect(state.row?.status).toBe("draft");expect(state.row?.scope).toBe("lodging_only");
     expect(state.post).not.toHaveBeenCalled();expect(state.sign).not.toHaveBeenCalled();
   });
   it("rejects changed totals and future checkout on the server before signing or POST",async()=>{
@@ -117,7 +117,7 @@ describe("explicit reservation issuance workflow",()=>{
     expect(state.row!.status).toBe("cancelled");state.post.mockClear();state.sign.mockClear();
     const revision=Number(state.row!.revision);
     await prepareInvoice("QA",recipient,revision,"synthetic-actor");
-    expect(state.row).toMatchObject({status:"draft",number:null,scope:"total"});expect(state.row!.dps_number).not.toBe(oldDps);
+    expect(state.row).toMatchObject({status:"draft",number:null,scope:"lodging_only"});expect(state.row!.dps_number).not.toBe(oldDps);
     expect(state.post).not.toHaveBeenCalled();expect(state.sign).not.toHaveBeenCalled();
     await expect(prepareInvoice("QA",recipient,revision,"synthetic-actor")).rejects.toThrow("INVOICE_LOCKED");
   });
@@ -131,145 +131,163 @@ describe("explicit reservation issuance workflow",()=>{
 });
 describe("valor que a pessoa confirmou (expectedAmountCents)",()=>{
   it("preparar com valor diferente do de agora não grava nada e devolve o valor novo",async()=>{
-    // A pessoa viu 13000 na confirmação; antes do clique entrou mais consumo lançado à mão.
-    state.charges=[{...manualConsumption,amountCents:2800,revision:2}];
-    const failure=await prepareInvoice("QA",recipient,0,"synthetic-actor",13000).catch(error=>error);
+    // A pessoa viu 11000 na confirmação; antes do clique entrou mais um extra na reserva.
+    state.total=11800;
+    const failure=await prepareInvoice("QA",recipient,0,"synthetic-actor",11000).catch(error=>error);
     expect(failure).toBeInstanceOf(InvoiceAmountChangedError);
-    expect(failure).toMatchObject({message:"AMOUNT_CHANGED",amountCents:13800});
+    expect(failure).toMatchObject({message:"AMOUNT_CHANGED",amountCents:11800});
     expect(state.row).toBeNull();
     // Confirmando o valor novo, a preparação segue.
-    await prepareInvoice("QA",recipient,0,"synthetic-actor",13800);
-    expect(state.row).toMatchObject({status:"draft",amount_cents:13800,revision:1});
+    await prepareInvoice("QA",recipient,0,"synthetic-actor",11800);
+    expect(state.row).toMatchObject({status:"draft",amount_cents:11800,revision:1});
   });
   it("emitir com valor diferente do confirmado não assina nem envia (o caso do painel: preparar e emitir em seguida)",async()=>{
-    // Sem o valor na preparação (tela antiga), o rascunho é gravado com o valor de agora (13800)...
-    state.charges=[{...manualConsumption,amountCents:2800,revision:2}];
+    // Sem o valor na preparação (tela antiga), o rascunho é gravado com o valor de agora (11800)...
+    state.total=11800;
     await prepareInvoice("QA",recipient,0,"synthetic-actor");
-    expect(state.row?.amount_cents).toBe(13800);
-    // ...mas a pessoa tinha confirmado 13000: a emissão é recusada com o valor novo.
-    const failure=await authorizeInvoice("QA",1,"synthetic-actor",13000).catch(error=>error);
+    expect(state.row?.amount_cents).toBe(11800);
+    // ...mas a pessoa tinha confirmado 11000: a emissão é recusada com o valor novo.
+    const failure=await authorizeInvoice("QA",1,"synthetic-actor",11000).catch(error=>error);
     expect(failure).toBeInstanceOf(InvoiceAmountChangedError);
-    expect(failure.amountCents).toBe(13800);
+    expect(failure.amountCents).toBe(11800);
     expect(state.row).toMatchObject({status:"draft",revision:1});
     expect(state.sign).not.toHaveBeenCalled();expect(state.post).not.toHaveBeenCalled();
   });
   it("valor mudou entre a preparação e a emissão: recusa pelo valor antes de qualquer outra coisa",async()=>{
-    await prepareInvoice("QA",recipient,0,"synthetic-actor",13000);
-    state.charges=[{...manualConsumption,amountCents:2800,revision:2}];
-    await expect(authorizeInvoice("QA",1,"synthetic-actor",13000)).rejects.toMatchObject({message:"AMOUNT_CHANGED",amountCents:13800});
+    await prepareInvoice("QA",recipient,0,"synthetic-actor",11000);
+    state.total=11800;
+    await expect(authorizeInvoice("QA",1,"synthetic-actor",11000)).rejects.toMatchObject({message:"AMOUNT_CHANGED",amountCents:11800});
     expect(state.sign).not.toHaveBeenCalled();expect(state.post).not.toHaveBeenCalled();
   });
   it("com o valor confirmado igual ao de agora, emite normalmente",async()=>{
-    await prepareInvoice("QA",recipient,0,"synthetic-actor",13000);
+    await prepareInvoice("QA",recipient,0,"synthetic-actor",11000);
     state.post.mockResolvedValueOnce({status:404,data:{}}).mockResolvedValueOnce({status:201,data:{}})
       .mockResolvedValueOnce({status:200,data:{tipoAmbiente:1,chaveAcesso:"1".repeat(50)}}).mockResolvedValueOnce({status:200,data:{nfseXmlGZipB64:"synthetic"}});
-    await authorizeInvoice("QA",1,"synthetic-actor",13000);
-    expect(state.row).toMatchObject({status:"issued",amount_cents:13000});
-    expect(state.sign).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({amountCents:13000}));
+    await authorizeInvoice("QA",1,"synthetic-actor",11000);
+    expect(state.row).toMatchObject({status:"issued",amount_cents:11000});
+    expect(state.sign).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({amountCents:11000}));
   });
 });
-describe("em qual nota o consumo sai (regra única), na nota de hospedagem",()=>{
+describe("R1: o consumo nunca entra na nota de hospedagem nova (regra única)",()=>{
   const ACCOUNT="33333333-3333-4333-8333-333333333333";
   const linked={...importedConsumption,sourceKey:`consumption-account:${ACCOUNT}`,sourceAmountCents:3500};
-  it("a) nota de consumo desligada: a nota de hospedagem leva tudo, como antes (scope total)",async()=>{
+  const adjusted={...linked,amountCents:3000,localItems:[{id:"item-synthetic",category:"minibar",description:"Item sintético",quantity:1,totalCents:3000}]};
+  const environments:[string,()=>void][]=[
+    ["desligada",()=>{}],
+    ["em teste",()=>{vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED","true");vi.stubEnv("FISCAL_NFCE_ENVIRONMENT","homologation");}],
+    ["em produção",nfceInProduction]];
+  it.each(environments)("nota de consumo %s: a nota é só diárias + extras, de qualquer consumo que a reserva tenha",async(_name,setup)=>{
+    setup();
+    // consumo do aplicativo, lançado à mão, ajustado à mão: nenhum entra no valor nem no texto
+    for(const charges of [[manualConsumption,linked],[manualConsumption,adjusted],[linked],[manualConsumption],[]]){
+      state.charges=charges;
+      const consumption=charges.reduce((sum,charge)=>sum+Number(charge.amountCents),0);
+      const current=await invoiceSource("QA");
+      expect(current).toMatchObject({scope:"lodging_only",amountCents:11000,importedConsumptionCents:consumption,includesConsumption:false});
+      expect(current.description).toContain("incluindo extras da estadia.");
+      expect(current.description.toLowerCase()).not.toContain("consumo");
+      // O total da estadia continua inteiro para as telas; só a nota de hospedagem é que não leva o consumo.
+      expect(current.financial.summary.totalCents).toBe(11000+consumption);
+    }
+  });
+  it("prepara e emite sempre 'lodging_only', sem consumo no valor nem no texto, mesmo com a nota de consumo desligada",async()=>{
     state.charges=[manualConsumption,linked];
     await prepareInvoice("QA",recipient,0,"synthetic-actor");
-    // 11000 de hospedagem e extras + 2000 à mão + 3500 importados do aplicativo
-    expect(state.row).toMatchObject({status:"draft",amount_cents:16500,scope:"total"});
-    const current=await invoiceSource("QA");
-    expect(current).toMatchObject({scope:"total",amountCents:16500,importedConsumptionCents:0,nfceProduction:false});
-    expect(current.description).toContain("incluindo extras e consumo da estadia.");
+    expect(state.row).toMatchObject({status:"draft",amount_cents:11000,scope:"lodging_only"});
+    state.post.mockResolvedValueOnce({status:404,data:{}}).mockResolvedValueOnce({status:201,data:{}})
+      .mockResolvedValueOnce({status:200,data:{tipoAmbiente:1,chaveAcesso:"1".repeat(50)}}).mockResolvedValueOnce({status:200,data:{nfseXmlGZipB64:"synthetic"}});
+    await authorizeInvoice("QA",1,"synthetic-actor");
+    expect(state.row).toMatchObject({status:"issued",amount_cents:11000,scope:"lodging_only"});
+    const signed=state.sign.mock.calls[0][0] as {amountCents:number;description:string};
+    expect(signed.amountCents).toBe(11000);
+    expect(signed.description).toContain("incluindo extras da estadia.");
+    expect(signed.description.toLowerCase()).not.toContain("consumo");
   });
-  it("a) em ambiente de teste a nota de hospedagem também não perde o consumo",async()=>{
-    vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED","true");vi.stubEnv("FISCAL_NFCE_ENVIRONMENT","homologation");
-    state.charges=[manualConsumption,linked];
-    expect(await invoiceSource("QA")).toMatchObject({scope:"total",amountCents:16500,importedConsumptionCents:0});
+  it("conta paga antes da data de início, ou sem forma de pagamento, também fica fora: não existe mais consumo na hospedagem",async()=>{
+    nfceInProduction();state.charges=[manualConsumption,linked];
+    const account=ACCOUNT.toLowerCase();
+    vi.stubEnv("FISCAL_NFCE_START_DATE","2026-12-01");
+    for(const facts of [{paid:true,paidAt:"2026-09-10T15:00:00Z",paymentRecognized:true},{paid:true,paidAt:"2026-12-02T15:00:00Z",paymentRecognized:false},{paid:true,paidAt:null,paymentRecognized:false}]){
+      bills.facts=new Map([[account,facts]]);
+      expect(await invoiceSource("QA")).toMatchObject({scope:"lodging_only",amountCents:11000,importedConsumptionCents:5500,includesConsumption:false});
+    }
+    // O pagamento não decide mais o valor: sem conseguir ler, a nota é preparada do mesmo jeito.
+    bills.facts=null;
+    await prepareInvoice("QA",recipient,0,"synthetic-actor");
+    expect(state.row).toMatchObject({status:"draft",amount_cents:11000,scope:"lodging_only"});
   });
-  it("a) mudou o consumo importado, o rascunho 'total' precisa de nova preparação",async()=>{
+  it("consumo que muda depois da preparação não mexe no rascunho: ele não faz parte desta nota",async()=>{
+    nfceInProduction();state.charges=[manualConsumption];
+    await prepareInvoice("QA",recipient,0,"synthetic-actor");
+    const prepared=structuredClone(state.row);
+    for(const charges of [[{...manualConsumption,amountCents:2600,revision:2}],[manualConsumption,linked],[manualConsumption,{...adjusted,amountCents:2500,revision:2}],[]]){
+      state.charges=charges;
+      expect((await invoiceSource("QA")).hash).toBe(prepared!.snapshot_hash);
+    }
+    state.post.mockResolvedValueOnce({status:404,data:{}}).mockResolvedValueOnce({status:201,data:{}})
+      .mockResolvedValueOnce({status:200,data:{tipoAmbiente:1,chaveAcesso:"1".repeat(50)}}).mockResolvedValueOnce({status:200,data:{nfseXmlGZipB64:"synthetic"}});
+    await authorizeInvoice("QA",1,"synthetic-actor");
+    expect(state.row).toMatchObject({status:"issued",amount_cents:11000,scope:"lodging_only"});
+  });
+  it("rascunho antigo com consumo dentro (de scope 'total' ou só de hospedagem) nunca é enviado: pede nova preparação",async()=>{
     state.charges=[manualConsumption,linked];
     await prepareInvoice("QA",recipient,0,"synthetic-actor");
-    state.charges=[manualConsumption,{...linked,amountCents:3900,sourceAmountCents:3900,revision:2}];
-    await expect(authorizeInvoice("QA",1,"synthetic-actor")).rejects.toThrow("TOTAL_CHANGED");
-    expect(state.sign).not.toHaveBeenCalled();
+    for(const old of [{amount_cents:16500,scope:"total"},{amount_cents:13000,scope:"lodging_only"}]){
+      // Rascunho gravado antes da regra nova: com o consumo dentro do valor.
+      state.row={...state.row!,...old,status:"draft",revision:1};
+      await expect(authorizeInvoice("QA",1,"synthetic-actor")).rejects.toThrow("TOTAL_CHANGED");
+      await expect(authorizeInvoice("QA",1,"synthetic-actor",old.amount_cents)).rejects.toMatchObject({message:"AMOUNT_CHANGED",amountCents:11000});
+      expect(state.sign).not.toHaveBeenCalled();expect(state.post).not.toHaveBeenCalled();
+    }
+    // Preparar de novo corrige valor e scope na mesma linha.
+    await prepareInvoice("QA",recipient,1,"synthetic-actor");
+    expect(state.row).toMatchObject({status:"draft",amount_cents:11000,scope:"lodging_only",revision:2});
   });
-  it("b) nota de consumo ligada em produção: o consumo importado fica fora e a nota é só de hospedagem",async()=>{
-    nfceInProduction();state.charges=[manualConsumption,linked];
-    expect(await invoiceSource("QA")).toMatchObject({scope:"lodging_only",amountCents:13000,importedConsumptionCents:3500,nfceProduction:true});
-  });
-  it("g) conta paga antes do início da nota de consumo fica dentro da nota de hospedagem; paga depois, fica fora",async()=>{
-    nfceInProduction();state.charges=[manualConsumption,linked];
-    const account=String(linked.sourceKey).slice("consumption-account:".length).toLowerCase();
-    bills.startDate="2026-12-01";
-    bills.facts=new Map([[account,{paid:true,paidAt:"2026-09-10T15:00:00Z",paymentRecognized:true}]]);
-    const old=await invoiceSource("QA");
-    expect(old).toMatchObject({scope:"lodging_only",amountCents:16500,importedConsumptionCents:0,includesConsumption:true});
-    expect(old.description).toContain("incluindo extras e consumo da estadia.");
-    expect(bills.asked.at(-1)).toEqual([account]);
-    bills.facts=new Map([[account,{paid:true,paidAt:"2026-12-02T15:00:00Z",paymentRecognized:true}]]);
-    const recent=await invoiceSource("QA");
-    expect(recent).toMatchObject({amountCents:13000,importedConsumptionCents:3500});
-    // Mudou em qual nota a conta sai: o que foi preparado antes não vale mais.
-    expect(recent.hash).not.toBe(old.hash);
-  });
-  it("h) conta paga sem forma de pagamento não fica fora das duas notas: entra na nota de hospedagem",async()=>{
-    nfceInProduction();state.charges=[manualConsumption,linked];
-    const account=String(linked.sourceKey).slice("consumption-account:".length).toLowerCase();
-    bills.facts=new Map([[account,{paid:true,paidAt:"2026-12-02T15:00:00Z",paymentRecognized:false}]]);
-    expect(await invoiceSource("QA")).toMatchObject({scope:"lodging_only",amountCents:16500,importedConsumptionCents:0});
-  });
-  it("sem conseguir ler o pagamento das contas, a nota de hospedagem não é preparada em produção; fora de produção nada muda",async()=>{
-    state.charges=[manualConsumption,linked];bills.facts=null;
-    expect(await invoiceSource("QA")).toMatchObject({scope:"total",amountCents:16500});
-    nfceInProduction();
-    await expect(invoiceSource("QA")).rejects.toThrow("TOTAL_UNAVAILABLE");
-    await expect(prepareInvoice("QA",recipient,0,"synthetic-actor")).rejects.toThrow("TOTAL_UNAVAILABLE");
-    expect(state.row).toBeNull();
-  });
-  it("b) ligar a produção depois de preparar: o rascunho antigo, com o consumo dentro, nunca é enviado",async()=>{
-    state.charges=[manualConsumption,linked];
-    await prepareInvoice("QA",recipient,0,"synthetic-actor");
-    nfceInProduction();
-    await expect(authorizeInvoice("QA",1,"synthetic-actor")).rejects.toThrow("TOTAL_CHANGED");
-    await expect(authorizeInvoice("QA",1,"synthetic-actor",16500)).rejects.toMatchObject({message:"AMOUNT_CHANGED",amountCents:13000});
-    expect(state.sign).not.toHaveBeenCalled();expect(state.post).not.toHaveBeenCalled();
-  });
-  it("c) nota antiga 'total' já emitida: o valor esperado dela continua sendo o total com o consumo",async()=>{
+  it("R1 histórico: nota antiga 'total' já emitida não muda, e o valor esperado dela continua sendo o total com o consumo",async()=>{
     nfceInProduction();state.charges=[manualConsumption,linked];
     await prepareInvoice("QA",recipient,0,"synthetic-actor");
     state.row={...state.row!,status:"issued",revision:3,amount_cents:16500,scope:"total",number:"999"};
+    const before=structuredClone(state.row);
     const editor=await getInvoiceEditor("QA");
-    expect(editor.invoice).toMatchObject({status:"issued",scope:"total"});
-    // A nota emitida levou os 3500: nada a conferir. Uma nota nova (se esta for cancelada) seria só de hospedagem.
+    expect(editor.invoice).toMatchObject({status:"issued",scope:"total",amount_cents:16500});
+    // A nota emitida levou os 5500 de consumo: nada a conferir. Uma nota nova (se esta for cancelada) seria só de hospedagem.
     expect(editor.expectedCents).toBe(16500);
-    expect(editor.current).toMatchObject({scope:"lodging_only",amountCents:13000});
+    expect(editor.current).toMatchObject({scope:"lodging_only",amountCents:11000});
     // Entrou um extra de 200 depois: a nota emitida ficou menor que o que a reserva cobra.
     state.total=11200;
     expect((await getInvoiceEditor("QA")).expectedCents).toBe(16700);
+    state.total=11000;
+    // Uma conta ganhou nota de consumo de verdade: ela sai do valor esperado da nota antiga.
+    state.liveNfce=[ACCOUNT];
+    expect((await getInvoiceEditor("QA")).expectedCents).toBe(13000);
+    // Nada regrava a nota emitida.
+    await expect(prepareInvoice("QA",recipient,3,"synthetic-actor")).rejects.toThrow("INVOICE_LOCKED");
+    await expect(authorizeInvoice("QA",3,"synthetic-actor")).rejects.toThrow("INVOICE_CHANGED");
+    expect(state.row).toEqual(before);
+    expect(state.sign).not.toHaveBeenCalled();expect(state.post).not.toHaveBeenCalled();
   });
-  it("d) consumo importado com valor corrigido à mão entra na nota de hospedagem e no hash",async()=>{
-    nfceInProduction();
-    const adjusted={...linked,amountCents:3000,localItems:[{id:"item-synthetic",category:"minibar",description:"Item sintético",quantity:1,totalCents:3000}]};
-    state.charges=[manualConsumption,adjusted];
+  it("R1 histórico: nota só de hospedagem antiga, que saiu com o consumo lançado à mão dentro, não vira 'diferença'",async()=>{
+    nfceInProduction();state.charges=[manualConsumption,linked];
     await prepareInvoice("QA",recipient,0,"synthetic-actor");
-    // 11000 + 2000 à mão + 3000 corrigidos: nada fica para a nota de consumo.
-    expect(state.row).toMatchObject({amount_cents:16000,scope:"lodging_only"});
-    expect(await invoiceSource("QA")).toMatchObject({amountCents:16000,importedConsumptionCents:0});
-    // Corrigir de novo muda o valor: a preparação tem de ser refeita.
-    state.charges=[manualConsumption,{...adjusted,amountCents:2500,revision:2}];
-    await expect(authorizeInvoice("QA",1,"synthetic-actor")).rejects.toThrow("TOTAL_CHANGED");
-    expect(state.sign).not.toHaveBeenCalled();
+    // Emitida pela regra antiga: 11000 + 2000 lançados à mão.
+    state.row={...state.row!,status:"issued",revision:3,amount_cents:13000,scope:"lodging_only",number:"998"};
+    expect((await getInvoiceEditor("QA")).expectedCents).toBe(13000);
+    // Nota só de hospedagem NOVA (11000): o esperado é só diárias + extras.
+    state.row={...state.row!,amount_cents:11000};
+    expect((await getInvoiceEditor("QA")).expectedCents).toBe(11000);
+    // Cancelada, a nota antiga não segura mais nada: a próxima é só de hospedagem.
+    state.row={...state.row!,status:"cancelled",amount_cents:13000};
+    expect((await getInvoiceEditor("QA")).expectedCents).toBe(11000);
   });
-  it("e) consumo lançado à mão fica sempre na nota de hospedagem, e sem consumo importado nada é lido das notas de consumo",async()=>{
-    for(const production of [false,true]){
-      if(production)nfceInProduction();
-      state.charges=[manualConsumption];
-      expect(await invoiceSource("QA")).toMatchObject({amountCents:13000,importedConsumptionCents:0});
-    }
+  it("as notas de consumo vivas são lidas pela chave de cada consumo (conta do aplicativo ou cobrança lançada à mão)",async()=>{
+    state.charges=[{...manualConsumption,id:"44444444-4444-4444-8444-444444444444"},linked];state.liveNfce=[ACCOUNT];
+    const current=await invoiceSource("QA");
+    expect(current.liveNfceAccountIds).toEqual(new Set([ACCOUNT]));
+    expect(current).toMatchObject({scope:"lodging_only",amountCents:11000});
+    // Sem consumo nenhum, nada é lido das notas de consumo.
+    state.nfceReads=0;state.charges=[];
+    await invoiceSource("QA");
     expect(state.nfceReads).toBe(0);
-  });
-  it("conta que já tem nota de consumo de produção nunca volta para a nota de hospedagem, mesmo com a chave desligada",async()=>{
-    state.charges=[manualConsumption,linked];state.liveNfce=[ACCOUNT];
-    expect(await invoiceSource("QA")).toMatchObject({scope:"total",amountCents:13000,importedConsumptionCents:3500});
   });
   it("sem conseguir ler as notas de consumo, a nota de hospedagem não é preparada",async()=>{
     state.charges=[manualConsumption,linked];state.nfceError=true;
@@ -312,61 +330,12 @@ describe("XML da nota de hospedagem autorizada",()=>{
     state.row=null;expect(await getInvoiceXmlSource(id)).toBeNull();
   });
 });
-describe("lodging invoice without the consumption imported from the app (D4)",()=>{
+describe("nota de hospedagem já emitida não é regravada",()=>{
   beforeEach(nfceInProduction);
-  it("prepares lodging plus extras plus manual consumption only, with an explicit lodging-only scope",async()=>{
-    state.charges=[manualConsumption,importedConsumption];
-    await prepareInvoice("QA",recipient,0,"synthetic-actor");
-    // 11000 de hospedagem e extras + 2000 lançados à mão; os 3500 importados do app ficam para a nota de consumo.
-    expect(state.row).toMatchObject({status:"draft",amount_cents:13000,scope:"lodging_only"});
-    const current=await invoiceSource("QA");
-    expect(current).toMatchObject({scope:"lodging_only",amountCents:13000,importedConsumptionCents:3500});
-    // A nota leva consumo dentro (o lançado à mão): o texto do serviço diz isso, mesmo sendo "só de hospedagem".
-    expect(current.description).toContain("incluindo extras e consumo da estadia.");
-    expect(current.includesConsumption).toBe(true);
-    // Sem nenhum consumo dentro, o texto não fala em consumo.
-    state.charges=[importedConsumption];
-    const plain=await invoiceSource("QA");
-    expect(plain).toMatchObject({scope:"lodging_only",amountCents:11000,includesConsumption:false});
-    expect(plain.description).toContain("incluindo extras da estadia.");
-    expect(plain.description.toLowerCase()).not.toContain("consumo");
-    state.charges=[manualConsumption,importedConsumption];
-    // O total da estadia continua inteiro para as telas; só a nota de hospedagem é que encolhe.
-    expect(current.financial.summary.totalCents).toBe(16500);
-  });
-  it("issues the same lodging-only amount, and imported consumption arriving later does not disturb the draft",async()=>{
-    state.charges=[manualConsumption];
-    await prepareInvoice("QA",recipient,0,"synthetic-actor");
-    const prepared=structuredClone(state.row);
-    state.charges=[manualConsumption,importedConsumption];
-    expect((await invoiceSource("QA")).hash).toBe(prepared!.snapshot_hash);
-    state.post.mockResolvedValueOnce({status:404,data:{}}).mockResolvedValueOnce({status:201,data:{}})
-      .mockResolvedValueOnce({status:200,data:{tipoAmbiente:1,chaveAcesso:"1".repeat(50)}}).mockResolvedValueOnce({status:200,data:{nfseXmlGZipB64:"synthetic"}});
-    await authorizeInvoice("QA",1,"synthetic-actor");
-    expect(state.row).toMatchObject({status:"issued",amount_cents:13000,scope:"lodging_only"});
-    expect(state.sign).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({amountCents:13000,description:expect.stringContaining("incluindo extras e consumo da estadia.")}));
-  });
-  it("still requires a new preparation when manual consumption changes",async()=>{
-    await prepareInvoice("QA",recipient,0,"synthetic-actor");
-    state.charges=[{...manualConsumption,amountCents:2600,revision:2}];
-    await expect(authorizeInvoice("QA",1,"synthetic-actor")).rejects.toThrow("TOTAL_CHANGED");
-    expect(state.sign).not.toHaveBeenCalled();expect(state.post).not.toHaveBeenCalled();
-  });
-  it("never sends an old draft that still carries imported consumption",async()=>{
-    state.charges=[manualConsumption,importedConsumption];
-    await prepareInvoice("QA",recipient,0,"synthetic-actor");
-    // Rascunho gravado antes da mudança: total com o consumo importado e scope "total".
-    state.row={...state.row!,amount_cents:16500,scope:"total"};
-    await expect(authorizeInvoice("QA",1,"synthetic-actor")).rejects.toThrow("TOTAL_CHANGED");
-    expect(state.sign).not.toHaveBeenCalled();expect(state.post).not.toHaveBeenCalled();
-    // Preparar de novo corrige valor e scope na mesma linha.
-    await prepareInvoice("QA",recipient,1,"synthetic-actor");
-    expect(state.row).toMatchObject({status:"draft",amount_cents:13000,scope:"lodging_only",revision:2});
-  });
   it("leaves an already issued note exactly as it was, whatever its scope",async()=>{
     state.charges=[manualConsumption,importedConsumption];
     await prepareInvoice("QA",recipient,0,"synthetic-actor");
-    // Nota antiga, emitida quando o consumo importado ainda entrava: 16500 com scope "total".
+    // Nota antiga, emitida quando o consumo ainda entrava: 16500 com scope "total".
     state.row={...state.row!,status:"issued",revision:3,amount_cents:16500,scope:"total",number:"999"};
     const before=structuredClone(state.row);
     await expect(prepareInvoice("QA",recipient,3,"synthetic-actor")).rejects.toThrow("INVOICE_LOCKED");

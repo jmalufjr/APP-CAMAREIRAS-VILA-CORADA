@@ -6,9 +6,12 @@ import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server"
 import { listStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
 import type { InvoiceSummary, Recipient } from "./invoice";
-import { invoiceCheckoutPassed, invoiceIssuedAt, invoiceServiceDescription, isImportedConsumptionCharge } from "./invoice";
-import { consumptionChargeAccountId, lodgingNoteAmount, lodgingNoteExpectedCents, nfceProductionActive } from "./consumption-note-routing";
-import { lodgingAmountFacts, readConsumptionBillFacts } from "./consumption-bill-facts.server";
+import { invoiceCheckoutPassed, invoiceIssuedAt, invoiceServiceDescription } from "./invoice";
+import {
+  consumptionChargeAccountId, consumptionNoteKey, isImportedConsumption, lodgingNoteAmount, lodgingNoteExpectedCents, nfceProductionActive, nfceStartDate,
+  type RoutingBillFacts,
+} from "./consumption-note-routing";
+import { readConsumptionBillFacts } from "./consumption-bill-facts.server";
 import { parseInvoiceParticipants, type InvoiceParticipants } from "./invoice-participants";
 import type { DpsInput } from "./invoice-transport.server";
 import type { SessionIdentity } from "@/gestao/lib/auth/session-auth.server";
@@ -99,30 +102,33 @@ export async function invoiceSource(reference: string) {
   const stayCharges = charges.state === "connected" ? charges.charges : [];
   const financial = reservationFinancialSnapshot(reservation,stayCharges,[],prices,charges.state === "connected");
   if (!financial.pricesAvailable || !financial.chargesAvailable || financial.stale || reservation.currency !== "BRL") throw new Error("TOTAL_UNAVAILABLE");
-  // Regra única de consumption-note-routing.ts: com a nota de consumo ligada em produção, o consumo importado do app
-  // sai em nota de consumo (conta por conta) e esta nota é só de hospedagem; fora disso, a nota leva tudo, como sempre.
-  // O consumo corrigido à mão e o lançado à mão ficam sempre nesta nota.
+  // Regra única de consumption-note-routing.ts (decisão do dono): a nota de hospedagem NOVA é sempre só de
+  // hospedagem, diárias + extras. Nenhum consumo entra no valor nem no texto, seja do aplicativo, lançado à mão ou
+  // ajustado à mão, com a nota de consumo ligada, em teste ou desligada. Todo consumo sai em nota de consumo.
   const nfceProduction = nfceProductionActive();
-  const importedAccounts = [...new Set(stayCharges.filter(c => c.status === "active" && isImportedConsumptionCharge(c))
+  // As contas com nota de consumo viva só servem para conferir uma nota de hospedagem ANTIGA ("total") já emitida.
+  const noteKeys = [...new Set(stayCharges.filter(c => c.status === "active" && c.kind === "consumption")
+    .flatMap(c => { const id = consumptionNoteKey(c); return id ? [id] : []; }))];
+  // O pagamento das contas (data e forma) NÃO muda mais o valor da nota nova. Ele só ajuda a reconhecer o consumo que
+  // uma nota ANTIGA levou dentro (conta antiga, conta sem forma de pagamento); sem conseguir ler, segue sem ele.
+  const importedAccounts = [...new Set(stayCharges.filter(c => c.status === "active" && isImportedConsumption(c))
     .flatMap(c => { const id = consumptionChargeAccountId(c); return id ? [id] : []; }))];
-  const [liveNfceAccountIds,billFacts] = await Promise.all([liveProductionNfceAccounts(importedAccounts),readConsumptionBillFacts(importedAccounts)]);
-  // Com a nota de consumo valendo de verdade, o pagamento de cada conta decide em qual nota ela sai (data de início,
-  // forma de pagamento). Sem conseguir ler isso, nada é preparado. Fora de produção a nota nova leva tudo, com ou sem a leitura.
-  if (!billFacts && nfceProduction) throw new Error("TOTAL_UNAVAILABLE");
-  const amountFacts = lodgingAmountFacts(billFacts ?? new Map());
-  const {scope,amountCents,importedConsumptionCents,includedConsumption} = lodgingNoteAmount(financial.summary.totalCents,stayCharges,{nfceProduction,liveNfceAccountIds,...amountFacts});
+  const [liveNfceAccountIds,billFacts] = await Promise.all([liveProductionNfceAccounts(noteKeys),readConsumptionBillFacts(importedAccounts).catch(() => null)]);
+  const legacyFacts = {billFacts:billFacts ?? new Map<string,RoutingBillFacts>(),nfceStartDate:nfceStartDate()};
+  const {scope,amountCents,importedConsumptionCents} = lodgingNoteAmount(financial.summary.totalCents,stayCharges);
   if (amountCents < 1) throw new Error("INVOICE_NO_AMOUNT");
-  // A nota leva consumo dentro (lançado à mão, ajustado à mão, conta antiga...): o texto do serviço diz isso, seja qual for o scope.
-  const includesConsumption = includedConsumption.length > 0;
+  // Nota nova nunca leva consumo: o campo continua existindo só para as telas que já o leem.
+  const includesConsumption = false;
   // Match the reservation header, including the already-loaded Stays client fallback.
   // The optional fiscal recipient must never replace the guest of the stay.
   const description = invoiceServiceDescription({...reservation, primaryGuestName:
     reservation.client?.name ?? reservation.primaryGuestName ?? reservation.guestsList?.find(guest=>guest.primary)?.name ?? null},scope,includesConsumption);
-  // No hash entra todo consumo que vai DENTRO desta nota: mudou qualquer um deles, a preparação tem de ser refeita.
+  // O hash não leva cobrança de consumo nenhuma (charges fica vazio de propósito, para o rascunho só de hospedagem
+  // preparado antes continuar valendo): consumo não muda mais esta nota.
   const payload = {reservation:reservation.externalId,description,checkIn:reservation.checkInDate,checkout:reservation.checkOutDate,checkoutTime:reservation.checkOutTime,
-    book:financial.book,charges:includedConsumption.map(c => ({id:c.id,revision:c.revision,amount:c.amountCents})).sort((a,b)=>a.id.localeCompare(b.id)),total:amountCents,scope};
+    book:financial.book,charges:[] as never[],total:amountCents,scope};
   const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
-  return {reservation,financial,hash,description,scope,amountCents,importedConsumptionCents,includesConsumption,nfceProduction,liveNfceAccountIds,amountFacts,charges:stayCharges};
+  return {reservation,financial,hash,description,scope,amountCents,importedConsumptionCents,includesConsumption,nfceProduction,liveNfceAccountIds,legacyFacts,charges:stayCharges};
 }
 async function getRow(reference: string) {
   const current = await invoiceSource(reference); const {db,property} = await context();
@@ -141,7 +147,8 @@ export async function getInvoiceEditor(reference: string) {
     // Data e hora da emissão da nota já emitida (ou cancelada), para o cartão da reserva mostrar "Emitida em".
     issuedAt:row && (row.status==="issued" || row.status==="cancelled") ? invoiceIssuedAt(payload?.note?.xml,history?.data,row.number) : null,
     // Valor que a nota JÁ GRAVADA deveria ter hoje, conforme o scope dela (para o aviso de diferença).
-    expectedCents:row ? lodgingNoteExpectedCents(row.scope,current.financial.summary.totalCents,current.charges,current.liveNfceAccountIds,current.amountFacts) : current.amountCents};
+    expectedCents:row ? lodgingNoteExpectedCents(row.scope,current.financial.summary.totalCents,current.charges,current.liveNfceAccountIds,
+      {...current.legacyFacts,invoiceCents:["submitting","unknown","issued"].includes(row.status) ? Number(row.amount_cents) : null}) : current.amountCents};
 }
 /** O valor que a pessoa confirmou na tela não é mais o valor da nota. amountCents é o valor de agora. */
 export class InvoiceAmountChangedError extends Error {
@@ -193,7 +200,8 @@ export async function authorizeInvoice(reference: string,revision: number,actor:
   if (!row || row.status!=="draft" || row.revision!==revision) throw new Error("INVOICE_CHANGED");
   if (expectedAmountCents !== undefined && (expectedAmountCents !== current.amountCents || expectedAmountCents !== Number(row.amount_cents)))
     throw new InvoiceAmountChangedError(current.amountCents);
-  // Rascunho antigo (com o consumo importado dentro, scope "total") nunca é enviado: pede nova preparação.
+  // Rascunho antigo (com consumo dentro, de scope "total" ou não) nunca é enviado: o valor de agora é só de
+  // hospedagem, então scope, valor ou hash não batem e a pessoa prepara de novo.
   if (row.snapshot_hash!==current.hash || Number(row.amount_cents)!==current.amountCents || row.scope!==current.scope) throw new Error("TOTAL_CHANGED");
   if (!invoiceCheckoutPassed(current.reservation.checkOutDate,current.reservation.checkOutTime)) throw new Error("CHECKOUT_REQUIRED");
   const {signDps,fiscalRequest}=await import("./invoice-transport.server");

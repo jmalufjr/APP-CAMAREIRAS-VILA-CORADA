@@ -46,7 +46,7 @@ async function SelectedInvoice({ reference }: { reference: string }) {
   const identity = getBoundSessionIdentity((await cookies()).getAll());
   const canWrite = await canStartFiscalSync(identity);
   const difference = invoice ? issuedInvoiceDifferenceCents({ status: invoice.status, amountCents: Number(invoice.amount_cents), scope: invoice.scope },
-    { scope: current.scope, amountCents: current.amountCents, stayTotalCents: current.financial.summary.totalCents }) : null;
+    { scope: current.scope, amountCents: current.amountCents, stayTotalCents: current.financial.summary.totalCents, expectedCents: editor.expectedCents }) : null;
   return <Section title={`Reserva ${reference}`} id="preparacao" padded={false}
     description={`Estadia de ${calendarDay(current.reservation.checkInDate)} a ${calendarDay(current.reservation.checkOutDate)}`}
     actions={<ButtonLink size="sm" href={gestaoPath(`/reservas/${encodeURIComponent(reference)}#notas`)}>Abrir a reserva</ButtonLink>}>
@@ -54,13 +54,12 @@ async function SelectedInvoice({ reference }: { reference: string }) {
       <dl className={styles.composition}>
         <div><dt>Hospedagem</dt><dd>{money(current.financial.split.lodgingCents)}</dd></div>
         <div><dt>Extras</dt><dd>{money(current.financial.summary.extrasCents)}</dd></div>
-        <div><dt>Consumo que sai nesta nota</dt><dd>{money(Math.max(0, current.financial.summary.consumptionCents - current.importedConsumptionCents))}</dd></div>
-        {current.importedConsumptionCents > 0 ? <div><dt>Consumo com nota própria (fora desta nota)</dt><dd>{money(current.importedConsumptionCents)}</dd></div> : null}
         <div data-total="true"><dt>Valor desta nota</dt><dd>{money(current.amountCents)}</dd></div>
+        {current.importedConsumptionCents > 0 ? <div><dt>Consumo (fora desta nota, sai em nota de consumo)</dt><dd>{money(current.importedConsumptionCents)}</dd></div> : null}
       </dl>
-      <p className={styles.hint}>{current.importedConsumptionCents > 0
-        ? "O consumo do bar e do frigobar que tem nota própria (nota de consumo) fica fora desta nota; ele é emitido em “Emitir notas” ou na página da reserva."
-        : "Esta nota leva a hospedagem, os extras e o consumo da estadia."} A comissão do canal de venda não é descontada do valor da nota.</p>
+      <p className={styles.hint}>Esta nota leva só a hospedagem e os extras. {current.importedConsumptionCents > 0
+        ? "O consumo da reserva fica fora dela: cada conta tem a sua nota de consumo, emitida em “Emitir notas” ou na página da reserva."
+        : "O consumo nunca entra nesta nota: ele sai em nota de consumo."} A comissão do canal de venda não é descontada do valor da nota.</p>
       {invoice?.status === "draft" ? <InlineNotice tone="ok">Dados salvos. Confira abaixo e autorize somente quando estiver tudo certo.</InlineNotice> : null}
       {invoice?.status === "issued" ? <InlineNotice tone="ok" title={`Nota de hospedagem nº ${invoice.number} emitida`}>Valor da nota: {money(invoice.amount_cents)}.</InlineNotice> : null}
       {difference ? <InlineNotice tone="warn" title="A nota e a reserva têm valores diferentes">

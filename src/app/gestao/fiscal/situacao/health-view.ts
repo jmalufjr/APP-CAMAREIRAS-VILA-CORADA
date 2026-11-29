@@ -225,7 +225,7 @@ export function switchRows(switches: FiscalHealth["switches"], configured: Pick<
     { key: "nfce-issuance", title: "Emitir nota de consumo", on: switches.nfceIssuance,
       state: !switches.nfceIssuance ? "Desligada" : environment === "homologation" ? "Ligada em teste" : environment === "production" ? "Ligada" : "Ligada, sem ambiente",
       text: environment === "production" ? "Nota do bar e do frigobar. Sai de verdade, com valor fiscal."
-        : environment === "homologation" ? "Nota do bar e do frigobar. Sai só em teste, sem valor fiscal; o consumo continua na nota de hospedagem."
+        : environment === "homologation" ? "Nota do bar e do frigobar. Sai só em teste, sem valor fiscal; o consumo fica pendente até a nota de verdade ser ligada e não entra na nota de hospedagem."
         : "Nota do bar e do frigobar. Falta definir se sai em teste ou de verdade; enquanto isso, nada é enviado." },
     { key: "nfse-collection", title: "Buscar notas de serviço recebidas", on: switches.nfseCollection, state: onOff(switches.nfseCollection),
       text: "Traz as notas de serviços contratados pela pousada." },

@@ -42,7 +42,7 @@ describe("notas fiscais no mapa de reservas", () => {
     const html = renderToStaticMarkup(<MapNoteLegend />);
     expect(html).toContain('role="group"');
     for (const text of ["Hospedagem", "Consumo", "Emitida", "Pendente", "Aguardando resposta", "Recusada", "Cancelada", "Não se aplica", "Indisponível",
-      "Teste", "Incluído na hospedagem", "Aguardando pagamento da conta", "Após o check-out", "conferir (valor diferente ou nota de teste)"])
+      "Teste", "Incluído na hospedagem (nota antiga)", "Aguardando pagamento da conta", "Após o check-out", "conferir (valor diferente ou nota de teste)"])
       expect(html).toContain(text);
     // 2 formas + 11 estados + o contorno de "conferir".
     expect((html.match(/data-state=/g) ?? [])).toHaveLength(14);
@@ -62,7 +62,7 @@ describe("notas fiscais no mapa de reservas", () => {
     const legend = renderToStaticMarkup(<MapNoteLegend testNotes={false} />);
     expect(legend).not.toMatch(/teste/i);
     expect(legend).toContain("Com contorno: conferir (valor diferente)");
-    for (const text of ["Emitida", "Pendente", "Incluído na hospedagem", "Aguardando pagamento da conta", "Após o check-out", "Indisponível"]) expect(legend).toContain(text);
+    for (const text of ["Emitida", "Pendente", "Incluído na hospedagem (nota antiga)", "Aguardando pagamento da conta", "Após o check-out", "Indisponível"]) expect(legend).toContain(text);
     // 2 formas + 10 estados (sem "Teste") + o contorno de "conferir".
     expect((legend.match(/data-state=/g) ?? [])).toHaveLength(13);
     // Fora de produção (ou sem informar), tudo continua como era.
@@ -103,7 +103,7 @@ describe("notas fiscais no mapa de reservas", () => {
     expect(state({ lodging: "pending", consumption: "not_applicable" }, "reserved")[0]).toBe("Hospedagem: Após o check-out");
     expect(state({ lodging: "pending", consumption: "not_applicable" }, "finalized")[0]).toBe("Hospedagem: Pendente");
     expect(state(marked("pending", "awaiting_payment", { checkoutPassed: true }))).toEqual(["Hospedagem: Pendente", "Consumo: Aguardando pagamento da conta"]);
-    expect(state(marked("issued", "included_in_lodging"))).toEqual(["Hospedagem: Emitida", "Consumo: Incluído na hospedagem"]);
+    expect(state(marked("issued", "included_in_lodging"))).toEqual(["Hospedagem: Emitida", "Consumo: Incluído na hospedagem (nota antiga)"]);
     const unknown = mapNoteMarks(marked("issued", "estado_do_futuro"))[1];
     expect(unknown).toMatchObject({ label: "Consumo: A conferir", tone: "neutral" });
   });

@@ -19,7 +19,7 @@ describe("rótulo, cor e frase de cada estado de nota", () => {
 
   it("escreve os estados novos com os nomes combinados e nunca em verde", () => {
     expect(noteStateLabel(TEST_NOTE_STATE)).toBe("Teste");
-    expect(noteStateLabel(INCLUDED_IN_LODGING_STATE)).toBe("Incluído na hospedagem");
+    expect(noteStateLabel(INCLUDED_IN_LODGING_STATE)).toBe("Incluído na hospedagem (nota antiga)");
     expect(noteStateLabel(AWAITING_PAYMENT_STATE)).toBe("Aguardando pagamento da conta");
     expect(noteStateLabel(AFTER_CHECKOUT_STATE)).toBe("Após o check-out");
     for (const state of [TEST_NOTE_STATE, INCLUDED_IN_LODGING_STATE, AWAITING_PAYMENT_STATE, AFTER_CHECKOUT_STATE]) {
@@ -133,19 +133,26 @@ describe("as duas linhas de notas (lista, topo da reserva e mapa)", () => {
 describe("diferença entre a nota de hospedagem emitida e o valor atual da reserva", () => {
   const charge = (extra: Record<string, unknown> = {}) => ({ kind: "consumption", source: "consumption_api", status: "active", amountCents: 8450, sourceAmountCents: 8450, localItems: null, ...extra });
 
-  it("o consumo do aplicativo sai da nota só de hospedagem; o lançado à mão e o ajustado à mão ficam nela", () => {
-    expect(lodgingNoteExpectedAmounts(108450, [charge()])).toEqual({ totalCents: 108450, lodgingOnlyCents: 100000 });
-    expect(lodgingNoteExpectedAmounts(108450, [charge({ source: "manual" })])).toEqual({ totalCents: 108450, lodgingOnlyCents: 108450 });
+  it("todo o consumo sai da nota só de hospedagem: o do aplicativo, o lançado à mão e o ajustado à mão", () => {
+    expect(lodgingNoteExpectedAmounts(108450, [charge()])).toEqual({ totalCents: 108450, lodgingOnlyCents: 100000, oldNoteCents: [108450] });
+    expect(lodgingNoteExpectedAmounts(108450, [charge({ source: "manual" })])).toMatchObject({ totalCents: 108450, lodgingOnlyCents: 100000 });
     expect(lodgingNoteExpectedAmounts(108450, [charge({ status: "cancelled" })]).lodgingOnlyCents).toBe(108450);
     expect(lodgingNoteExpectedAmounts(108450, [charge({ kind: "extra" })]).lodgingOnlyCents).toBe(108450);
-    // Valor corrigido à mão (valor diferente do que veio do aplicativo, ou itens locais): fica na nota de hospedagem.
-    expect(lodgingNoteExpectedAmounts(108450, [charge({ sourceAmountCents: 9000 })]).lodgingOnlyCents).toBe(108450);
-    expect(lodgingNoteExpectedAmounts(108450, [charge({ localItems: [{ name: "Item sintético" }] })]).lodgingOnlyCents).toBe(108450);
+    // Valor corrigido à mão (valor diferente do que veio do aplicativo, ou itens locais): também fica fora da nota de hospedagem.
+    expect(lodgingNoteExpectedAmounts(108450, [charge({ sourceAmountCents: 9000 })]).lodgingOnlyCents).toBe(100000);
+    expect(lodgingNoteExpectedAmounts(108450, [charge({ localItems: [{ name: "Item sintético" }] })]).lodgingOnlyCents).toBe(100000);
+    // Nota só de hospedagem ANTIGA pode ter saído com parte do consumo dentro: esses valores não são "diferença".
+    const two = lodgingNoteExpectedAmounts(110450, [charge(), charge({ source: "manual", amountCents: 2000 })]);
+    expect(two).toMatchObject({ totalCents: 110450, lodgingOnlyCents: 100000 });
+    expect([...two.oldNoteCents].sort()).toEqual([102000, 108450, 110450]);
+    expect(lodgingNoteDiffers({ state: "issued", amountCents: 102000, scope: "lodging_only" }, two)).toBe(false);
+    expect(lodgingNoteDiffers({ state: "issued", amountCents: 100000, scope: "lodging_only" }, two)).toBe(false);
+    expect(lodgingNoteDiffers({ state: "issued", amountCents: 101000, scope: "lodging_only" }, two)).toBe(true);
     expect(isHandAdjustedConsumption(charge())).toBe(false);
     expect(isHandAdjustedConsumption(charge({ sourceAmountCents: null }))).toBe(false);
     // Regra única (consumption-note-routing.ts): itens corrigidos presentes, mesmo vazios, contam como ajuste à mão.
     expect(isHandAdjustedConsumption(charge({ localItems: [] }))).toBe(true);
-    expect(lodgingNoteExpectedAmounts(108450, [charge({ localItems: [] })]).lodgingOnlyCents).toBe(108450);
+    expect(lodgingNoteExpectedAmounts(108450, [charge({ localItems: [] })]).lodgingOnlyCents).toBe(100000);
     expect(isHandAdjustedConsumption(charge({ sourceAmountCents: 9000 }))).toBe(true);
     expect(isHandAdjustedConsumption(charge({ source: "manual", sourceAmountCents: 1 }))).toBe(false);
   });

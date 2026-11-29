@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { parseNfceIssueOptions } from "@/gestao/lib/integrations/fiscal/nfce-issue-options";
 import { issueNfce } from "@/gestao/lib/integrations/fiscal/nfce-issuance.server";
 import { fiscalAdmin, fiscalBody, fiscalFailure, fiscalOk, nfceFailure } from "@/gestao/lib/integrations/fiscal/nfce-route.server";
 
@@ -23,6 +24,9 @@ export async function POST(request: NextRequest) {
   const body = await fiscalBody(request);
   const invalid = () => fiscalFailure("INVALID_INPUT", "Pedido inválido. Atualize a página e tente de novo.", 400);
   if (!body || typeof body.accountId !== "string" || typeof body.requestId !== "string") return invalid();
+  // Consumo lançado à mão (source "manual") e forma de pagamento escolhida na confirmação.
+  const issueOptions = parseNfceIssueOptions(body);
+  if (!issueOptions) return invalid();
   for (const field of ["consumerCpf", "consumerDocument", "consumerName"] as const) {
     if (body[field] !== undefined && body[field] !== null && typeof body[field] !== "string") return invalid();
   }
@@ -34,7 +38,7 @@ export async function POST(request: NextRequest) {
   try {
     const result = await issueNfce({
       accountId: body.accountId, requestId: body.requestId, consumerCpf: (body.consumerCpf as string | null | undefined) ?? null, actor: access.identity.username,
-      requireConfirmation: true,
+      requireConfirmation: true, ...issueOptions,
       ...(typeof body.consumerDocument === "string" ? { consumerDocument: body.consumerDocument } : {}),
       ...(typeof body.consumerName === "string" ? { consumerName: body.consumerName } : {}),
       ...(body.accountVersion !== undefined ? { expectedAccountVersion: body.accountVersion } : {}),

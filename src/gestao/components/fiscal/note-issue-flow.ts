@@ -104,10 +104,14 @@ export async function issueConsumptionNote(transport: IssueTransport, input: {
   /** Nome na nota (opcional; só vale com documento). */ consumerName?: string | null;
   /** Nome antigo de consumerDocument, quando só existia CPF. */ consumerCpf?: string | null;
   /** O que a pessoa viu na confirmação. */ seen: { amountCents: number; itemsHash: string; accountVersion: number | null };
+  /** Forma de pagamento escolhida na confirmação (conta paga sem forma registrada, ou consumo lançado à mão). */ paymentMethod?: string | null;
+  /** "manual" = a nota é de um consumo lançado à mão (accountId é a cobrança da reserva). */ source?: "account" | "manual";
 }): Promise<IssueResult & { /** O servidor respondeu a este pedido (o identificador do pedido não deve ser reaproveitado). */ answered: boolean }> {
   const { reference, accountId, seen } = input;
   const result = await transport.post(NFCE_ISSUE, {
     accountId, requestId: input.requestId, ...consumerPayload(input.consumerDocument ?? input.consumerCpf, input.consumerName),
+    ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
+    ...(input.source === "manual" ? { source: "manual" } : {}),
     // Os dois nomes: a rota lê accountVersion/itemsHash; expectedAmountCents/expectedItemsHash são os da regra do valor confirmado.
     ...(typeof seen.accountVersion === "number" ? { accountVersion: seen.accountVersion } : {}), itemsHash: seen.itemsHash,
     expectedAmountCents: seen.amountCents, expectedItemsHash: seen.itemsHash,
@@ -228,16 +232,17 @@ export function lodgingIssuePlan(data: ReservationNotesPanelData, checkoutPassed
   if (blocks.length) return { ready: false, message: "A nota de hospedagem ainda não pode ser emitida.", blocks };
   if (!lodgingActions(lodging, true, false).issue || typeof lodging.amountCents !== "number")
     return { ready: false, message: "Não foi possível calcular o valor desta nota agora. Nada foi enviado; atualize e tente de novo.", blocks: [] };
-  // A nota que vai sair agora leva o consumo todo (modelo "total") só quando nada fica de fora dela. Rascunho ou
-  // recusada gravada nesse modelo antes de a nota de consumo ser ligada sai hoje sem o consumo do aplicativo.
-  const total = lodging.scope === "total" && !((lodging.consumptionOutsideCents ?? 0) > 0);
+  // A nota que vai sair AGORA nunca leva consumo: é só diárias + extras, mesmo que exista um rascunho ou uma nota
+  // recusada gravada no modelo antigo. Os dois campos continuam no plano só para a tela que já os lê.
   return { ready: true, amountCents: lodging.amountCents, revision: lodging.revision, recipient: lodging.recipient,
-    consumptionOutsideCents: lodging.consumptionOutsideCents ?? null, includesConsumption: total,
-    carriesConsumption: !total && lodging.includesConsumption === true, breakdown: lodging.breakdown ?? null };
+    consumptionOutsideCents: lodging.consumptionOutsideCents ?? null, includesConsumption: false,
+    carriesConsumption: false, breakdown: lodging.breakdown ?? null };
 }
 
 export type ConsumptionIssuePlan =
   | { ready: true; account: ConsumptionAccountPanel; amountCents: number; itemsHash: string; accountVersion: number | null; test: boolean;
+      /** Formas de pagamento a escolher (conta paga sem forma registrada, ou consumo lançado à mão); vazio = não pede. */
+      paymentOptions: { method: string; label: string }[];
       /** Outras contas da reserva que também podem receber nota. */ others: ConsumptionAccountPanel[] }
   | { ready: false; message: string; blocks: NoteBlock[]; /** Contas entre as quais escolher, quando há mais de uma. */ choices: ConsumptionAccountPanel[] };
 
@@ -268,7 +273,7 @@ export function consumptionIssuePlan(data: ReservationNotesPanelData, accountId?
       processing: "A nota de consumo já foi enviada e aguarda resposta. Consulte o resultado na página da reserva; não é preciso enviar de novo.",
       not_applicable: "Esta reserva não tem consumo de bar ou frigobar para nota.",
       [AWAITING_PAYMENT_STATE]: "A conta de consumo ainda não foi paga. A nota só pode ser emitida depois do pagamento.",
-      [INCLUDED_IN_LODGING_STATE]: "O consumo desta reserva sai na nota de hospedagem. Não há nota de consumo a emitir.",
+      [INCLUDED_IN_LODGING_STATE]: "Incluído na hospedagem (nota antiga): o consumo desta reserva já saiu na nota de hospedagem. Não há nota de consumo a emitir.",
       [TEST_NOTE_STATE]: "O consumo desta reserva já tem uma nota de teste. Nada a emitir neste ambiente.",
     };
     return none(known[consumption.state] ?? `${noteStateDescription("consumption", consumption.state)}.`, consumption.blocks);
@@ -284,5 +289,5 @@ export function consumptionIssuePlan(data: ReservationNotesPanelData, accountId?
     return none(message, blocks);
   }
   return { ready: true, account, amountCents: preview.amountCents, itemsHash: preview.itemsHash, accountVersion: preview.accountVersion, test,
-    others: candidates.filter(entry => entry.accountId !== account.accountId) };
+    paymentOptions: preview.paymentOptions ?? [], others: candidates.filter(entry => entry.accountId !== account.accountId) };
 }

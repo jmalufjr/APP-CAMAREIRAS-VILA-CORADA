@@ -157,7 +157,7 @@
 :is(.panel,.dialog) .danger[aria-busy="true"]:disabled{border-color:#9a302c;background:#9a302c;color:#fff;cursor:progress}
 :is(.panel,.dialog) :is(.button,.danger)[aria-busy="true"]::before{content:"";flex:none;width:.9rem;height:.9rem;border:2px solid #ffffff73;border-top-color:#fff;border-radius:50%;animation:notes-spin .8s linear infinite}
 :is(.panel,.dialog) :is(.button,.secondary,.ghost,.danger,.dangerQuiet) svg{flex:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.panel :is(button,a,input,summary):focus-visible,.dialog :is(button,a,input,summary,textarea):focus-visible{outline:2px solid var(--wine);outline-offset:3px}
+.panel :is(button,a,input,summary):focus-visible,.dialog :is(button,a,input,select,summary,textarea):focus-visible{outline:2px solid var(--wine);outline-offset:3px}
 
 /* ---- erro ao carregar e carregando ---- */
 .loadError{display:grid;gap:.7rem;padding:.95rem 1.1rem;border:1px solid #e7c9c2;border-left:4px solid #ab5148;border-radius:10px;background:#fff8f6;color:#6f2a24}
@@ -229,3 +229,4 @@
   .skeleton span,.toolbarStatus i,.lookupCard[data-tone="loading"] p::before,:is(.panel,.dialog) :is(.button,.danger)[aria-busy="true"]::before{animation:none}
   :is(.panel,.dialog) :is(.button,.secondary,.ghost,.danger,.dangerQuiet),.optional>summary::before,.details>summary::before{transition:none}
 }
+.dialog select{box-sizing:border-box;width:100%;min-width:0;min-height:44px;padding:.6rem .75rem;border:1px solid #cdbfb3;border-radius:8px;background:#fff;color:var(--ink);font:inherit;font-size:1rem}

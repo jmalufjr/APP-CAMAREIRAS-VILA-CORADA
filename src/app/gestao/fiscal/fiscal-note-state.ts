@@ -11,7 +11,7 @@ export type FiscalNoteState = NoteState | "test" | "included_in_lodging" | "awai
 
 const EXTRA: Record<"test" | "included_in_lodging" | "awaiting_payment", { label: string; tone: NoteTone }> = {
   test: { label: "Teste", tone: "neutral" },
-  included_in_lodging: { label: "Incluído na hospedagem", tone: "neutral" },
+  included_in_lodging: { label: "Incluído na hospedagem (nota antiga)", tone: "neutral" },
   awaiting_payment: { label: "Aguardando pagamento da conta", tone: "pending" },
 };
 

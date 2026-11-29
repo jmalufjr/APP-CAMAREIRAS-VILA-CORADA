@@ -4,7 +4,7 @@ import {
   blockLink, cancelReasonError, classifyFiscalResponse, cleanCancelReason, consumerLabel, consumptionAccountActions, consumptionCoveredByLodging, consumptionFeedback, feedbackForState,
   fiscalFailureMessage, formatTaxDocument, issueConfirmationSentence, issuedAccountWarnings, lodgingActions, lodgingAlreadyCoversConsumption, lodgingBlocks, lodgingXmlHref,
   newRequestId, normalizeNoteDocument, normalizeNotePreview, normalizeReservationNotesPanel, panelConsumptionState, parseConsumerCpf, previewBlocks, recipientLabel,
-  safeAreaHref, serviceFeeLine, testOnlyIssue, courtesyLines, HAND_ADJUSTED_MESSAGE, UNCERTAIN_MESSAGE,
+  safeAreaHref, serviceFeeLine, testOnlyIssue, courtesyLines, HAND_ADJUSTED_MESSAGE, UNCERTAIN_MESSAGE, blocksBeyondRoute, routeLink,
   CONSUMPTION_NOTE_CONTENTS, LODGING_NOTE_CONTENTS, OFFICIAL_NOTE_LABEL, isOfficialConsumptionNote, isOfficialLodgingNote, lodgingBreakdownLines, lodgingContentsText,
   sefazAuthorizationText, consumptionContentsHint, notesIntroText, consumptionAmountLines, issuedNoteFacts, normalizeNoteConsumer, noteConsumerLabel,
   type ConsumptionAccountPanel, type LodgingNotePanel,
@@ -59,53 +59,58 @@ describe("nota oficial: quando a tela afirma que a nota vale", () => {
 describe("o que entra em cada nota", () => {
   const lodgingPart = (extra: Partial<LodgingNotePanel> = {}) => ({ scope: "lodging_only" as const, includesConsumption: false, consumptionOutsideCents: 0, breakdown: null, ...extra });
 
-  it("diz a regra em português simples: hospedagem = diárias + extras; consumo = bar e frigobar do aplicativo", () => {
+  it("diz a regra em português simples: hospedagem = diárias + extras; consumo = todo o consumo do bar e do frigobar", () => {
     expect(LODGING_NOTE_CONTENTS).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva");
-    expect(CONSUMPTION_NOTE_CONTENTS).toBe("Nota de consumo (NFC-e): bar e frigobar do aplicativo");
+    expect(CONSUMPTION_NOTE_CONTENTS).toBe("Nota de consumo (NFC-e): todo o consumo do bar e do frigobar");
     for (const text of [LODGING_NOTE_CONTENTS, CONSUMPTION_NOTE_CONTENTS]) expect(text).not.toMatch(/quarto|scope|homologa/i);
     expect(lodgingContentsText(lodgingPart())).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva.");
     expect(plain(lodgingContentsText(lodgingPart({ consumptionOutsideCents: 8450 }))))
-      .toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. O consumo do bar e do frigobar do aplicativo (R$ 84,50) fica fora desta nota e sai na nota de consumo.");
-    // Consumo lançado à mão na reserva não tem nota de consumo: entra nesta nota, e a tela diz quanto.
-    const carried = lodgingContentsText(lodgingPart({ includesConsumption: true, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false } }));
-    expect(plain(carried)).toContain("Também entra aqui o consumo da reserva que não tem nota de consumo própria (R$ 40,00), como o lançado à mão.");
-    // Nota antiga, com o consumo junto.
-    expect(lodgingContentsText(lodgingPart({ scope: "total", consumptionOutsideCents: 0 }))).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + consumo da estadia.");
+      .toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. O consumo da reserva (R$ 84,50) fica fora desta nota e sai na nota de consumo, ao lado.");
+    // Nota que ainda vai sair nunca diz que leva consumo, mesmo marcada assim por uma leitura antiga.
+    const notSent = lodgingContentsText(lodgingPart({ includesConsumption: true, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false } }));
+    expect(notSent).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva.");
+    // Nota só de hospedagem ANTIGA, já emitida, que saiu com consumo dentro: a tela diz que é nota antiga e quanto.
+    const old = lodgingContentsText(lodgingPart({ status: "issued", includesConsumption: true, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false } }));
+    expect(plain(old)).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. Esta é uma nota antiga, que saiu com consumo dentro (R$ 40,00).");
+    // Nota antiga emitida com o consumo junto.
+    expect(lodgingContentsText(lodgingPart({ scope: "total", status: "issued", consumptionOutsideCents: 0 }))).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + consumo da estadia (nota antiga).");
   });
 
-  it("rascunho ou recusada gravada com o consumo junto, mas que hoje sai sem o consumo do aplicativo, não diz que leva o consumo da estadia", () => {
-    // Sobra de antes de a nota de consumo ser ligada: a linha ainda diz "total", mas o valor de hoje já é só de hospedagem.
+  it("rascunho ou recusada gravada com o consumo junto sai hoje só com diárias e extras: nunca diz que leva o consumo", () => {
     for (const status of ["draft", "rejected", null] as const) {
       const text = plain(lodgingContentsText(lodgingPart({ scope: "total", status, consumptionOutsideCents: 8450 })));
-      expect(text).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. O consumo do bar e do frigobar do aplicativo (R$ 84,50) fica fora desta nota e sai na nota de consumo.");
-      expect(text).not.toContain("+ consumo da estadia");
+      expect(text).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. O consumo da reserva (R$ 84,50) fica fora desta nota e sai na nota de consumo, ao lado.");
+      expect(text).not.toContain("consumo da estadia");
+      // Rascunho marcado como levando consumo lançado à mão (regra antiga): também não.
+      const carried = plain(lodgingContentsText(lodgingPart({ scope: "total", status, consumptionOutsideCents: 8450, includesConsumption: true,
+        breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false } })));
+      expect(carried).not.toMatch(/consumo da estadia|nota antiga|Também entra/);
+      expect(carried).toContain("(R$ 84,50) fica fora desta nota");
     }
-    // Com consumo lançado à mão dentro dela, a frase também diz isso (e continua sem "leva tudo").
-    const carried = plain(lodgingContentsText(lodgingPart({ scope: "total", status: "draft", consumptionOutsideCents: 8450, includesConsumption: true,
-      breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false } })));
-    expect(carried).toContain("Também entra aqui o consumo da reserva que não tem nota de consumo própria (R$ 40,00)");
-    expect(carried).toContain("(R$ 84,50) fica fora desta nota");
-    // Nota que já foi para o portal com o consumo junto continua dizendo que levou tudo, e rascunho sem nada de fora também.
+    // Nota que já foi para o portal com o consumo junto continua dizendo que levou tudo (é nota antiga).
     for (const status of ["issued", "submitting", "unknown", "cancelled"] as const)
-      expect(lodgingContentsText(lodgingPart({ scope: "total", status, consumptionOutsideCents: 8450 }))).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + consumo da estadia.");
+      expect(lodgingContentsText(lodgingPart({ scope: "total", status, consumptionOutsideCents: 8450 }))).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + consumo da estadia (nota antiga).");
     for (const outside of [0, null, undefined])
-      expect(lodgingContentsText(lodgingPart({ scope: "total", status: "draft", consumptionOutsideCents: outside }))).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + consumo da estadia.");
+      expect(lodgingContentsText(lodgingPart({ scope: "total", status: "draft", consumptionOutsideCents: outside }))).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva.");
   });
 
-  it("a regra das duas notas só é afirmada com a nota de consumo ligada de verdade", () => {
+  it("a regra das duas notas vale sempre; desligada ou em teste, a tela diz que o consumo fica pendente", () => {
     const read = (consumption: Record<string, unknown>) => normalizeReservationNotesPanel(response({ consumption: { accounts: [], ...consumption } }))!.consumption;
     expect(read({ environment: "production", nfceProduction: true }).nfceProduction).toBe(true);
-    // Nota de consumo DESLIGADA: o ambiente lido continua "produção", mas a regra não vale (o consumo sai na nota de hospedagem).
     expect(read({ environment: "production", nfceProduction: false }).nfceProduction).toBe(false);
     expect(read({ environment: "homologation", nfceProduction: false }).nfceProduction).toBe(false);
-    // Rota que não informou (ou informou outra coisa): a tela não afirma nada.
     for (const value of [undefined, null, "true", 1]) expect(read({ environment: "production", nfceProduction: value }).nfceProduction).toBeNull();
-    expect(notesIntroText(true)).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. Nota de consumo (NFC-e): bar e frigobar do aplicativo.");
-    expect(consumptionContentsHint(true)).toBe("Nota de consumo (NFC-e): bar e frigobar do aplicativo.");
-    for (const value of [false, null, undefined]) {
-      expect(notesIntroText(value)).toBe("Uma nota para a hospedagem e outra para o consumo do bar e do frigobar.");
-      expect(consumptionContentsHint(value)).toBe("Bar e frigobar.");
+    const rule = "Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. Nota de consumo (NFC-e): todo o consumo do bar e do frigobar.";
+    expect(notesIntroText(true)).toBe(rule);
+    expect(consumptionContentsHint(true)).toBe("Nota de consumo (NFC-e): todo o consumo do bar e do frigobar.");
+    expect(notesIntroText(false)).toBe(`${rule} A nota de consumo de verdade ainda não está ligada: o consumo fica pendente até ela ser ligada e não entra na nota de hospedagem.`);
+    expect(consumptionContentsHint(false)).toBe("Nota de consumo (NFC-e): todo o consumo do bar e do frigobar. Enquanto ela não está ligada de verdade, o consumo fica pendente.");
+    // Sem a informação: a regra (que vale sempre), sem afirmar se a nota de consumo está ligada.
+    for (const value of [null, undefined]) {
+      expect(notesIntroText(value)).toBe(rule);
+      expect(consumptionContentsHint(value)).toBe("Nota de consumo (NFC-e): todo o consumo do bar e do frigobar.");
     }
+    for (const value of [true, false, null]) expect(`${notesIntroText(value)} ${consumptionContentsHint(value)}`).not.toMatch(/sai na nota de hospedagem/);
   });
 
   it("mostra Hospedagem, Extras e Valor da nota, e as linhas sempre somam o valor", () => {
@@ -117,7 +122,7 @@ describe("o que entra em cada nota", () => {
     expect(lines({ lodgingCents: 110000, extrasCents: 0, consumptionCents: 0, combined: false }, 110000))
       .toEqual(["Hospedagem R$ 1.100,00", "Extras R$ 0,00", "Valor da nota R$ 1.100,00 (total)"]);
     expect(lines({ lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false }, 114000))
-      .toEqual(["Hospedagem R$ 950,00", "Extras R$ 150,00", "Consumo que sai nesta nota R$ 40,00", "Valor da nota R$ 1.140,00 (total)"]);
+      .toEqual(["Hospedagem R$ 950,00", "Extras R$ 150,00", "Consumo dentro desta nota (nota antiga) R$ 40,00", "Valor da nota R$ 1.140,00 (total)"]);
     // Desconto lançado como extra: valor negativo, com o nome certo.
     expect(lines({ lodgingCents: 120000, extrasCents: -10000, consumptionCents: 0, combined: false }, 110000))
       .toEqual(["Hospedagem R$ 1.200,00", "Extras e descontos -R$ 100,00", "Valor da nota R$ 1.100,00 (total)"]);
@@ -485,18 +490,34 @@ describe("o que cada estado permite", () => {
     expect(issuedAccountWarnings(account())).toEqual([]);
   });
 
-  it("explica por que a conta não recebe nota agora: aguardando pagamento ou incluída na nota de hospedagem", () => {
+  it("explica por que a conta não recebe nota agora: aguardando pagamento, pendência com motivo, ou nota de hospedagem antiga", () => {
     expect(accountStateNotes(account({ state: "awaiting_payment" }))[0]).toMatch(/ainda não foi paga/);
-    expect(accountStateNotes(account({ state: "included_in_lodging" }))[0]).toMatch(/sai na nota de hospedagem/);
-    const explained = account({ state: "included_in_lodging", preview: normalizeNotePreview(preview({ canIssue: false, blocks: [
-      { code: "LOCAL_ADJUSTMENT", message: "Valor ajustado à mão: sai na nota de hospedagem." },
+    // Só histórico: a nota de hospedagem ANTIGA já levou o consumo.
+    expect(accountStateNotes(account({ state: "included_in_lodging" }))[0]).toMatch(/^Incluído na hospedagem \(nota antiga\)/);
+    const old = account({ state: "included_in_lodging", preview: normalizeNotePreview(preview({ canIssue: false, blocks: [
+      { code: "INCLUDED_IN_LODGING", message: "Incluído na hospedagem (nota antiga): este consumo já saiu na nota de hospedagem nº 42." },
       { code: "ISSUANCE_DISABLED", message: "A emissão ainda não foi ligada." }] })) });
-    expect(accountStateNotes(explained)).toEqual(["Valor ajustado à mão: sai na nota de hospedagem."]);
-    // REPRODUZ O ACHADO 30: a tela diz qual é a saída do consumo corrigido à mão, mesmo que a rota explique com outras palavras.
-    const other = account({ state: "included_in_lodging", preview: normalizeNotePreview(preview({ canIssue: false, blocks: [
-      { code: "LOCAL_ADJUSTMENT", message: "O consumo desta conta foi corrigido na reserva." }] })) });
-    expect(accountStateNotes(other)).toEqual([HAND_ADJUSTED_MESSAGE, "O consumo desta conta foi corrigido na reserva."]);
-    expect(HAND_ADJUSTED_MESSAGE).toBe("Valor ajustado à mão: sai na nota de hospedagem.");
+    expect(accountStateNotes(old)).toEqual(["Incluído na hospedagem (nota antiga): este consumo já saiu na nota de hospedagem nº 42."]);
+    // Consumo ajustado à mão: PENDENTE, com o motivo (nunca "sai na nota de hospedagem") e o caminho para corrigir.
+    expect(HAND_ADJUSTED_MESSAGE).toBe("O valor foi ajustado à mão e não bate com os produtos. Desfaça o ajuste ou corrija os itens.");
+    const adjusted = account({ state: "pending", routeMessage: HAND_ADJUSTED_MESSAGE, routeHref: "/gestao/reservas/QA01",
+      preview: normalizeNotePreview(preview({ canIssue: false, blocks: [{ code: "LOCAL_ADJUSTMENT", message: `${HAND_ADJUSTED_MESSAGE} Os itens desta conta foram corrigidos na reserva.` }] })) });
+    expect(accountStateNotes(adjusted)).toEqual([HAND_ADJUSTED_MESSAGE]);
+    expect(blocksBeyondRoute(adjusted)).toEqual([]);
+    expect(routeLink(adjusted)).toEqual({ href: "/gestao/reservas/QA01#consumos", label: "Corrigir na reserva" });
+    // Nota de consumo desligada: o motivo e o link para Fiscal > Situação.
+    const off = account({ state: "pending", routeMessage: "A nota de consumo está desligada", routeHref: "/gestao/fiscal/situacao" });
+    expect(accountStateNotes(off)).toEqual(["A nota de consumo está desligada."]);
+    expect(routeLink(off)).toEqual({ href: "/gestao/fiscal/situacao", label: "Ver em Fiscal > Situação" });
+    // Consumo lançado à mão sem os produtos: o caminho é o lançamento à mão, na seção de consumo da reserva.
+    const manual = account({ state: "pending", source: "manual", routeMessage: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão.",
+      routeHref: "/gestao/reservas/QA01" });
+    expect(routeLink(manual)).toEqual({ href: "/gestao/reservas/QA01#consumos", label: "Ver o lançamento à mão na reserva" });
+    // Aviso que não bloqueia (conta antiga): aparece junto, sem repetir o da prévia.
+    const oldAccount = account({ state: "pending", routeWarning: "Conta antiga: confira antes de emitir",
+      preview: normalizeNotePreview(preview({ warnings: ["Conta antiga: confira antes de emitir. Ela foi paga em 20/11/2026, antes de 28/11/2026, o dia em que a nota de consumo começou a valer."] })) });
+    expect(accountStateNotes(oldAccount)).toEqual(["Conta antiga: confira antes de emitir. Ela foi paga em 20/11/2026, antes de 28/11/2026, o dia em que a nota de consumo começou a valer."]);
+    expect(routeLink(account({ state: "pending" }))).toBeNull();
     expect(accountStateNotes(account())).toEqual([]);
     expect(accountStateNotes(account({ state: "issued", document: normalizeNoteDocument(document()) }))).toEqual([]);
   });
@@ -821,18 +842,19 @@ describe("o que o cartão da conta explica quando o servidor manda a frase", () 
     expect(accountStateNotes(entry({ state: "not_applicable" }))).toEqual(["Esta conta não tem consumo para nota."]);
   });
 
-  it("consumo pendente porque a nota de hospedagem saiu sem ele: a frase aparece no cartão", () => {
-    const message = "A nota de hospedagem desta reserva saiu sem este consumo. A nota de consumo precisa ser emitida: ligue a emissão de verdade da nota de consumo, ou cancele a nota de hospedagem no portal e emita de novo.";
+  it("consumo pendente com motivo (ex.: nota de consumo em teste): a frase aparece no cartão", () => {
+    const message = "A nota de consumo está em teste.";
     expect(accountStateNotes(entry({ state: "pending", routeMessage: message }))).toEqual([message]);
     // pendente comum (nota de consumo valendo): nenhuma frase a mais
     expect(accountStateNotes(entry({ state: "pending" }))).toEqual([]);
   });
 
-  it("consumo que sai na hospedagem, com a nota de hospedagem já emitida por outro valor: a frase e o aviso de conferir", () => {
-    const included = entry({ state: "included_in_lodging", routeMessage: "Conta paga antes do início da nota de consumo: sai na nota de hospedagem",
-      routeWarning: "A nota de hospedagem desta reserva já foi emitida com outro valor: confira a diferença, este consumo pode ter ficado de fora." });
-    expect(accountStateNotes(included)).toEqual(["Conta paga antes do início da nota de consumo: sai na nota de hospedagem.",
-      "A nota de hospedagem desta reserva já foi emitida com outro valor: confira a diferença, este consumo pode ter ficado de fora."]);
+  it("conta antiga (paga antes do início da nota de consumo): pendente com o aviso de conferir, nunca 'sai na nota de hospedagem'", () => {
+    const old = entry({ state: "pending", routeWarning: "Conta antiga: confira antes de emitir" });
+    expect(accountStateNotes(old)).toEqual(["Conta antiga: confira antes de emitir."]);
+    // Só o consumo de nota de hospedagem ANTIGA fica "incluído", com a frase que diz que é nota antiga.
+    const included = entry({ state: "included_in_lodging", routeMessage: "Incluído na hospedagem (nota antiga)" });
+    expect(accountStateNotes(included)).toEqual(["Incluído na hospedagem (nota antiga)."]);
   });
 
   it("cortesia: lê os itens da prévia e monta a frase; item ilegível é ignorado", () => {

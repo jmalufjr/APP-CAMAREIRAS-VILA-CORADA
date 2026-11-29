@@ -227,13 +227,13 @@ describe("selos por reserva", () => {
     expect(result).toMatchObject({ environment: "production", nfceProduction: true, testMode: false });
     // Nota de consumo ligada em produção: a nota de teste antiga não conta e também não acende marca nenhuma.
     expect(result.notes.get("res-1")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 1, pendingCount: 1, hasTestNote: false });
-    // Com o servidor no ambiente de teste, a nota de teste continua sem valer como emitida: o consumo segue na
-    // nota de hospedagem, como sempre foi, e o selo diz isso.
+    // Com o servidor no ambiente de teste, a nota de teste continua sem valer como emitida: o consumo fica PENDENTE
+    // (nunca vai para a nota de hospedagem), com a frase que diz que a nota de consumo está em teste.
     vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "homologation");
     result = await listReservationNotes(["res-1"]);
     expect(result).toMatchObject({ environment: "production", nfceProduction: false, testMode: true });
-    expect(result.notes.get("res-1")!.consumption).toEqual({ state: "included_in_lodging", ...NO_CONSUMPTION, count: 1, includedInLodgingCount: 1,
-      hasTestNote: true, detail: "Incluído na nota de hospedagem" });
+    expect(result.notes.get("res-1")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 1, pendingCount: 1,
+      hasTestNote: true, detail: "A nota de consumo está em teste. Veja em Fiscal > Situação." });
     // Nota de produção e nota de teste na mesma conta: vale a de produção, e só o valor dela é somado.
     vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "production");
     state.tables.nfce_documents = [nfce({ environment: "homologation", amount_cents: 9999 }), nfce({ amount_cents: 2500 })];
@@ -291,21 +291,21 @@ describe("selos por reserva", () => {
     expect(off.badges).toMatch(/teste/i);
   });
 
-  it("a) nota de consumo desligada: o consumo aparece como incluído na nota de hospedagem, não como pendente", async () => {
+  it("R4: nota de consumo desligada: o consumo fica pendente, com a frase e o caminho; nunca 'incluído na hospedagem'", async () => {
     vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "");
     state.tables.stay_charges = [charge("res-1", ACCOUNT_A)];
     const result = await listReservationNotes(["res-1"]);
     expect(result.nfceProduction).toBe(false);
-    expect(result.notes.get("res-1")!.consumption).toEqual({ state: "included_in_lodging", ...NO_CONSUMPTION, count: 1, includedInLodgingCount: 1,
-      detail: "Incluído na nota de hospedagem" });
+    expect(result.notes.get("res-1")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 1, pendingCount: 1,
+      detail: "A nota de consumo está desligada. Veja em Fiscal > Situação." });
   });
 
-  it("c) nota de hospedagem emitida com o consumo dentro: incluído na hospedagem; cancelada, a regra volta", async () => {
+  it("R1 histórico: nota de hospedagem antiga emitida com o consumo dentro: incluído na nota antiga; cancelada, o consumo volta a pendente", async () => {
     state.tables.stay_charges = [charge("res-1", ACCOUNT_A)];
     state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([["res-1", invoice("res-1", "issued", { scope: "total" })]]) });
     let consumption = (await listReservationNotes(["res-1"])).notes.get("res-1")!.consumption;
     expect(consumption).toEqual({ state: "included_in_lodging", ...NO_CONSUMPTION, count: 1, includedInLodgingCount: 1,
-      detail: "O consumo desta reserva já saiu na nota de hospedagem" });
+      detail: "Incluído na hospedagem (nota antiga)" });
     state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([["res-1", invoice("res-1", "unknown", { scope: "total" })]]) });
     expect((await listReservationNotes(["res-1"])).notes.get("res-1")!.consumption.state).toBe("included_in_lodging");
     for (const [status, scope] of [["cancelled", "total"], ["rejected", "total"], ["draft", "total"], ["issued", "lodging_only"]] as const) {
@@ -315,14 +315,32 @@ describe("selos por reserva", () => {
     }
   });
 
-  it("d) valor ajustado à mão: sai na nota de hospedagem, com a frase que explica", async () => {
+  it("e) valor ajustado à mão: pendente, com a frase que diz o que fazer; nunca na nota de hospedagem", async () => {
     state.tables.stay_charges = [charge("res-amount", ACCOUNT_A, { amount_cents: 2000 }), charge("res-items", ACCOUNT_B, { local_items: [] }),
-      charge("res-mixed", ACCOUNT_C, { amount_cents: 2000 }), charge("res-mixed", ACCOUNT_A)];
-    const result = await listReservationNotes(["res-amount", "res-items", "res-mixed"]);
-    for (const id of ["res-amount", "res-items"]) expect(result.notes.get(id)!.consumption).toEqual({ state: "included_in_lodging", ...NO_CONSUMPTION, count: 1,
-      includedInLodgingCount: 1, detail: "Valor ajustado à mão: sai na nota de hospedagem" });
-    // uma conta ajustada e outra normal: a normal continua pedindo a nota de consumo
-    expect(result.notes.get("res-mixed")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 2, pendingCount: 1, includedInLodgingCount: 1 });
+      charge("res-mixed", ACCOUNT_C, { amount_cents: 2000 }), charge("res-mixed", ACCOUNT_A),
+      // ajuste itemizado com produto de verdade e soma que fecha: pode emitir, sem frase de pendência
+      charge("res-itemized", ACCOUNT_B, { amount_cents: 2000, local_items: [{ id: `minibar:${ACCOUNT_C}`, category: "minibar", description: "Produto sintético", quantity: 2, totalCents: 2000 }] })];
+    const result = await listReservationNotes(["res-amount", "res-items", "res-mixed", "res-itemized"]);
+    const adjusted = "O valor foi ajustado à mão e não bate com os produtos. Desfaça o ajuste ou corrija os itens.";
+    for (const id of ["res-amount", "res-items"]) expect(result.notes.get(id)!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 1,
+      pendingCount: 1, detail: adjusted });
+    // uma conta ajustada e outra normal: as duas pedem a nota de consumo
+    expect(result.notes.get("res-mixed")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 2, pendingCount: 2, detail: adjusted });
+    expect(result.notes.get("res-itemized")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 1, pendingCount: 1 });
+  });
+
+  it("f) consumo lançado à mão conta para o selo: pendente sem os produtos, e emitido quando a nota dele sai", async () => {
+    const MANUAL = "44444444-4444-4444-8444-444444444444";
+    state.tables.stay_charges = [charge("res-manual", "", { id: MANUAL, source: "manual", source_key: MANUAL, source_amount_cents: null, amount_cents: 700 }),
+      charge("res-both", "", { id: ACCOUNT_C, source: "manual", source_key: ACCOUNT_C, source_amount_cents: null, amount_cents: 700 }), charge("res-both", ACCOUNT_A)];
+    let result = await listReservationNotes(["res-manual", "res-both"]);
+    expect(result.notes.get("res-manual")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 1, pendingCount: 1,
+      detail: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão." });
+    expect(result.notes.get("res-both")!.consumption).toMatchObject({ state: "pending", count: 2, pendingCount: 2 });
+    // A nota de consumo do lançamento manual é gravada com a chave da própria cobrança.
+    state.tables.nfce_documents = [nfce({ reservation_external_id: "res-manual", account_id: MANUAL, amount_cents: 700 })];
+    result = await listReservationNotes(["res-manual"]);
+    expect(result.notes.get("res-manual")!.consumption).toEqual({ state: "issued", ...NO_CONSUMPTION, count: 1, issuedCount: 1, amountCents: 700 });
   });
 
   it("conta aberta ou fechada sem pagamento: 'aguardando pagamento', igual ao painel da reserva", async () => {
@@ -364,7 +382,7 @@ describe("selos por reserva", () => {
     expect(result.notes.get("res-unknown")!.lodging).toEqual({ state: "pending" });
   });
 
-  it("nota de hospedagem viva só de hospedagem com a nota de consumo desligada: o consumo fica pendente, nunca 'incluído'", async () => {
+  it("nota de hospedagem só de hospedagem com a nota de consumo em teste ou desligada: o consumo fica pendente, nunca 'incluído'", async () => {
     vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "homologation");
     state.tables.stay_charges = [charge("res-only", ACCOUNT_A), charge("res-total", ACCOUNT_B), charge("res-none", ACCOUNT_C)];
     state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([
@@ -373,14 +391,15 @@ describe("selos por reserva", () => {
     ]) });
     const result = await listReservationNotes(["res-only", "res-total", "res-none"], { stayTotalCents: new Map([["res-only", 102500]]) });
     expect(result.notes.get("res-only")!.consumption).toMatchObject({ state: "pending", pendingCount: 1, includedInLodgingCount: 0,
-      detail: "A nota de hospedagem desta reserva saiu sem este consumo. Falta a nota de consumo" });
+      detail: "A nota de consumo está em teste. Veja em Fiscal > Situação." });
     // A nota emitida confere com o valor dela (saiu mesmo sem o consumo): quem acusa a falta é o consumo.
     expect(result.notes.get("res-only")!.lodging).toMatchObject({ amountMismatch: false });
+    // Só a nota ANTIGA ("total") segura o consumo; sem nota de hospedagem nenhuma, o consumo é pendente.
     expect(result.notes.get("res-total")!.consumption.state).toBe("included_in_lodging");
-    expect(result.notes.get("res-none")!.consumption.state).toBe("included_in_lodging");
+    expect(result.notes.get("res-none")!.consumption.state).toBe("pending");
   });
 
-  it("conta paga antes do início da nota de consumo, ou sem forma de pagamento, sai na nota de hospedagem; sem ler o pagamento, indisponível", async () => {
+  it("d) e g) conta paga antes da data de início, ou sem forma de pagamento, NÃO sai mais na nota de hospedagem: fica pendente", async () => {
     vi.stubEnv("FISCAL_NFCE_START_DATE", "2026-12-01");
     state.tables.stay_charges = [charge("res-old", ACCOUNT_A), charge("res-new", ACCOUNT_B), charge("res-nopay", ACCOUNT_C)];
     state.payments = { state: "ready", payments: [
@@ -388,20 +407,49 @@ describe("selos por reserva", () => {
       { accountId: ACCOUNT_B, paid: true, paidAt: "2026-12-02T15:00:00Z", paymentMethod: "pix" },
       { accountId: ACCOUNT_C, paid: true, paidAt: "2026-12-02T15:00:00Z", paymentMethod: null },
     ] };
-    state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([["res-old", invoice("res-old", "issued", { scope: "lodging_only", amount_cents: 102500 })]]) });
-    const result = await listReservationNotes(["res-old", "res-new", "res-nopay"], { stayTotalCents: new Map([["res-old", 102500]]) });
-    expect(result.notes.get("res-old")!.consumption).toMatchObject({ state: "included_in_lodging",
-      detail: "Conta paga antes do início da nota de consumo: sai na nota de hospedagem" });
-    // A nota só de hospedagem leva a conta antiga dentro: 102500 confere.
-    expect(result.notes.get("res-old")!.lodging).toMatchObject({ expectedAmountCents: 102500, amountMismatch: false });
-    expect(result.notes.get("res-new")!.consumption.state).toBe("pending");
-    expect(result.notes.get("res-nopay")!.consumption).toMatchObject({ state: "included_in_lodging",
-      detail: "Conta sem forma de pagamento registrada: sai na nota de hospedagem" });
-
+    const result = await listReservationNotes(["res-old", "res-new", "res-nopay"]);
+    for (const id of ["res-old", "res-new", "res-nopay"])
+      expect(result.notes.get(id)!.consumption, id).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 1, pendingCount: 1 });
+    // Sem ler o pagamento, o consumo continua pendente (que é o que ele é): o pagamento não decide mais a nota.
     state.payments = { state: "unavailable", issue: "database_error" };
     const blind = await listReservationNotes(["res-old", "res-new"]);
-    expect(blind.notes.get("res-new")!.consumption.state).toBe("unavailable");
-    expect(blind.notes.get("res-old")!.consumption.state).toBe("unavailable");
+    expect(blind.notes.get("res-new")!.consumption.state).toBe("pending");
+    expect(blind.notes.get("res-old")!.consumption.state).toBe("pending");
+  });
+
+  it("R1 histórico: nota SÓ de hospedagem antiga que levou a conta antiga dentro: incluído na nota antiga, e a nota não vira 'diferença'", async () => {
+    vi.stubEnv("FISCAL_NFCE_START_DATE", "2026-12-01");
+    state.tables.stay_charges = [charge("res-old", ACCOUNT_A), charge("res-new", ACCOUNT_B)];
+    state.payments = { state: "ready", payments: [
+      { accountId: ACCOUNT_A, paid: true, paidAt: "2026-09-10T15:00:00Z", paymentMethod: "pix" },
+      { accountId: ACCOUNT_B, paid: true, paidAt: "2026-09-10T15:00:00Z", paymentMethod: "pix" },
+    ] };
+    state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([
+      // Emitida pela regra antiga, com a conta antiga dentro: R$ 1.025,00 (diárias + extras de R$ 1.000,00 + R$ 25,00 de consumo).
+      ["res-old", invoice("res-old", "issued", { scope: "lodging_only", amount_cents: 102500 })],
+      // Nota só de hospedagem nova: vale só diárias + extras.
+      ["res-new", invoice("res-new", "issued", { scope: "lodging_only", amount_cents: 100000 })],
+    ]) });
+    const stayTotalCents = new Map([["res-old", 102500], ["res-new", 102500]]);
+    const result = await listReservationNotes(["res-old", "res-new"], { stayTotalCents });
+    expect(result.notes.get("res-old")!.consumption).toMatchObject({ state: "included_in_lodging", includedInLodgingCount: 1,
+      detail: "Incluído na hospedagem (nota antiga)" });
+    expect(result.notes.get("res-old")!.lodging).toMatchObject({ expectedAmountCents: 102500, amountMismatch: false });
+    expect(result.notes.get("res-new")!.consumption).toMatchObject({ state: "pending", pendingCount: 1 });
+    expect(result.notes.get("res-new")!.lodging).toMatchObject({ expectedAmountCents: 100000, amountMismatch: false });
+    // Sem o total da estadia (lista e mapa), vale a data da nota: emitida antes do dia em que o consumo saiu de vez da hospedagem.
+    const byDate = await listReservationNotes(["res-old"]);
+    expect(byDate.notes.get("res-old")!.consumption.state).toBe("included_in_lodging");
+    vi.stubEnv("FISCAL_CONSUMPTION_SEPARATE_SINCE", "2026-11-01");
+    expect((await listReservationNotes(["res-old"])).notes.get("res-old")!.consumption.state).toBe("pending");
+    vi.stubEnv("FISCAL_CONSUMPTION_SEPARATE_SINCE", "");
+    // Nota antiga viva e pagamento ilegível: não dá para reconhecer o que ela levou. Indisponível, nunca "pendente".
+    state.payments = { state: "unavailable", issue: "database_error" };
+    expect((await listReservationNotes(["res-old"])).notes.get("res-old")!.consumption.state).toBe("unavailable");
+    // Cancelada, a nota antiga não segura mais nada: o consumo volta a pendente.
+    state.payments = { state: "ready", payments: [{ accountId: ACCOUNT_A, paid: true, paidAt: "2026-09-10T15:00:00Z", paymentMethod: "pix" }] };
+    state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([["res-old", invoice("res-old", "cancelled", { scope: "lodging_only", amount_cents: 102500 })]]) });
+    expect((await listReservationNotes(["res-old"], { stayTotalCents })).notes.get("res-old")!.consumption.state).toBe("pending");
   });
 
   it("nota de consumo é achada pela CONTA: conta movida de reserva continua emitida e não fica pendente na reserva nova", async () => {
