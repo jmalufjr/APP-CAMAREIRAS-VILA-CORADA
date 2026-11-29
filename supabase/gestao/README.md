@@ -238,7 +238,7 @@ Tabelas novas:
 | `fiscal_product_map` | Vínculo aprovado por pessoa: produto do bar/frigobar → linha do catálogo contábil | leitura, inserção e alteração |
 | `fiscal_product_map_history` | Histórico imutável do vínculo, gravado por gatilho | só leitura |
 | `fiscal_dfe_cursors` | Coleta da SEFAZ: cursor, bloqueio e trava de execução por fonte (`nfe`, `cte`, `nfse`) | só leitura |
-| `fiscal_dfe_documents` | NF-e e CT-e recebidos, um por NSU, com o XML original cifrado | leitura; alteração só das 6 colunas de manifestação e de busca do XML completo |
+| `fiscal_dfe_documents` | NF-e e CT-e recebidos, um por NSU, com o XML original cifrado. Fora da cifra, de emitente, destinatário e tomador, só CNPJ e razão social | leitura; alteração só das 6 colunas de manifestação e de busca do XML completo |
 | `fiscal_dfe_runs` | Diário das execuções da coleta | só leitura |
 
 Onde o acesso é "só leitura", a escrita acontece apenas pelas funções abaixo. Nenhuma tabela nova referencia
@@ -250,12 +250,12 @@ e todas recusam com `FISCAL_FORBIDDEN` quem chega com outro papel):
 
 | Função | O que garante |
 |---|---|
-| `reserve_nfce_document(target_property, target_environment, target_series, request_key, snapshot, actor_name)` | Reserva o próximo número e grava o documento `submitting` na mesma transação, antes de qualquer envio. A mesma `request_key` devolve a mesma linha. No máximo uma nota viva por conta e ambiente (`NFCE_ACCOUNT_BUSY`). Reaproveita número liberado antes de avançar o contador |
+| `reserve_nfce_document(target_property, target_environment, target_series, request_key, snapshot, actor_name)` | Reserva o próximo número e grava o documento `submitting` na mesma transação, antes de qualquer envio. A mesma `request_key` devolve a mesma linha. No máximo uma nota viva por conta e ambiente (`NFCE_ACCOUNT_BUSY`). Reaproveita número liberado antes de avançar o contador, até o número somar 3 recusas depois de transmitido |
 | `transition_nfce_document(target_property, target_document, expected_revision, next_status, changes, actor_name)` | Única porta de mudança de estado. Só vence quem traz a revisão atual (`NFCE_CHANGED`) |
 | `configure_nfce_numbering(target_property, target_environment, target_series, next_number, actor_name)` | Ajusta o próximo número de uma série; só anda para a frente (`NFCE_NUMBERING_BACKWARDS`) |
-| `acquire_fiscal_dfe_run(target_property, target_source, trigger_name, actor_name)` | Uma execução por fonte por vez; respeita `blocked_until`; toma trava parada há mais de 10 minutos |
+| `acquire_fiscal_dfe_run(target_property, target_source, trigger_name, actor_name)` | Uma execução por fonte por vez; respeita `blocked_until`; toma trava parada há mais de 10 minutos. Em `nfe` e `cte`, a execução que nunca soltou a trava bloqueia a fonte até 65 minutos depois do início dela |
 | `release_fiscal_dfe_run(target_property, target_source, run_token, outcome)` | Solta a trava, fecha a execução e grava o resultado; `blocked_until` nunca encurta |
-| `ingest_fiscal_dfe_batch(target_property, target_source, run_token, expected_ult_nsu, cursor_changes, payload)` | Grava o lote e move o cursor na mesma transação; só quem tem a trava grava; `ult_nsu` nunca volta; nota completa nunca volta a resumo; nota cancelada nunca volta a válida |
+| `ingest_fiscal_dfe_batch(target_property, target_source, run_token, expected_ult_nsu, cursor_changes, payload)` | Grava o lote e move o cursor na mesma transação; só quem tem a trava grava; `ult_nsu` nunca volta; nota completa nunca volta a resumo; nota cancelada nunca volta a válida; CPF e nome de pessoa física são descartados |
 
 Estados da NFC-e (o gatilho `nfce_document_guard` vale para qualquer escrita, inclusive a das funções):
 
@@ -273,14 +273,45 @@ sozinho), ou a aplicação informa `release_number` depois de a consulta de prot
 na SEFAZ. Homologação e produção têm numeração e linhas separadas (coluna `environment`). CPF do consumidor, itens,
 XML assinado e `nfeProc` ficam só em `sealed_payload`, cifrados pela aplicação.
 
+Limite do reaproveitamento: um número que já foi **transmitido, recusado e liberado 3 vezes** sai da fila e o
+contador avança. Sem esse limite, uma recusa ligada ao próprio número (por exemplo, número inutilizado fora deste
+sistema) faria toda emissão da série pegar o mesmo número e ser recusada de novo, sem fim. Número liberado sem
+transmissão não conta. O número que sai da fila fica sem nota: é uma quebra de sequência a regularizar com a
+contabilidade, porque este sistema não faz inutilização. Para achar esses números:
+`select environment, series, number, count(*) from gestao.nfce_documents where number_released_at is not null and
+transmission_started_at is not null group by 1, 2, 3 having count(*) >= 3`.
+
+### Coleta da SEFAZ: espera obrigatória e dados de pessoa física
+
+- **Falha fechada no bloqueio de 65 minutos.** A aplicação grava `blocked_until` junto com o lote e manda o mesmo
+  prazo de novo ao soltar a trava (`release_fiscal_dfe_run` só aumenta o valor). Se nem a trava for solta (execução
+  interrompida, banco fora do ar), `acquire_fiscal_dfe_run` cuida do resto para `nfe` e `cte`: ao encontrar a trava
+  parada há mais de 10 minutos, marca a execução como `abandoned`, registra o início dela como última checagem
+  (`last_status = 'failed'`, `last_status_code = 'ABANDONED'`) e bloqueia a fonte até 65 minutos depois desse
+  início. Na dúvida, a SEFAZ não é consultada. Para `nfse` (portal nacional) a trava parada só é tomada.
+  Do lado da aplicação, a execução em que a gravação do bloqueio falhou termina em erro e o próprio processo
+  guarda o prazo na memória: até ele vencer, esse processo não pede a trava nem consulta. Essa memória não passa de
+  um processo para outro; quem segura os outros é o banco, pelas duas regras acima.
+- **Só empresa fica em claro.** Em `fiscal_dfe_documents`, as colunas `issuer_*`, `recipient_*` e `taker_*` guardam
+  apenas CNPJ (14 dígitos) e a razão social que veio junto dele. CPF e nome de pessoa física não são gravados, nem
+  mascarados: continuam dentro do XML cifrado, aberto na hora quando alguém pede a nota. A regra está em três
+  lugares: o leitor da aplicação não envia, `ingest_fiscal_dfe_batch` descarta o que chegar, e as constraints da
+  tabela recusam CPF e nome sem CNPJ. Nota de pessoa física aparece na lista sem nome de fornecedor.
+
 ### D4: nota de hospedagem sem o consumo
 
 A única mudança em objeto do baseline é o corpo de `gestao.audit_reservation_invoice` (o gatilho
 `reservation_invoice_guard` e os privilégios ficam como estavam):
 
 - ao reabrir uma nota cancelada (`cancelled` → `draft`) o `scope` **não** é mais forçado para `'total'`: vale o que a
-  aplicação gravar (`'lodging_only'` quando o consumo sai em NFC-e). Número novo de DPS e `number` nulo continuam;
+  aplicação gravar. Número novo de DPS e `number` nulo continuam;
 - depois de enviada (`submitting`, `unknown`, `issued`) o `scope` passa a ser imutável, como o valor e o hash.
+
+O banco **não escolhe** o `scope`: aceita os dois valores que a coluna já permitia, `'total'` (nota com o consumo
+dentro) e `'lodging_only'` (consumo em NFC-e), tanto em nota nova quanto em nota reaberta. Quem decide caso a caso é
+a regra única de "onde o consumo sai" da aplicação: enquanto a NFC-e não está ligada em produção a nota de
+hospedagem continua `'total'`, como antes; com ela ligada, a nota nova é `'lodging_only'`. A coluna, a constraint
+`reservation_invoices_scope_check` e o valor padrão (`'total'`) ficam como estão no baseline.
 
 Nenhuma nota existente é lida ou alterada. A guarda de md5 do `02` só roda na aplicação original do baseline; trocar
 uma função de `gestao` numa migration nova é permitido. O `04` só faz a troca se a função atual for exatamente a do
@@ -293,15 +324,15 @@ baseline (senão aborta com `GESTAO_04_FUNCAO_INESPERADA`).
 
    | Arquivo | SHA-256 (conteúdo com LF) |
    |---|---|
-   | `04-gestao-notas-fiscais.sql` | `ca0da2e1b29c771cf0eb3ccdcc5ae79da870ac4d1c704895bf513aa30b34f7d0` |
-   | `04-gestao-notas-fiscais-verificacao.sql` | `1d60c07d841400167957b7dc445192efbe5ba5bacdef9d3c05d16108e7035fd6` |
-   | `tests/notas-fiscais.sql` | `f53fbbb0044c815e815bfed87d313304fc3958a3b6a24fd4d496573535df144d` |
+   | `04-gestao-notas-fiscais.sql` | `8a2bc7cb7619715b8d232f2af8b37dce35207dd3b76288162674fcfb41de2b8f` |
+   | `04-gestao-notas-fiscais-verificacao.sql` | `866b32cb04eecda3839a6969896db9c8ad1e6768536b0e2e6af60fe694d53eb1` |
+   | `tests/notas-fiscais.sql` | `571e8512f0b173e94f48ebbc764db34c96d3b267222f932e48092ad6bc50b2b2` |
 
 2. Aplicar o `04-gestao-notas-fiscais.sql` **como está**: ele já abre e fecha a própria transação (`begin; ... commit;`).
    A migration entra **antes** do código que a usa: enquanto ela não está aplicada, as telas novas mostram a nota de
    consumo como "Indisponível" em vez de quebrar.
-3. Rodar o `04-gestao-notas-fiscais-verificacao.sql`. Toda linha com `ok = false` é motivo para parar. As linhas 40 a
-   42 são só registro.
+3. Rodar o `04-gestao-notas-fiscais-verificacao.sql`. Toda linha com `ok = false` é motivo para parar. As linhas 43 a
+   45 são só registro.
 4. Conferir que nada fora de `gestao` mudou, com as mesmas fotografias usadas no baseline (elas deixam `gestao` de
    fora de propósito, então têm de sair idênticas às de antes).
 
@@ -340,6 +371,9 @@ emissão; o banco fica como está.
 `tests/notas-fiscais.sql` segue as mesmas regras dos outros testes (seção "Testes"): só em banco de ensaio local, com
 `gestao` sem dados, `psql -v ON_ERROR_STOP=1`, e termina em `rollback`. Ele consome as sequences novas e o contador
 da DPS. Prova privilégios e RLS, numeração (ajuste só para a frente, reserva idempotente, uma nota viva por conta,
-reaproveitamento de número liberado), a máquina de estados e o histórico imutável, o vínculo de produtos, a coleta
-(trava, bloqueio, NSU que nunca volta, completa vence resumo, cancelada não volta) e a mudança D4. Os 5 testes
-gerados do baseline continuam passando depois do `04`.
+reaproveitamento de número liberado e o limite de 3 recusas transmitidas), a máquina de estados e o histórico
+imutável, o vínculo de produtos, a coleta (trava, bloqueio, NSU que nunca volta, completa vence resumo, cancelada não
+volta, CPF e nome de pessoa física fora das colunas, execução abandonada que bloqueia `nfe`/`cte` e não bloqueia
+`nfse`) e a mudança D4 (nota nova sem `scope` nasce `'total'`; `'total'` e `'lodging_only'` são aceitos em nota nova,
+em rascunho e na reabertura; depois do envio o `scope` não muda). Os 5 testes gerados do baseline continuam passando
+depois do `04`.

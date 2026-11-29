@@ -319,6 +319,11 @@ end $$;
 -- Reserva o proximo numero e grava o documento 'submitting' na MESMA transacao, antes de qualquer envio.
 -- Idempotente por request_key: a mesma chamada repetida devolve a mesma linha, sem gastar outro numero.
 -- Um numero liberado (rejeicao com ausencia confirmada na SEFAZ) e reaproveitado antes de avancar o contador.
+-- Limite: um numero que ja foi TRANSMITIDO, recusado e liberado 3 vezes sai da fila de reaproveitamento e o contador
+-- avanca. Sem isso, uma recusa ligada ao proprio numero (por exemplo, numero inutilizado fora deste sistema) faria
+-- toda emissao da serie pegar o mesmo numero e ser recusada de novo, para sempre. O numero aposentado fica sem
+-- nota: e uma quebra de sequencia a regularizar com a contabilidade (este sistema nao faz inutilizacao).
+-- Numero liberado sem transmissao (nada saiu para a SEFAZ) nao conta para o limite.
 create function gestao.reserve_nfce_document(target_property uuid, target_environment text, target_series integer,
     request_key uuid, snapshot jsonb, actor_name text) returns gestao.nfce_documents
   language plpgsql security definer
@@ -380,7 +385,11 @@ begin
       and d.number_released_at is not null
       and not exists(select 1 from gestao.nfce_documents u
         where u.property_id = d.property_id and u.environment = d.environment and u.series = d.series
-          and u.number = d.number and u.number_released_at is null);
+          and u.number = d.number and u.number_released_at is null)
+      and (select count(*) from gestao.nfce_documents r
+        where r.property_id = d.property_id and r.environment = d.environment and r.series = d.series
+          and r.number = d.number and r.number_released_at is not null
+          and r.transmission_started_at is not null) < 3;
   if reusable is not null then
     chosen := reusable;
   else
@@ -654,6 +663,9 @@ create table gestao.fiscal_dfe_cursors (
 --   is_current: entre as linhas da mesma nota (summary/full), so a melhor fica true (completa vence resumo)
 --   cancels_document: evento que cancela a nota (a nota passa a 'cancelled' e nunca volta)
 --   manifestation_*: ciencia/confirmacao da operacao (NF-e); full_fetch_*: tentativas de buscar o XML completo
+--   *_document / *_name: SO EMPRESA. Fora da cifra fica so CNPJ (14 digitos) e a razao social que veio junto dele.
+--     CPF e nome de pessoa fisica nunca sao gravados em claro (nem mascarados): continuam so dentro do XML cifrado.
+--     As constraints abaixo recusam CPF e nome sem CNPJ, e a funcao de gravacao descarta o que vier fora disso.
 create table gestao.fiscal_dfe_documents (
   id uuid not null default gen_random_uuid(),
   property_id uuid not null,
@@ -703,12 +715,12 @@ create table gestao.fiscal_dfe_documents (
   constraint fiscal_dfe_documents_model_check check (model is null or model ~ '^[0-9]{2}$'),
   constraint fiscal_dfe_documents_number_check check (number is null or number between 0 and 999999999),
   constraint fiscal_dfe_documents_series_check check (series is null or series between 0 and 999),
-  constraint fiscal_dfe_documents_issuer_document_check check (issuer_document is null or issuer_document ~ '^([0-9]{11}|[0-9]{14})$'),
-  constraint fiscal_dfe_documents_issuer_name_check check (issuer_name is null or length(issuer_name) between 1 and 200),
-  constraint fiscal_dfe_documents_recipient_document_check check (recipient_document is null or recipient_document ~ '^([0-9]{11}|[0-9]{14})$'),
-  constraint fiscal_dfe_documents_recipient_name_check check (recipient_name is null or length(recipient_name) between 1 and 200),
-  constraint fiscal_dfe_documents_taker_document_check check (taker_document is null or taker_document ~ '^([0-9]{11}|[0-9]{14})$'),
-  constraint fiscal_dfe_documents_taker_name_check check (taker_name is null or length(taker_name) between 1 and 200),
+  constraint fiscal_dfe_documents_issuer_document_check check (issuer_document is null or issuer_document ~ '^[0-9]{14}$'),
+  constraint fiscal_dfe_documents_issuer_name_check check (issuer_name is null or (issuer_document is not null and length(issuer_name) between 1 and 200)),
+  constraint fiscal_dfe_documents_recipient_document_check check (recipient_document is null or recipient_document ~ '^[0-9]{14}$'),
+  constraint fiscal_dfe_documents_recipient_name_check check (recipient_name is null or (recipient_document is not null and length(recipient_name) between 1 and 200)),
+  constraint fiscal_dfe_documents_taker_document_check check (taker_document is null or taker_document ~ '^[0-9]{14}$'),
+  constraint fiscal_dfe_documents_taker_name_check check (taker_name is null or (taker_document is not null and length(taker_name) between 1 and 200)),
   constraint fiscal_dfe_documents_amount_cents_check check (amount_cents is null or amount_cents between 0 and 9007199254740991),
   constraint fiscal_dfe_documents_situation_check check (situation is null or situation in ('authorized', 'cancelled', 'denied')),
   constraint fiscal_dfe_documents_situation_kind_check check ((kind in ('summary', 'full')) = (situation is not null)),
@@ -771,6 +783,10 @@ create index fiscal_dfe_runs_list_idx on gestao.fiscal_dfe_runs using btree (pro
 
 -- Pede a trava de execucao de uma fonte. Uma execucao por fonte por vez; respeita blocked_until.
 -- Trava parada ha mais de 10 minutos e tomada (a execucao anterior fica 'abandoned').
+-- Falha fechada para 'nfe' e 'cte': a execucao abandonada pode ter consultado a SEFAZ e nao ter conseguido gravar o
+-- tempo de espera que ela pediu. Na duvida, nao se consulta: o inicio dela passa a valer como ultima checagem e a
+-- fonte fica bloqueada ate 65 minutos depois desse inicio (o mesmo intervalo que a aplicacao grava em blocked_until).
+-- Para 'nfse' (portal nacional, sem essa regra de 1 hora) a trava parada so e tomada, como antes.
 -- Devolve {"acquired": true, "token": ..., "ult_nsu": ..., "max_nsu": ..., "gaps": [...]} ou
 -- {"acquired": false, "reason": "running" | "blocked", "running_since": ..., "blocked_until": ...}.
 create function gestao.acquire_fiscal_dfe_run(target_property uuid, target_source text, trigger_name text,
@@ -796,13 +812,24 @@ begin
     return jsonb_build_object('acquired', false, 'reason', 'running', 'running_since', cursor_row.running_since,
       'blocked_until', cursor_row.blocked_until, 'last_checked_at', cursor_row.last_checked_at);
   end if;
-  if cursor_row.blocked_until is not null and cursor_row.blocked_until > now() then
-    return jsonb_build_object('acquired', false, 'reason', 'blocked', 'running_since', null,
-      'blocked_until', cursor_row.blocked_until, 'last_checked_at', cursor_row.last_checked_at);
-  end if;
   if cursor_row.running_token is not null then
     update gestao.fiscal_dfe_runs set status = 'abandoned', finished_at = now(), ult_nsu_after = cursor_row.ult_nsu
       where id = cursor_row.running_token and status = 'running';
+    if target_source in ('nfe', 'cte') then
+      -- vale mesmo quando esta chamada termina sem a trava: a funcao retorna normalmente e a gravacao fica
+      update gestao.fiscal_dfe_cursors set running_since = null, running_token = null,
+        last_checked_at = cursor_row.running_since, last_status = 'failed', last_status_code = 'ABANDONED',
+        last_message = E'A \u00faltima busca n\u00e3o terminou. Por seguran\u00e7a, a pr\u00f3xima consulta espera cerca de uma hora.',
+        blocked_until = case when blocked_until is null or blocked_until < cursor_row.running_since + interval '65 minutes'
+          then cursor_row.running_since + interval '65 minutes' else blocked_until end,
+        revision = revision + 1, updated_at = now()
+        where property_id = target_property and source = target_source
+        returning * into cursor_row;
+    end if;
+  end if;
+  if cursor_row.blocked_until is not null and cursor_row.blocked_until > now() then
+    return jsonb_build_object('acquired', false, 'reason', 'blocked', 'running_since', null,
+      'blocked_until', cursor_row.blocked_until, 'last_checked_at', cursor_row.last_checked_at);
   end if;
   insert into gestao.fiscal_dfe_runs(property_id, source, trigger_kind, actor, ult_nsu_before)
     values(target_property, target_source, trigger_name, btrim(actor_name), cursor_row.ult_nsu)
@@ -871,7 +898,8 @@ end $_$;
 --   recipient_name, taker_document, taker_name, issued_at, amount_cents, situation, event_type, event_description,
 --   cancels_document, company_roles, payload_sha256, payload_ciphertext, payload_iv, payload_tag
 -- Documento ja gravado (mesmo NSU) e ignorado. Regras mantidas aqui: nota completa nunca volta a resumo
--- (is_current) e nota cancelada nunca volta a autorizada.
+-- (is_current) e nota cancelada nunca volta a autorizada. Dos participantes (emitente, destinatario, tomador) so
+-- CNPJ e razao social sao gravados; CPF e nome de pessoa fisica sao descartados aqui mesmo que a aplicacao os mande.
 -- Devolve {"ult_nsu": ..., "max_nsu": ..., "inserted": n, "duplicates": n}.
 create function gestao.ingest_fiscal_dfe_batch(target_property uuid, target_source text, run_token uuid,
     expected_ult_nsu text, cursor_changes jsonb, payload jsonb) returns jsonb
@@ -987,8 +1015,14 @@ begin
       full_fetch_at, payload_sha256, payload_ciphertext, payload_iv, payload_tag)
     values(target_property, target_source, entry->>'nsu', entry->>'schema_name', entry_kind, entry_key,
       entry->>'model', (entry->>'number')::bigint, (entry->>'series')::integer,
-      entry->>'issuer_document', entry->>'issuer_name', entry->>'recipient_document', entry->>'recipient_name',
-      entry->>'taker_document', entry->>'taker_name', (entry->>'issued_at')::timestamptz,
+      -- so empresa fica em claro: documento que nao e CNPJ (CPF, por exemplo) e o nome que veio com ele sao descartados
+      case when (entry->>'issuer_document') ~ '^[0-9]{14}$' then entry->>'issuer_document' end,
+      case when (entry->>'issuer_document') ~ '^[0-9]{14}$' then nullif(left(entry->>'issuer_name', 200), '') end,
+      case when (entry->>'recipient_document') ~ '^[0-9]{14}$' then entry->>'recipient_document' end,
+      case when (entry->>'recipient_document') ~ '^[0-9]{14}$' then nullif(left(entry->>'recipient_name', 200), '') end,
+      case when (entry->>'taker_document') ~ '^[0-9]{14}$' then entry->>'taker_document' end,
+      case when (entry->>'taker_document') ~ '^[0-9]{14}$' then nullif(left(entry->>'taker_name', 200), '') end,
+      (entry->>'issued_at')::timestamptz,
       (entry->>'amount_cents')::bigint, entry_situation, entry->>'event_type', entry->>'event_description',
       coalesce((entry->>'cancels_document')::boolean, false),
       case when jsonb_typeof(entry->'company_roles') = 'array'
@@ -1042,8 +1076,13 @@ end $_$;
 -- Unica mudanca em objeto que ja existia. O gatilho reservation_invoice_guard continua o mesmo e continua
 -- apontando para esta funcao; so o corpo muda, em dois pontos:
 --   (a) ao reabrir uma nota cancelada (cancelled -> draft) o scope NAO e mais forcado para 'total': vale o que a
---       aplicacao gravar ('lodging_only' quando o consumo sai em NFC-e). Numero novo de DPS e number nulo continuam;
+--       aplicacao gravar. Numero novo de DPS e number nulo continuam;
 --   (b) depois de enviada (submitting, unknown, issued) o scope passa a ser imutavel, como o valor e o hash.
+-- O banco NAO escolhe o scope: aceita os dois valores ja permitidos pela coluna, 'total' (nota com o consumo
+-- dentro) e 'lodging_only' (consumo em NFC-e), em nota nova e em nota reaberta. Quem decide caso a caso e a regra
+-- unica de "onde o consumo sai" da aplicacao: enquanto a NFC-e nao esta ligada em producao a nota continua 'total';
+-- com ela ligada, a nota nova e 'lodging_only'. A coluna, a constraint reservation_invoices_scope_check e o
+-- valor padrao ('total') ficam como estao no baseline.
 -- Notas ja existentes nao mudam: nenhuma linha e lida nem escrita aqui. Dono, search_path vazio e privilegios da
 -- funcao ficam como estavam (create or replace preserva). A guarda de md5 do 02 so roda na aplicacao original do
 -- baseline; depois desta migration a linha 29 do 03 (md5 das funcoes) deixa de bater, e isso e esperado.
