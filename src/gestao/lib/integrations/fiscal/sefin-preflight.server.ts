@@ -25,11 +25,16 @@ function configuredCertificate(): Certificate | SefinPreflightState {
   return { pfx, passphrase };
 }
 
+/** Servidor de PRODUÇÃO do portal nacional: é nele que a nota de hospedagem é emitida de verdade. */
+const PRODUCTION_HOST = "sefin.nfse.gov.br";
+
 /** Fixed, read-only endpoint. Never accepts a URL or returns fiscal/API content. */
-async function readRestrictedSefinSpec({ pfx, passphrase }: Certificate): Promise<number> {
+function readRestrictedSefinSpec(certificate: Certificate): Promise<number> { return readSefinSpec(HOST, certificate); }
+function readProductionSefinSpec(certificate: Certificate): Promise<number> { return readSefinSpec(PRODUCTION_HOST, certificate); }
+async function readSefinSpec(hostname: typeof HOST | typeof PRODUCTION_HOST, { pfx, passphrase }: Certificate): Promise<number> {
   return new Promise<number>((resolve, reject) => {
     const request = httpsRequest({
-      hostname: HOST, port: 443, method: "GET", path: PATH,
+      hostname, port: 443, method: "GET", path: PATH,
       headers: { Accept: "application/json" }, pfx, passphrase,
       rejectUnauthorized: true, agent: false, timeout: 12_000,
     }, response => {
@@ -42,6 +47,16 @@ async function readRestrictedSefinSpec({ pfx, passphrase }: Certificate): Promis
     request.on("error", () => reject(new Error("SEFIN_PREFLIGHT_NETWORK_FAILED")));
     request.end();
   });
+}
+
+/**
+ * A mesma sonda, somente leitura, no servidor de PRODUÇÃO do portal nacional (onde a nota de hospedagem é emitida).
+ * Lê só a descrição pública do serviço: não emite, não consulta nota e não devolve conteúdo nenhum.
+ * "Testar conexão" deve usar esta; a do ambiente de testes (checkSefinRestrictedTransport) não prova que a
+ * emissão de verdade vai conectar.
+ */
+export function checkSefinProductionTransport(probe: Probe = readProductionSefinSpec): Promise<SefinPreflightState> {
+  return checkSefinRestrictedTransport(probe);
 }
 
 /** A successful probe validates mTLS transport, not API issuance authorization. */
