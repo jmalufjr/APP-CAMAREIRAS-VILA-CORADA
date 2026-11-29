@@ -98,6 +98,11 @@ export type NfceBuildInput = {
   urlChave: string;
   /** verProc. */
   softwareVersion?: string;
+  /**
+   * infAdic/infCpl: texto livre impresso no DANFE (ex.: referência da reserva). NUNCA dado pessoal: o núcleo
+   * recusa texto com e-mail ou sequência de 11 ou mais dígitos.
+   */
+  additionalInfo?: string | null;
 };
 export type NfceAccessKeyInput = {
   /** Código IBGE da UF: "24" para o RN. */
@@ -141,6 +146,11 @@ export type NfceAuthorizationResult =
       statusCode: string;
       message: string;
       responseXml: string;
+      /**
+       * true quando a SEFAZ diz que o NÚMERO já pertence a outra chave (539): a nota não existe, mas o número
+       * está ocupado e NUNCA pode ser liberado para reuso, mesmo que a consulta desta chave devolva 217.
+       */
+      numberInUse?: boolean;
     }
   | {
       /** Sem resposta conclusiva: a nota pode ou não ter sido autorizada. */
@@ -239,6 +249,8 @@ export type DanfeNfceData = {
   qrCodeUrl: string;
   urlChave: string;
   cancelled: boolean;
+  /** infCpl da nota (ex.: referência da reserva), quando houver. */
+  additionalInfo?: string | null;
 };
 
 // ---------------------------------------------------------------------------------------------------------------
