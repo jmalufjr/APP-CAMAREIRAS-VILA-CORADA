@@ -1,0 +1,46 @@
+/*
+ * Só o que é próprio da seção Situação; o resto vem do kit (../_ui). Cores: os tokens --f-* de
+ * ../fiscal.module.css, ligados pelo FiscalPage. Nenhuma cor nova.
+ */
+
+/* ---------- Painel de saúde: duas colunas de cartões; uma só quando não cabem lado a lado ---------- */
+.healthGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 2rem 1.5rem; align-items: start; min-width: 0; }
+.healthColumn { display: grid; gap: 2rem; min-width: 0; }
+.cardStack { display: grid; gap: 1.1rem; min-width: 0; }
+
+/* ---------- Certificado: dias restantes em destaque, com a barra do prazo ---------- */
+.certificate { display: grid; gap: 0.6rem; }
+.certificateDays { display: flex; align-items: baseline; gap: 0.25rem 0.6rem; flex-wrap: wrap; margin: 0; }
+.certificateDays strong { color: var(--f-ok); font-size: clamp(2.4rem, 4vw, 3rem); font-weight: 700; line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.certificateDays span { color: var(--f-muted); font-size: 0.95rem; font-weight: 650; }
+.certificate[data-tone="warn"] .certificateDays strong, .certificate[data-tone="warn"] .certificateDays span { color: var(--f-warn); }
+.certificate[data-tone="bad"] .certificateDays strong, .certificate[data-tone="bad"] .certificateDays span { color: var(--f-bad); }
+.certificateRange { display: flex; justify-content: space-between; gap: 0.3rem 1rem; flex-wrap: wrap; margin: 0; color: var(--f-muted); font-size: 0.78rem; line-height: 1.4; }
+
+/* ---------- Fontes das notas recebidas ---------- */
+.sourceGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1rem; min-width: 0; }
+.sourceHead { display: grid; gap: 0.5rem; justify-items: start; margin-bottom: 0.5rem; }
+.sourceHead h3 { margin: 0; color: var(--f-wine); font: 400 1.15rem/1.2 Georgia, "Times New Roman", serif; letter-spacing: -0.01em; }
+
+/* ---------- Decisão sobre o número recusado ---------- */
+.decision { display: grid; gap: 0.65rem; margin-top: 0.6rem; }
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 0.75rem; }
+.choice { display: grid; align-content: start; justify-items: start; gap: 0.45rem; }
+.choice p { font-size: 0.8rem; line-height: 1.45; }
+
+/* ---------- "Atualizar agora" da Visão geral ---------- */
+.collectNow { display: grid; gap: 0.6rem; justify-items: start; margin-top: 1rem; }
+.collectNow > [role] { width: 100%; }
+.hint { margin: 0; color: var(--f-muted); font-size: 0.82rem; line-height: 1.5; }
+
+/* ---------- Detalhes técnicos ---------- */
+.technical { display: grid; gap: 1.25rem; }
+.technicalTable { min-width: 0; overflow: hidden; border: 1px solid var(--f-line-soft); border-radius: 12px; background: var(--f-paper); }
+.mono { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .healthGrid, .healthColumn { gap: 1.5rem; }
+  /* Dentro do bloco recolhido não sobra largura para mais uma moldura: a tabela vira só os cartões. */
+  .technicalTable { overflow: visible; border: 0; border-radius: 0; background: transparent; }
+  .technicalTable table tbody { padding-left: 0; padding-right: 0; }
+}

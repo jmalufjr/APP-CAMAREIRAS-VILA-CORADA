@@ -1,0 +1,55 @@
+/*
+ * Só o que é próprio da seção Produtos; o resto vem do kit (../_ui). Cores: os tokens --f-* de
+ * ../fiscal.module.css, ligados pelo FiscalPage. Nenhuma cor nova.
+ */
+
+/* ---------- Grupo (Frigobar, Bar da piscina): faixa de título do cartão ---------- */
+.groupHead { display: flex; align-items: baseline; justify-content: space-between; gap: 0.4rem 1rem; flex-wrap: wrap; padding: 1rem 1.35rem 0.85rem; border-bottom: 1px solid var(--f-line-soft); }
+.groupHead h3 { margin: 0; color: var(--f-wine); font: 400 1.2rem/1.2 Georgia, "Times New Roman", serif; letter-spacing: -0.01em; }
+.groupHead span { color: var(--f-muted); font-size: 0.8rem; }
+
+/* ---------- Resumo: os quatro números lado a lado sempre que couberem (sem deixar um sozinho na linha de baixo) ---------- */
+.summary > div { grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+
+/* As colunas têm a mesma largura nos dois grupos, para a lista ler como uma só de cima a baixo. */
+.productTable th:nth-child(1) { width: 25%; }
+.productTable th:nth-child(2) { width: 34%; }
+.productTable th:nth-child(3) { width: 23%; }
+
+/* ---------- Linha do produto ---------- */
+.match { display: grid; gap: 0.3rem; justify-items: start; min-width: 0; max-width: 28rem; }
+.match strong { overflow-wrap: anywhere; }
+.kicker { color: var(--f-muted); font-size: 0.7rem; font-weight: 750; letter-spacing: 0.05em; line-height: 1.3; text-transform: uppercase; }
+.quiet { color: var(--f-muted); font-size: 0.84rem; line-height: 1.45; }
+.match label { width: 100%; }
+.status { display: grid; gap: 0.3rem; justify-items: start; }
+.status small { margin-top: 0 !important; }
+
+/* ---------- Códigos de imposto: recolhidos na linha, por extenso na planilha ---------- */
+.codeDetails > summary { display: inline-flex; align-items: center; min-height: 1.75rem; color: var(--f-muted); font-size: 0.78rem; font-weight: 700; line-height: 1.3; cursor: pointer; list-style: none; text-decoration: underline; text-decoration-color: var(--f-line); text-underline-offset: 0.2em; border-radius: 3px; }
+.codeDetails > summary::-webkit-details-marker { display: none; }
+.codeDetails > summary:hover { color: var(--f-wine); text-decoration-color: currentColor; }
+.codeDetails > summary:focus-visible { outline: 3px solid var(--f-gold); outline-offset: 2px; }
+.codeDetails[open] > summary { margin-bottom: 0.3rem; }
+.codes { display: flex; gap: 0.3rem 0.9rem; flex-wrap: wrap; margin: 0; color: var(--f-muted); font: 0.76rem/1.5 ui-monospace, SFMono-Regular, monospace; }
+.codes b { color: var(--f-ink); font-weight: 700; }
+
+/* ---------- Planilha da contabilidade (dentro do bloco recolhido) ---------- */
+.sheet { display: grid; gap: 1.1rem; }
+.sheet > p { margin: 0; max-width: 46rem; }
+.sheetGroup { min-width: 0; overflow: hidden; border: 1px solid var(--f-line-soft); border-radius: 12px; background: var(--f-paper); }
+.sheetGroup .groupHead { padding-top: 0.85rem; padding-bottom: 0.7rem; }
+.sheetGroup .groupHead h3 { font-size: 1.05rem; }
+.note { color: var(--f-muted); font-size: 0.8rem; line-height: 1.5; }
+
+@media (max-width: 760px) {
+  /* No celular o resumo fica em dois por linha, para a lista não começar três telas abaixo. */
+  .summary > div { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.7rem; }
+  .summary a { padding: 1rem; }
+  .groupHead { padding-left: 1rem; padding-right: 1rem; }
+  .match { max-width: none; }
+  /* Dentro do bloco recolhido não sobra largura para mais uma moldura: o grupo vira só título e cartões. */
+  .sheetGroup { overflow: visible; border: 0; border-radius: 0; background: transparent; }
+  .sheetGroup .groupHead { padding-left: 0; padding-right: 0; }
+  .sheetGroup table tbody { padding-left: 0; padding-right: 0; }
+}
