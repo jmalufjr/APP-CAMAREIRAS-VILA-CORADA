@@ -82,10 +82,31 @@ describe("POST issue", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, outcome: "issued", document, message: "Nota de consumo nº 1 emitida." });
     expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: "52998224725", actor: "synthetic-admin",
-      expectedAccountVersion: 9, expectedItemsHash: "a".repeat(64) });
+      requireConfirmation: true, expectedAccountVersion: 9, expectedItemsHash: "a".repeat(64) });
     mocks.issue.mockClear();
     await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST }));
-    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin" });
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true });
+  });
+
+  it("leva o valor e o resumo da prévia que a pessoa confirmou, e sempre exige a confirmação", async () => {
+    mocks.issue.mockResolvedValue({ outcome: "issued", document, message: "Nota de consumo nº 1 emitida." });
+    await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, expectedAmountCents: 7000, expectedItemsHash: "b".repeat(64), requireConfirmation: false }));
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin",
+      requireConfirmation: true, expectedAmountCents: 7000, expectedItemsHash: "b".repeat(64) });
+    for (const body of [{ expectedAmountCents: "7000" }, { expectedItemsHash: 7 }]) {
+      const response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, ...body }));
+      expect(response.status).toBe(400);
+    }
+    expect(mocks.issue).toHaveBeenCalledTimes(1);
+  });
+
+  it("valor mudou depois da confirmação: 409 AMOUNT_CHANGED com o valor de agora, para a tela confirmar de novo", async () => {
+    mocks.issue.mockRejectedValueOnce(new NfceError("AMOUNT_CHANGED", { text: "O valor da nota mudou para R$ 75,00. Confira e confirme de novo.",
+      confirmation: { amountCents: 7500, itemsHash: "c".repeat(64), accountVersion: 10 } }));
+    const response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, expectedAmountCents: 7000, expectedItemsHash: "b".repeat(64) }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ ok: false, code: "AMOUNT_CHANGED", message: "O valor da nota mudou para R$ 75,00. Confira e confirme de novo.",
+      amountCents: 7500, itemsHash: "c".repeat(64), accountVersion: 10 });
   });
 
   it("refuses a malformed body before reaching the service", async () => {

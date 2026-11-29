@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AccountantCatalogProduct } from "./nfce-accountant-catalog";
 import {
   allocateServiceFee, classifyNfceItem, formatBrl, groupNfceLines, nfceItemCode, nfceItemInputs, nfceItemsHash, nfcePayment,
-  nfcePaymentInputs, sealedNfceItems, type RawNfceLine,
+  nfcePaymentInputs, sealedNfceItems, type RawNfceLine, splitCourtesyItems,
 } from "./nfce-items";
 import { ACCOUNTANT_CATALOG_VERSION, productMapKey, type ProductMapEntry } from "./notes-contract";
 
@@ -117,6 +117,25 @@ describe("fiscal classification comes only from a link approved by a person", ()
   });
 });
 
+describe("cortesia (item de valor zero)", () => {
+  it("fica fora da nota; os itens cobrados são renumerados e a soma não muda", () => {
+    const grouped = groupNfceLines([
+      { category: "pool_bar", productId: SNACK, description: "Drink de boas-vindas", quantity: 2, unitPriceCents: 0 },
+      { category: "minibar", productId: WATER, description: "Água sem gás", quantity: 3, unitPriceCents: 500 },
+      { category: "pool_bar", productId: SNACK, description: "Bolinho", quantity: 1, unitPriceCents: 6000 },
+    ]);
+    const { charged, courtesy } = splitCourtesyItems(grouped);
+    expect(courtesy).toEqual([{ description: "Drink de boas-vindas", quantity: 2 }]);
+    expect(charged.map(item => item.lineNumber)).toEqual([1, 2]);
+    expect(charged.every(item => item.unitPriceCents > 0)).toBe(true);
+    expect(charged.reduce((sum, item) => sum + item.totalCents, 0)).toBe(grouped.reduce((sum, item) => sum + item.totalCents, 0));
+    // sem cortesia, nada muda
+    expect(splitCourtesyItems(charged)).toEqual({ charged, courtesy: [] });
+    // só cortesia: não sobra item para a nota
+    expect(splitCourtesyItems(grouped.filter(item => item.unitPriceCents === 0)).charged).toEqual([]);
+  });
+});
+
 describe("service fee, payment and fingerprint", () => {
   it("spreads the service fee over bar items only and always sums to the exact fee", () => {
     const items = [
@@ -137,12 +156,15 @@ describe("service fee, payment and fingerprint", () => {
     expect(nfcePayment("dinheiro")).toMatchObject({ tPag: "01", label: "Dinheiro" });
     expect(nfcePayment("cartao_credito")).toMatchObject({ tPag: "03", tpIntegra: "2" });
     expect(nfcePayment("cartao_debito")).toMatchObject({ tPag: "04", tpIntegra: "2" });
-    expect(nfcePayment("pix")).toMatchObject({ tPag: "17", tpIntegra: "2" });
+    // PIX estático (QR fixo da pousada): código 20, sem o grupo do cartão.
+    expect(nfcePayment("pix")).toMatchObject({ tPag: "20", label: "PIX" });
+    expect(nfcePayment("pix").tpIntegra).toBeUndefined();
     expect(nfcePayment("boleto")).toMatchObject({ tPag: "15" });
     expect(nfcePayment("transferencia_bancaria")).toMatchObject({ tPag: "18" });
     expect(nfcePayment("cheque").tPag).toBeNull();
     expect(nfcePayment(null)).toMatchObject({ tPag: null, label: "Forma de pagamento não registrada" });
-    expect(nfcePaymentInputs(nfcePayment("pix"), 2500)).toEqual([{ tPag: "17", amountCents: 2500, tpIntegra: "2" }]);
+    expect(nfcePaymentInputs(nfcePayment("pix"), 2500)).toEqual([{ tPag: "20", amountCents: 2500 }]);
+    expect(nfcePaymentInputs(nfcePayment("cartao_debito"), 2500)).toEqual([{ tPag: "04", amountCents: 2500, tpIntegra: "2" }]);
     expect(nfcePaymentInputs(nfcePayment("dinheiro"), 2500)).toEqual([{ tPag: "01", amountCents: 2500 }]);
     expect(() => nfcePaymentInputs(nfcePayment("cheque"), 2500)).toThrow("NFCE_PAYMENT_UNSUPPORTED");
   });

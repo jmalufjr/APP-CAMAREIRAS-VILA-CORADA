@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 import { OTHER_SYNTHETIC_CNPJ, SYNTHETIC_CNPJ, syntheticCertificate } from "./certificate.test-fixture";
-import { checkSefinRestrictedTransport } from "./sefin-preflight.server";
+import { checkSefinProductionTransport, checkSefinRestrictedTransport } from "./sefin-preflight.server";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -47,5 +47,24 @@ describe("SEFIN restricted transport preflight", () => {
     expect(await checkSefinRestrictedTransport(async () => 403)).toBe("transport_rejected");
     expect(await checkSefinRestrictedTransport(async () => { throw new Error("private API response"); }))
       .toBe("transport_unavailable");
+  });
+});
+
+describe("sonda do servidor de PRODUÇÃO do portal nacional (onde a nota de hospedagem é emitida)", () => {
+  it("falha fechada sem certificado e nunca chama a rede nesse caso", async () => {
+    vi.stubEnv("FISCAL_NFSE_PFX_BASE64", "");
+    vi.stubEnv("FISCAL_NFSE_PFX_PASSPHRASE", "");
+    const probe = vi.fn();
+    expect(await checkSefinProductionTransport(probe)).toBe("credentials_missing");
+    expect(probe).not.toHaveBeenCalled();
+  });
+  it("separa conexão confirmada, recusada e fora do ar, sem devolver conteúdo", async () => {
+    const certificate = syntheticCertificate(SYNTHETIC_CNPJ);
+    vi.stubEnv("FISCAL_CNPJ", SYNTHETIC_CNPJ);
+    vi.stubEnv("FISCAL_NFSE_PFX_BASE64", certificate.base64);
+    vi.stubEnv("FISCAL_NFSE_PFX_PASSPHRASE", certificate.passphrase);
+    expect(await checkSefinProductionTransport(async () => 200)).toBe("transport_verified");
+    expect(await checkSefinProductionTransport(async () => 403)).toBe("transport_rejected");
+    expect(await checkSefinProductionTransport(async () => { throw new Error("private API response"); })).toBe("transport_unavailable");
   });
 });

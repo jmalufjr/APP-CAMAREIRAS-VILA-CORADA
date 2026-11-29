@@ -17,7 +17,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const { reference } = await params;
   try {
     const [panel, canIssue] = await Promise.all([getReservationNotesPanel(reference), canStartFiscalSync(requestSessionIdentity(request))]);
-    return fiscalOk({ canIssue, ...panel });
+    // O XML da nota de hospedagem só baixa para administrador da área fiscal: quem não é não recebe o caminho.
+    return fiscalOk({ canIssue, ...panel, lodging: canIssue ? panel.lodging : { ...panel.lodging, xmlHref: null } });
   } catch (error) {
     const { code, message, status } = reservationNotesErrorMessage(error);
     return fiscalFailure(code, message, status);

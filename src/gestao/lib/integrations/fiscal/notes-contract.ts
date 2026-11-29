@@ -4,14 +4,20 @@
  * para tela quanto para servidor. Os nomes em snake_case espelham, letra por letra, as colunas e os parâmetros
  * criados em supabase/gestao/04-gestao-notas-fiscais.sql.
  */
-import type { InvoiceState } from "./invoice";
+import { invoiceCheckoutPassed, type InvoiceState } from "./invoice";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Selos: os dois tipos de nota de uma reserva e o estado que a tela mostra
 // ---------------------------------------------------------------------------------------------------------------
 
 export type NoteKind = "lodging" | "consumption";
-export type NoteState = "issued" | "pending" | "not_applicable" | "processing" | "rejected" | "cancelled" | "unavailable";
+/**
+ * included_in_lodging: o consumo sai dentro da nota de hospedagem (ver consumption-note-routing.ts).
+ * awaiting_payment: há consumo, mas a conta ainda não foi paga (a nota de consumo só sai depois do pagamento).
+ * test: nota emitida no ambiente de teste (homologação). Nunca conta como emitida.
+ */
+export type NoteState = "issued" | "pending" | "not_applicable" | "processing" | "rejected" | "cancelled" | "unavailable"
+  | "included_in_lodging" | "awaiting_payment" | "test";
 export type NoteTone = "neutral" | "pending" | "success" | "danger";
 
 export const NOTE_KINDS: readonly NoteKind[] = ["lodging", "consumption"];
@@ -25,10 +31,13 @@ export const NOTE_STATE_LABELS: Record<NoteState, string> = {
   issued: "Emitida",
   pending: "Pendente",
   not_applicable: "Não se aplica",
-  processing: "Em processamento",
-  rejected: "Rejeitada",
+  processing: "Aguardando resposta",
+  rejected: "Recusada",
   cancelled: "Cancelada",
   unavailable: "Indisponível",
+  included_in_lodging: "Incluído na hospedagem",
+  awaiting_payment: "Aguardando pagamento da conta",
+  test: "Teste",
 };
 export const NOTE_STATE_TONES: Record<NoteState, NoteTone> = {
   issued: "success",
@@ -38,6 +47,10 @@ export const NOTE_STATE_TONES: Record<NoteState, NoteTone> = {
   rejected: "danger",
   cancelled: "danger",
   unavailable: "neutral",
+  included_in_lodging: "neutral",
+  awaiting_payment: "neutral",
+  // Nota de teste nunca aparece em verde: não tem valor fiscal.
+  test: "neutral",
 };
 /** Frase por extenso, para tooltip do mapa e leitor de tela. */
 export const NOTE_STATE_DESCRIPTIONS: Record<NoteKind, Record<NoteState, string>> = {
@@ -49,6 +62,9 @@ export const NOTE_STATE_DESCRIPTIONS: Record<NoteKind, Record<NoteState, string>
     rejected: "Nota de hospedagem recusada; precisa de correção",
     cancelled: "Nota de hospedagem cancelada",
     unavailable: "Não foi possível consultar a nota de hospedagem agora",
+    included_in_lodging: "Incluído na nota de hospedagem",
+    awaiting_payment: "A reserva ainda tem conta sem pagamento",
+    test: "Nota de teste, sem valor fiscal",
   },
   consumption: {
     issued: "Nota de consumo emitida",
@@ -58,6 +74,9 @@ export const NOTE_STATE_DESCRIPTIONS: Record<NoteKind, Record<NoteState, string>
     rejected: "Nota de consumo recusada; precisa de correção",
     cancelled: "Nota de consumo cancelada",
     unavailable: "Não foi possível consultar a nota de consumo agora",
+    included_in_lodging: "O consumo sai na nota de hospedagem",
+    awaiting_payment: "A conta de consumo ainda não foi paga; a nota sai depois do pagamento",
+    test: "Nota de consumo de teste, sem valor fiscal",
   },
 };
 /** Texto curto do selo, por exemplo "Hospedagem: Emitida". */
@@ -67,6 +86,17 @@ export function noteIndicatorLabel(kind: NoteKind, state: NoteState): string {
 
 export type ReservationLodgingNote = {
   state: NoteState;
+  /** Situação gravada da nota (rascunho, enviada, emitida...), quando existe. */
+  status?: InvoiceState;
+  /**
+   * true quando a nota emitida ficou diferente do valor atual da reserva ("conferir diferença"). Só é preenchido
+   * quando quem chama informa o valor esperado (options.expectedLodgingCents de listReservationNotes).
+   */
+  amountMismatch?: boolean;
+  /** Valor que a nota deveria ter hoje, quando informado. */
+  expectedAmountCents?: number;
+  /** Frase curta que explica o estado, quando há (ex.: antes do check-out). */
+  detail?: string;
   /** Número da NFS-e, quando emitida ou cancelada. */
   number?: string;
   amountCents?: number;
@@ -84,6 +114,14 @@ export type ReservationConsumptionNote = {
   pendingCount: number;
   /** Soma das NFC-e emitidas; ausente quando não há nenhuma. */
   amountCents?: number;
+  /** Há nota de TESTE (homologação) emitida para alguma conta. Não muda o estado: teste nunca conta como emitida. */
+  hasTestNote: boolean;
+  /** Contas cujo consumo sai dentro da nota de hospedagem. */
+  includedInLodgingCount?: number;
+  /** Contas com consumo ainda sem pagamento. */
+  awaitingPaymentCount?: number;
+  /** Frase curta que explica o estado, quando há (ex.: "Valor ajustado à mão: sai na nota de hospedagem"). */
+  detail?: string;
 };
 export type ReservationNotesSummary = { lodging: ReservationLodgingNote; consumption: ReservationConsumptionNote };
 export type ReservationNotesResult = {
@@ -91,8 +129,12 @@ export type ReservationNotesResult = {
   available: boolean;
   lodgingAvailable: boolean;
   consumptionAvailable: boolean;
-  /** Ambiente das NFC-e consideradas nos selos. */
+  /** Ambiente das NFC-e consideradas nos selos: sempre produção (nota de teste só acende hasTestNote). */
   environment: NfceEnvironment;
+  /** A nota de consumo está ligada em produção (regra de consumption-note-routing.ts). */
+  nfceProduction: boolean;
+  /** O servidor está configurado no ambiente de teste: o que for emitido agora é nota de teste. */
+  testMode: boolean;
   /** Uma entrada para cada id pedido, sempre. */
   notes: Map<string, ReservationNotesSummary>;
 };
@@ -102,6 +144,27 @@ export function lodgingNoteState(status: InvoiceState | null | undefined): NoteS
   if (!status || status === "draft") return "pending";
   if (status === "submitting" || status === "unknown") return "processing";
   return status;
+}
+
+/** O que as telas sabem da estadia para não mostrar "Pendente" onde ainda não há nada a fazer. */
+export type LodgingStayFacts = {
+  checkOutDate: string;
+  checkOutTime?: string | null;
+  /** Reserva cancelada, bloqueio ou manutenção: não há nota de hospedagem a emitir. */
+  cancelled?: boolean;
+};
+export const LODGING_BEFORE_CHECKOUT_DESCRIPTION = "A nota de hospedagem só pode ser emitida depois do check-out";
+export const LODGING_CANCELLED_DESCRIPTION = "Reserva cancelada: não há nota de hospedagem a emitir";
+/**
+ * Estado de hospedagem que a tela mostra. "Pendente" só vale para reserva já encerrada: antes do check-out e em
+ * reserva cancelada não há nada a emitir, então o selo fica neutro ("Não se aplica"), com a frase que explica.
+ * Nota que já existe (enviada, emitida, recusada, cancelada) nunca é escondida.
+ */
+export function lodgingNoteStateForStay(state: NoteState, stay: LodgingStayFacts | null | undefined, now: Date = new Date()): { state: NoteState; detail?: string } {
+  if (state !== "pending" || !stay) return { state };
+  if (stay.cancelled) return { state: "not_applicable", detail: LODGING_CANCELLED_DESCRIPTION };
+  if (!invoiceCheckoutPassed(stay.checkOutDate, stay.checkOutTime ?? null, now)) return { state: "not_applicable", detail: LODGING_BEFORE_CHECKOUT_DESCRIPTION };
+  return { state };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -127,19 +190,24 @@ export const NFCE_STATUS_LABELS: Record<NfceDocumentStatus, string> = {
 /** Uma NFC-e nestes estados ocupa a conta: não se emite outra enquanto ela existir. */
 export const NFCE_LIVE_STATUSES: readonly NfceDocumentStatus[] = ["submitting", "unknown", "issued"];
 
-export function nfceDocumentState(status: NfceDocumentStatus): NoteState {
+/** Nota emitida em homologação é "test", nunca "issued". Sem o ambiente informado, vale como produção. */
+export function nfceDocumentState(status: NfceDocumentStatus, environment?: NfceEnvironment | null): NoteState {
   if (status === "submitting" || status === "unknown") return "processing";
+  if (status === "issued" && environment === "homologation") return "test";
   return status;
 }
 
 /**
- * Estado de UMA conta de consumo. documents em qualquer ordem; devolve null quando a conta não conta para a
- * nota (sem cobrança ativa e sem nota viva).
+ * Estado de UMA conta de consumo olhando só cobrança e notas. documents em qualquer ordem; devolve null quando a
+ * conta não conta para a nota (sem cobrança ativa e sem nota viva). Nota de teste (homologação) é ignorada.
+ * A regra completa (em qual nota o consumo sai, conta ainda sem pagamento) é consumptionAccountState, de
+ * consumption-note-routing.ts: é ela que as leituras usam.
  */
 export function consumptionAccountNoteState(
   hasActiveCharge: boolean,
-  documents: readonly Pick<NfceDocumentSummary, "status" | "createdAt">[],
+  allDocuments: readonly (Pick<NfceDocumentSummary, "status" | "createdAt"> & { environment?: NfceEnvironment })[],
 ): NoteState | null {
+  const documents = allDocuments.filter(document => document.environment !== "homologation");
   if (documents.some(document => document.status === "issued")) return "issued";
   if (documents.some(document => document.status === "submitting" || document.status === "unknown")) return "processing";
   if (!hasActiveCharge) return null;
@@ -150,7 +218,7 @@ export function consumptionAccountNoteState(
 
 /** Estado do selo de consumo da reserva: o que mais pede atenção vence. Sem contas = "não se aplica". */
 export function consumptionNoteState(accountStates: readonly NoteState[]): NoteState {
-  for (const state of ["processing", "rejected", "pending", "cancelled", "issued"] as const) {
+  for (const state of ["processing", "rejected", "pending", "cancelled", "awaiting_payment", "issued", "included_in_lodging"] as const) {
     if (accountStates.includes(state)) return state;
   }
   return "not_applicable";
@@ -248,7 +316,7 @@ export function nfceDocumentFromRow(row: NfceDocumentRow): NfceDocumentSummary {
     reservationExternalId: row.reservation_external_id,
     reservationReference: row.reservation_reference,
     status: row.status,
-    state: nfceDocumentState(row.status),
+    state: nfceDocumentState(row.status, row.environment),
     revision: Number(row.revision),
     amountCents: Number(row.amount_cents),
     serviceFeeCents: Number(row.service_fee_cents),
@@ -352,6 +420,7 @@ export type NfceBlockCode =
   | "ACCOUNT_CHANGED"
   | "TOTAL_MISMATCH"
   | "LOCAL_ADJUSTMENT"
+  | "INCLUDED_IN_LODGING"
   | "PAYMENT_METHOD_UNSUPPORTED"
   | "PRODUCT_UNMAPPED"
   | "PRODUCT_PENDING_REVIEW"
@@ -416,6 +485,8 @@ export type NfceIssuePreview = {
   paidCents: number;
   payment: { method: string | null; label: string; tPag: string | null };
   paidAt: string | null;
+  /** Itens de valor zero (cortesia) que ficam FORA da nota; a nota sai com os demais. */
+  courtesyItems?: { description: string; quantity: number }[];
   /** Bloqueios da conta inteira; os de cada produto ficam em items[].blocks. */
   blocks: NfceBlock[];
   /** true só sem nenhum bloqueio (da conta e dos itens). */

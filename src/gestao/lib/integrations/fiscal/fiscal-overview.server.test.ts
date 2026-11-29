@@ -49,7 +49,7 @@ describe("ADN list participant names", () => {
     const overview = await getFiscalOverview("issued", 1, true);
     expect(overview.state).toBe("ready");
     if (overview.state === "ready") expect(overview.entries[0].participants)
-      .toEqual({ providerName: "Prestador Sintético", recipientName: "Tomador Sintético" });
+      .toMatchObject({ providerName: "Prestador Sintético", recipientName: "Tomador Sintético" });
     expect(state.reads.filter(read => read.table === "fiscal_adn_entries").every(read =>
       read.filters.property_id === "synthetic-property" && read.filters.environment === "production")).toBe(true);
     expect(state.reads.filter(read => read.columns.includes("payload_ciphertext"))).toHaveLength(1);

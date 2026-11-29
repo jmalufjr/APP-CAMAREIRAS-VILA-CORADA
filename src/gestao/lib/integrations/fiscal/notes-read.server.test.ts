@@ -12,6 +12,8 @@ const state = vi.hoisted(() => ({
   truncated: new Map<string, number>(),
   reads: [] as string[],
   listInvoices: vi.fn(),
+  unpaid: { state: "ready", bills: [] } as { state: string; bills?: Record<string, unknown>[]; issue?: string },
+  unpaidCalls: [] as string[][],
 }));
 
 // Banco em memória: respeita os filtros que as leituras usam, para o teste provar o que realmente é pedido.
@@ -68,6 +70,9 @@ vi.mock("@supabase/supabase-js", () => ({ createClient: () => ({ from: (table: s
   return query;
 } }) }));
 vi.mock("./invoice.server", () => ({ listInvoices: (...args: unknown[]) => state.listInvoices(...args) }));
+// Contas ainda sem pagamento vêm do banco do aplicativo de consumo (outra leitura, em lote).
+vi.mock("@/gestao/lib/integrations/consumos/consumption-raw-lines.server", () => ({
+  listUnpaidConsumptionBills: async (ids: string[]) => { state.unpaidCalls.push([...ids]); return state.unpaid; } }));
 
 import { sealNfcePayload } from "./nfce/sealed-payload.server";
 import {
@@ -97,7 +102,7 @@ function nfce(overrides: Row = {}): Row {
 const unsent = { access_key: null, transmission_started_at: null, protocol: null, issued_at: null };
 function charge(reservation: string, account: string, overrides: Row = {}): Row {
   return { property_id: PROPERTY, reservation_external_id: reservation, source_key: `consumption-account:${account}`,
-    status: "active", kind: "consumption", source: "consumption_api", ...overrides };
+    status: "active", kind: "consumption", source: "consumption_api", amount_cents: 2500, source_amount_cents: 2500, local_items: null, ...overrides };
 }
 function invoice(reservation: string, status: string, overrides: Row = {}) {
   return { id: uuid(), reservation_external_id: reservation, status, revision: 1, amount_cents: 50000,
@@ -122,12 +127,18 @@ beforeEach(() => {
     fiscal_dfe_documents: [], fiscal_dfe_cursors: [], fiscal_adn_cursors: [], fiscal_product_map: [] };
   state.failing.clear(); state.truncated.clear(); state.reads = [];
   state.listInvoices.mockReset().mockResolvedValue({ available: true, invoices: new Map() });
+  state.unpaid = { state: "ready", bills: [] }; state.unpaidCalls = [];
   vi.stubEnv("SUPABASE_URL", "https://example.supabase.co");
   vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "synthetic");
   vi.stubEnv("FISCAL_ISSUANCE_KEY_BASE64", Buffer.alloc(32, 1).toString("base64"));
   vi.stubEnv("FISCAL_ARCHIVE_KEY_BASE64", Buffer.alloc(32, 2).toString("base64"));
-  vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "");
+  // Nota de consumo ligada em produção: é quando o consumo do aplicativo sai em nota de consumo.
+  vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "true");
+  vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "production");
 });
+const NO_CONSUMPTION = { count: 0, issuedCount: 0, pendingCount: 0, hasTestNote: false, includedInLodgingCount: 0, awaitingPaymentCount: 0 };
+const unpaidBill = (reservation: string, accountId: string, status: "open" | "closed_pending_payment", hasConsumption = true) =>
+  ({ accountId, staysReservationId: reservation, status, hasConsumption });
 afterEach(() => vi.unstubAllEnvs());
 
 describe("ambiente das NFC-e mostradas", () => {
@@ -164,8 +175,8 @@ describe("selos por reserva", () => {
       charge("res-manual", ACCOUNT_C, { source: "manual", source_key: "manual:1" }),
     ];
     const result = await listReservationNotes(["res-empty", "res-pending", "res-cancelled-charge", "res-manual"]);
-    expect(result.notes.get("res-empty")!.consumption).toEqual({ state: "not_applicable", count: 0, issuedCount: 0, pendingCount: 0 });
-    expect(result.notes.get("res-pending")!.consumption).toEqual({ state: "pending", count: 1, issuedCount: 0, pendingCount: 1 });
+    expect(result.notes.get("res-empty")!.consumption).toEqual({ state: "not_applicable", ...NO_CONSUMPTION });
+    expect(result.notes.get("res-pending")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 1, pendingCount: 1 });
     expect(result.notes.get("res-cancelled-charge")!.consumption.state).toBe("not_applicable");
     expect(result.notes.get("res-manual")!.consumption.state).toBe("not_applicable");
   });
@@ -191,24 +202,130 @@ describe("selos por reserva", () => {
     ];
     const result = await listReservationNotes(["res-issued", "res-mixed", "res-processing", "res-rejected", "res-cancelled", "res-reissued", "res-orphan", "res-dead"]);
     const consumption = (id: string) => result.notes.get(id)!.consumption;
-    expect(consumption("res-issued")).toEqual({ state: "issued", count: 1, issuedCount: 1, pendingCount: 0, amountCents: 1500 });
-    expect(consumption("res-mixed")).toEqual({ state: "pending", count: 2, issuedCount: 1, pendingCount: 1, amountCents: 900 });
+    expect(consumption("res-issued")).toEqual({ state: "issued", ...NO_CONSUMPTION, count: 1, issuedCount: 1, amountCents: 1500 });
+    expect(consumption("res-mixed")).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 2, issuedCount: 1, pendingCount: 1, amountCents: 900 });
     expect(consumption("res-processing")).toMatchObject({ state: "processing", count: 2, issuedCount: 0, pendingCount: 1 });
     expect(consumption("res-rejected")).toMatchObject({ state: "rejected", pendingCount: 1 });
     expect(consumption("res-cancelled")).toMatchObject({ state: "cancelled", pendingCount: 1 });
-    expect(consumption("res-reissued")).toEqual({ state: "issued", count: 1, issuedCount: 1, pendingCount: 0, amountCents: 700 });
-    expect(consumption("res-orphan")).toEqual({ state: "issued", count: 1, issuedCount: 1, pendingCount: 0, amountCents: 300 });
-    expect(consumption("res-dead")).toEqual({ state: "not_applicable", count: 0, issuedCount: 0, pendingCount: 0 });
+    expect(consumption("res-reissued")).toEqual({ state: "issued", ...NO_CONSUMPTION, count: 1, issuedCount: 1, amountCents: 700 });
+    expect(consumption("res-orphan")).toEqual({ state: "issued", ...NO_CONSUMPTION, count: 1, issuedCount: 1, amountCents: 300 });
+    expect(consumption("res-dead")).toEqual({ state: "not_applicable", ...NO_CONSUMPTION });
   });
 
-  it("só considera as NFC-e do ambiente configurado", async () => {
+  it("nota de teste (homologação) nunca conta como emitida: só acende hasTestNote", async () => {
     state.tables.stay_charges = [charge("res-1", ACCOUNT_A)];
     state.tables.nfce_documents = [nfce({ environment: "homologation" })];
-    expect((await listReservationNotes(["res-1"])).notes.get("res-1")!.consumption.state).toBe("pending");
+    let result = await listReservationNotes(["res-1"]);
+    expect(result).toMatchObject({ environment: "production", nfceProduction: true, testMode: false });
+    expect(result.notes.get("res-1")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 1, pendingCount: 1, hasTestNote: true });
+    // Com o servidor no ambiente de teste, a nota de teste continua sem valer como emitida: o consumo segue na
+    // nota de hospedagem, como sempre foi, e o selo diz isso.
     vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "homologation");
+    result = await listReservationNotes(["res-1"]);
+    expect(result).toMatchObject({ environment: "production", nfceProduction: false, testMode: true });
+    expect(result.notes.get("res-1")!.consumption).toEqual({ state: "included_in_lodging", ...NO_CONSUMPTION, count: 1, includedInLodgingCount: 1,
+      hasTestNote: true, detail: "Incluído na nota de hospedagem" });
+    // Nota de produção e nota de teste na mesma conta: vale a de produção, e só o valor dela é somado.
+    vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "production");
+    state.tables.nfce_documents = [nfce({ environment: "homologation", amount_cents: 9999 }), nfce({ amount_cents: 2500 })];
+    expect((await listReservationNotes(["res-1"])).notes.get("res-1")!.consumption).toEqual({ state: "issued", ...NO_CONSUMPTION, count: 1, issuedCount: 1,
+      amountCents: 2500, hasTestNote: true });
+  });
+
+  it("a) nota de consumo desligada: o consumo aparece como incluído na nota de hospedagem, não como pendente", async () => {
+    vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "");
+    state.tables.stay_charges = [charge("res-1", ACCOUNT_A)];
     const result = await listReservationNotes(["res-1"]);
-    expect(result.environment).toBe("homologation");
-    expect(result.notes.get("res-1")!.consumption.state).toBe("issued");
+    expect(result.nfceProduction).toBe(false);
+    expect(result.notes.get("res-1")!.consumption).toEqual({ state: "included_in_lodging", ...NO_CONSUMPTION, count: 1, includedInLodgingCount: 1,
+      detail: "Incluído na nota de hospedagem" });
+  });
+
+  it("c) nota de hospedagem emitida com o consumo dentro: incluído na hospedagem; cancelada, a regra volta", async () => {
+    state.tables.stay_charges = [charge("res-1", ACCOUNT_A)];
+    state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([["res-1", invoice("res-1", "issued", { scope: "total" })]]) });
+    let consumption = (await listReservationNotes(["res-1"])).notes.get("res-1")!.consumption;
+    expect(consumption).toEqual({ state: "included_in_lodging", ...NO_CONSUMPTION, count: 1, includedInLodgingCount: 1,
+      detail: "O consumo desta reserva já saiu na nota de hospedagem" });
+    state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([["res-1", invoice("res-1", "unknown", { scope: "total" })]]) });
+    expect((await listReservationNotes(["res-1"])).notes.get("res-1")!.consumption.state).toBe("included_in_lodging");
+    for (const [status, scope] of [["cancelled", "total"], ["rejected", "total"], ["draft", "total"], ["issued", "lodging_only"]] as const) {
+      state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([["res-1", invoice("res-1", status, { scope })]]) });
+      consumption = (await listReservationNotes(["res-1"])).notes.get("res-1")!.consumption;
+      expect(consumption.state, `${status}/${scope}`).toBe("pending");
+    }
+  });
+
+  it("d) valor ajustado à mão: sai na nota de hospedagem, com a frase que explica", async () => {
+    state.tables.stay_charges = [charge("res-amount", ACCOUNT_A, { amount_cents: 2000 }), charge("res-items", ACCOUNT_B, { local_items: [] }),
+      charge("res-mixed", ACCOUNT_C, { amount_cents: 2000 }), charge("res-mixed", ACCOUNT_A)];
+    const result = await listReservationNotes(["res-amount", "res-items", "res-mixed"]);
+    for (const id of ["res-amount", "res-items"]) expect(result.notes.get(id)!.consumption).toEqual({ state: "included_in_lodging", ...NO_CONSUMPTION, count: 1,
+      includedInLodgingCount: 1, detail: "Valor ajustado à mão: sai na nota de hospedagem" });
+    // uma conta ajustada e outra normal: a normal continua pedindo a nota de consumo
+    expect(result.notes.get("res-mixed")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 2, pendingCount: 1, includedInLodgingCount: 1 });
+  });
+
+  it("conta aberta ou fechada sem pagamento: 'aguardando pagamento', igual ao painel da reserva", async () => {
+    state.unpaid = { state: "ready", bills: [unpaidBill("res-open", ACCOUNT_A, "open"), unpaidBill("res-closed", ACCOUNT_B, "closed_pending_payment"),
+      // conta aberta e vazia (toda suíte tem uma) não é consumo
+      unpaidBill("res-empty", ACCOUNT_C, "open", false)] };
+    // conta fechada já lançada na reserva: a nota de consumo espera o pagamento
+    state.tables.stay_charges = [charge("res-closed", ACCOUNT_B)];
+    const result = await listReservationNotes(["res-open", "res-closed", "res-empty"]);
+    expect(state.unpaidCalls).toEqual([["res-open", "res-closed", "res-empty"]]);
+    expect(result.notes.get("res-open")!.consumption).toEqual({ state: "awaiting_payment", ...NO_CONSUMPTION, count: 1, awaitingPaymentCount: 1 });
+    expect(result.notes.get("res-closed")!.consumption).toEqual({ state: "awaiting_payment", ...NO_CONSUMPTION, count: 1, awaitingPaymentCount: 1 });
+    expect(result.notes.get("res-empty")!.consumption).toEqual({ state: "not_applicable", ...NO_CONSUMPTION });
+    // sem ler o aplicativo não dá para dizer que não há conta aguardando pagamento: indisponível, nunca "não se aplica"
+    state.unpaid = { state: "unavailable", issue: "database_error" };
+    const partial = await listReservationNotes(["res-open", "res-closed"]);
+    expect(partial).toMatchObject({ consumptionAvailable: false, available: false, lodgingAvailable: true });
+    expect(partial.notes.get("res-open")!.consumption.state).toBe("unavailable");
+    // o que as cobranças já mostram continua visível
+    expect(partial.notes.get("res-closed")!.consumption.state).toBe("pending");
+  });
+
+  it("hospedagem: reserva futura, em andamento ou cancelada sem nota não aparece como pendente", async () => {
+    const stays = new Map([
+      ["res-future", { checkOutDate: "2099-01-10", checkOutTime: "12:00" }], ["res-past", { checkOutDate: "2026-01-10", checkOutTime: "12:00" }],
+      ["res-cancelled", { checkOutDate: "2026-01-10", cancelled: true }], ["res-issued-cancelled", { checkOutDate: "2026-01-10", cancelled: true }],
+      ["res-draft-future", { checkOutDate: "2099-01-10" }],
+    ]);
+    state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([
+      ["res-issued-cancelled", invoice("res-issued-cancelled", "issued")], ["res-draft-future", invoice("res-draft-future", "draft")]]) });
+    const result = await listReservationNotes([...stays.keys(), "res-unknown"], { stays });
+    expect(result.notes.get("res-future")!.lodging).toEqual({ state: "not_applicable", detail: "A nota de hospedagem só pode ser emitida depois do check-out" });
+    expect(result.notes.get("res-past")!.lodging).toEqual({ state: "pending" });
+    expect(result.notes.get("res-cancelled")!.lodging).toEqual({ state: "not_applicable", detail: "Reserva cancelada: não há nota de hospedagem a emitir" });
+    // nota que já existe nunca é escondida
+    expect(result.notes.get("res-issued-cancelled")!.lodging).toMatchObject({ state: "issued", status: "issued", number: "77" });
+    expect(result.notes.get("res-draft-future")!.lodging).toMatchObject({ state: "not_applicable", status: "draft" });
+    // sem o que a página sabe da estadia, vale o comportamento de antes
+    expect(result.notes.get("res-unknown")!.lodging).toEqual({ state: "pending" });
+  });
+
+  it("hospedagem: avisa quando a nota emitida ficou diferente do valor atual da reserva", async () => {
+    state.tables.stay_charges = [charge("res-total", ACCOUNT_A), charge("res-only", ACCOUNT_B)];
+    state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([
+      ["res-total", invoice("res-total", "issued", { scope: "total", amount_cents: 100000 })],
+      ["res-only", invoice("res-only", "issued", { scope: "lodging_only", amount_cents: 100000 })],
+      ["res-equal", invoice("res-equal", "issued", { scope: "lodging_only", amount_cents: 100000 })],
+      ["res-draft", invoice("res-draft", "draft", { amount_cents: 100000 })],
+    ]) });
+    // total da estadia hoje, já com todo o consumo ativo
+    const stayTotalCents = new Map([["res-total", 120000], ["res-only", 102500], ["res-equal", 100000], ["res-draft", 120000]]);
+    const result = await listReservationNotes(["res-total", "res-only", "res-equal", "res-draft", "res-none"], { stayTotalCents });
+    // nota antiga (com o consumo dentro) confere com tudo: entrou um extra de R$ 200 depois da emissão
+    expect(result.notes.get("res-total")!.lodging).toMatchObject({ state: "issued", amountCents: 100000, expectedAmountCents: 120000, amountMismatch: true });
+    // nota só de hospedagem não cobra o consumo que sai em nota de consumo: 102500 - 2500 = o valor emitido
+    expect(result.notes.get("res-only")!.lodging).toMatchObject({ expectedAmountCents: 100000, amountMismatch: false });
+    expect(result.notes.get("res-equal")!.lodging).toMatchObject({ amountMismatch: false });
+    // só nota emitida é comparada
+    expect(result.notes.get("res-draft")!.lodging).toMatchObject({ expectedAmountCents: 120000, amountMismatch: false });
+    // sem o total informado, nada é afirmado
+    const plain = await listReservationNotes(["res-total"]);
+    expect(plain.notes.get("res-total")!.lodging.amountMismatch).toBeUndefined();
   });
 
   it("lê em lote: uma consulta por tabela a cada 100 reservas, sem consulta por reserva", async () => {
@@ -238,14 +355,15 @@ describe("selos por reserva", () => {
     state.failing.add("nfce_documents");
     let result = await listReservationNotes(["res-1"]);
     expect(result).toMatchObject({ available: false, lodgingAvailable: true, consumptionAvailable: false });
-    expect(result.notes.get("res-1")).toEqual({ lodging: { state: "pending" }, consumption: { state: "unavailable", count: 0, issuedCount: 0, pendingCount: 0 } });
+    expect(result.notes.get("res-1")).toEqual({ lodging: { state: "pending" }, consumption: { state: "unavailable", ...NO_CONSUMPTION } });
 
     state.failing.clear();
     state.listInvoices.mockResolvedValue({ available: false, invoices: new Map() });
     result = await listReservationNotes(["res-1"]);
     expect(result).toMatchObject({ available: false, lodgingAvailable: false, consumptionAvailable: true });
     expect(result.notes.get("res-1")!.lodging).toEqual({ state: "unavailable" });
-    expect(result.notes.get("res-1")!.consumption.state).toBe("pending");
+    // sem saber da nota de hospedagem não dá para dizer se o consumo já saiu nela
+    expect(result.notes.get("res-1")!.consumption.state).toBe("unavailable");
 
     state.listInvoices.mockResolvedValue({ available: true, invoices: new Map() });
     vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "");

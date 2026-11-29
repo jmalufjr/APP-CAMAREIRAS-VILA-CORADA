@@ -60,6 +60,16 @@ export function groupNfceLines(lines: readonly RawNfceLine[]): Omit<NfcePreviewI
     .map((group, index) => ({ lineNumber: index + 1, ...group, totalCents: group.quantity * group.unitPriceCents }));
 }
 
+/**
+ * Separa as linhas de valor zero (cortesia) das cobradas. A nota não aceita item sem valor, então a cortesia fica
+ * de fora e a nota sai com os demais, renumerados. A soma não muda: linha de valor zero não soma nada.
+ */
+export function splitCourtesyItems(grouped: readonly Omit<NfcePreviewItem, "classification" | "blocks">[]) {
+  const charged = grouped.filter(item => item.unitPriceCents > 0).map((item, index) => ({ ...item, lineNumber: index + 1 }));
+  const courtesy = grouped.filter(item => item.unitPriceCents === 0).map(item => ({ description: item.description || "sem nome", quantity: item.quantity }));
+  return { charged, courtesy };
+}
+
 /** Classificação fiscal de um item pelo vínculo APROVADO do produto; sem vínculo válido, o item bloqueia a nota. */
 export function classifyNfceItem(item: Omit<NfcePreviewItem, "classification" | "blocks">, links: ReadonlyMap<string, ProductMapEntry>,
   catalog?: readonly AccountantCatalogProduct[]): NfcePreviewItem {

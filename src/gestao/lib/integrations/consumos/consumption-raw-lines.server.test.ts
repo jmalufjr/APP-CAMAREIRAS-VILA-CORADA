@@ -48,7 +48,7 @@ vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({ from: (tabl
 import type { MinibarRow, PoolbarRow } from "@/lib/room-bills";
 import type { BillRow } from "./consumos-direct-reader.server";
 import {
-  buildRawBill, listConsumptionBillIdsForReservation, listConsumptionProducts, readConsumptionBillVersion, readRawConsumptionBill,
+  buildRawBill, listConsumptionBillIdsForReservation, listConsumptionProducts, listUnpaidConsumptionBills, readConsumptionBillVersion, readRawConsumptionBill,
 } from "./consumption-raw-lines.server";
 
 const BILL = "11111111-1111-4111-8111-111111111111";
@@ -161,6 +161,46 @@ describe("raw consumption lines for the NFC-e", () => {
     state.bills = [bill(), bill({ id: OTHER_BILL }), bill({ id: "44444444-4444-4444-8444-444444444444", stays_reservation_id: "another-stay" })];
     expect(await listConsumptionBillIdsForReservation("stays-synthetic")).toEqual({ state: "ready", accountIds: [BILL, OTHER_BILL] });
     expect(await listConsumptionBillIdsForReservation("")).toEqual({ state: "ready", accountIds: [] });
+  });
+
+  it("lista em lote as contas ainda sem pagamento das reservas pedidas, dizendo se já têm consumo", async () => {
+    const CLOSED = "33333333-3333-4333-8333-333333333333";
+    const EMPTY = "44444444-4444-4444-8444-444444444444";
+    const CANCELLED_ONLY = "55555555-5555-4555-8555-555555555555";
+    state.bills = [
+      bill({ status: "aberta" }),                                                     // aberta, com frigobar e bar
+      bill({ id: CLOSED, status: "fechada", stays_reservation_id: "stays-other" }),   // fechada, com frigobar
+      bill({ id: EMPTY, status: "reaberta", stays_reservation_id: "stays-other" }),   // sem nenhum item
+      bill({ id: CANCELLED_ONLY, status: "aberta", stays_reservation_id: "stays-third" }), // só comanda cancelada
+      bill({ id: OTHER_BILL, status: "paga", stays_reservation_id: "stays-other" }),  // paga: não entra
+      bill({ id: "66666666-6666-4666-8666-666666666666", status: "aberta", stays_reservation_id: "stays-not-asked" }),
+      bill({ id: "77777777-7777-4777-8777-777777777777", status: "aberta", room_id: null }), // avulsa, sem suíte
+    ];
+    state.minibar = [minibar(BILL, WATER, "Água sem gás", 3, 5), minibar(CLOSED, WATER, "Água sem gás", 1, 5)];
+    state.poolbar = [poolbar(BILL, SNACK, "Bolinho", 1, 60), poolbar(CANCELLED_ONLY, SNACK, "Bolinho", 4, 60, "cancelada")];
+    const result = await listUnpaidConsumptionBills(["stays-synthetic", "stays-other", "stays-third", "stays-synthetic", ""]);
+    expect(result).toEqual({ state: "ready", bills: [
+      { accountId: BILL, staysReservationId: "stays-synthetic", status: "open", hasConsumption: true },
+      { accountId: CLOSED, staysReservationId: "stays-other", status: "closed_pending_payment", hasConsumption: true },
+      { accountId: EMPTY, staysReservationId: "stays-other", status: "open", hasConsumption: false },
+      { accountId: CANCELLED_ONLY, staysReservationId: "stays-third", status: "open", hasConsumption: false },
+    ] });
+    expect(await listUnpaidConsumptionBills([])).toEqual({ state: "ready", bills: [] });
+    expect(state.writes).toBe(0);
+  });
+
+  it("falha de leitura das contas sem pagamento nunca vira 'nenhuma conta'", async () => {
+    state.bills = [bill({ status: "aberta" })];
+    state.failing.add("room_bills");
+    expect(await listUnpaidConsumptionBills(["stays-synthetic"])).toEqual({ state: "unavailable", issue: "database_error" });
+    state.failing.clear(); state.failing.add("room_bill_minibar_items");
+    expect((await listUnpaidConsumptionBills(["stays-synthetic"])).state).toBe("unavailable");
+    state.failing.clear();
+    vi.stubEnv("SUPABASE_URL", "https://other.supabase.co");
+    expect(await listUnpaidConsumptionBills(["stays-synthetic"])).toEqual({ state: "unavailable", issue: "database_mismatch" });
+    vi.stubEnv("SUPABASE_URL", "https://example.supabase.co");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "");
+    expect(await listUnpaidConsumptionBills(["stays-synthetic"])).toEqual({ state: "unavailable", issue: "database_unconfigured" });
   });
 
   it("lists the real products of both menus, active or not", async () => {

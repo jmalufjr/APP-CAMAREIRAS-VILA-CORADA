@@ -32,6 +32,14 @@ describe("reservation notes route", () => {
     expect(await (await GET(request(), params)).json()).toMatchObject({ ok: true, canIssue: false, reference: "QA01" });
   });
 
+  it("o caminho do XML da nota de hospedagem só vai para quem é administrador da área fiscal", async () => {
+    const withXml = { ...panel, lodging: { state: "issued", pdfHref: "/gestao/api/reservations/invoices/inv-1/pdf", xmlHref: "/gestao/api/reservations/invoices/inv-1/xml" } };
+    mocks.panel.mockResolvedValue(withXml);
+    expect((await (await GET(request(), params)).json()).lodging).toEqual(withXml.lodging);
+    mocks.admin = false;
+    expect((await (await GET(request(), params)).json()).lodging).toEqual({ ...withXml.lodging, xmlHref: null });
+  });
+
   it("requires a session with access to reservations and reads nothing without it", async () => {
     mocks.session = false;
     const response = await GET(request(), params);

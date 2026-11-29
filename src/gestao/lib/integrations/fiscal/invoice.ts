@@ -1,3 +1,7 @@
+import {
+  isImportedConsumption, lodgingNoteAmount, nfceProductionActive, type ConsumptionRoutingContext, type RoutingCharge,
+} from "./consumption-note-routing";
+
 export type InvoiceState = "draft" | "submitting" | "unknown" | "rejected" | "issued" | "cancelled";
 export type InvoiceSummary = { id: string; reservation_external_id: string; status: InvoiceState; revision: number;
   amount_cents: number; number: string | null; scope: "total" | "lodging_only"; updated_at: string };
@@ -7,20 +11,30 @@ type InvoiceStay = {
   checkInDate: string; checkOutDate: string;
 };
 export type InvoiceScope = InvoiceSummary["scope"];
-type InvoiceCharge = { kind: string; source?: string; status: string; amountCents: number };
-/** Consumo importado do app (conta de frigobar e bar): sai em nota de consumo (NFC-e), nunca na nota de hospedagem. */
+type InvoiceCharge = RoutingCharge;
+/** Consumo importado do app (conta de frigobar e bar). Em qual nota ele sai é decidido por consumption-note-routing.ts. */
 export function isImportedConsumptionCharge(charge: Pick<InvoiceCharge, "kind" | "source">) {
-  return charge.kind === "consumption" && charge.source === "consumption_api";
+  return isImportedConsumption(charge);
 }
 /**
- * Valor da nota de hospedagem (NFS-e): hospedagem + extras + consumo lançado à mão (sem itens).
- * O consumo importado do app fica de fora, porque cada conta de consumo tem a sua própria nota (NFC-e).
- * stayTotalCents é o total da estadia já com todo o consumo ativo somado.
+ * Valor de uma nota de hospedagem (NFS-e) NOVA, pela regra única de consumption-note-routing.ts:
+ *  - nota de consumo ligada em produção: hospedagem + extras + consumo lançado à mão + consumo importado com valor
+ *    corrigido à mão; o restante do consumo importado sai em nota de consumo (scope "lodging_only");
+ *  - nota de consumo desligada ou em teste: tudo, como sempre foi (scope "total").
+ * stayTotalCents é o total da estadia já com todo o consumo ativo somado. importedConsumptionCents é o consumo que
+ * fica FORA desta nota. Sem routing, vale o que está configurado no servidor.
  */
-export function lodgingInvoiceAmount(stayTotalCents: number, charges: readonly InvoiceCharge[]) {
-  const importedConsumptionCents = charges.filter(charge => charge.status === "active" && isImportedConsumptionCharge(charge))
-    .reduce((sum, charge) => sum + charge.amountCents, 0);
-  return { scope: "lodging_only" as const, importedConsumptionCents, amountCents: stayTotalCents - importedConsumptionCents };
+export function lodgingInvoiceAmount(stayTotalCents: number, charges: readonly InvoiceCharge[],
+  routing: Pick<ConsumptionRoutingContext, "nfceProduction" | "liveNfceAccountIds"> = { nfceProduction: nfceProductionActive() }) {
+  const { scope, importedConsumptionCents, amountCents } = lodgingNoteAmount(stayTotalCents, charges, routing);
+  return { scope, importedConsumptionCents, amountCents };
+}
+/**
+ * A nota emitida ficou diferente do que a reserva cobra hoje? expectedCents é o valor que a nota deveria ter
+ * conforme o scope dela (lodgingNoteExpectedCents). Só nota emitida é comparada.
+ */
+export function lodgingInvoiceDiffers(invoice: Pick<InvoiceSummary, "status" | "amount_cents"> | null | undefined, expectedCents: number | null | undefined): boolean {
+  return !!invoice && invoice.status === "issued" && typeof expectedCents === "number" && Number(invoice.amount_cents) !== expectedCents;
 }
 /**
  * Uses the guest of the stay, never the optional invoice recipient.
@@ -77,5 +91,5 @@ export function invoiceLabel(invoice: InvoiceSummary | undefined, available = tr
     return expected !== undefined && Number(invoice.amount_cents) !== expected
       ? `NFS-e ${invoice.number} · conferir diferença` : `NFS-e ${invoice.number} emitida`;
   }
-  return { draft: "Nota preparada", submitting: "Emissão em consulta", unknown: "Emissão em consulta", rejected: "Nota rejeitada" }[invoice.status];
+  return { draft: "Nota preparada", submitting: "Emissão em consulta", unknown: "Emissão em consulta", rejected: "Nota recusada" }[invoice.status];
 }

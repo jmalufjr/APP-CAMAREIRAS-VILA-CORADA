@@ -2,18 +2,20 @@ import type { NfcePaymentInput } from "./types";
 
 /**
  * Forma de pagamento da conta (public.room_bills.payment_method) -> tPag da NF-e 4.00.
- * Mapa único do sistema (o serviço de emissão usa este mesmo): pix 17, crédito 03, débito 04, dinheiro 01,
- * boleto 15, transferência 18 (na tabela da NF-e, 16 é "Depósito bancário" e 18 é "Transferência bancária").
+ * MAPA ÚNICO DO SISTEMA (prévia, hash, XML e DANFE usam este mesmo). CONFIRMAR COM A CONTABILIDADE antes de
+ * ligar a produção:
+ *   pix 20 (PIX estático: a pousada usa um QR Code fixo, sem valor embutido; 17 é o PIX dinâmico, que ela não usa),
+ *   cartão de crédito 03, cartão de débito 04, dinheiro 01, boleto 15, transferência bancária 18
+ *   (na tabela da NF-e, 16 é "Depósito bancário" e 18 é "Transferência bancária").
  *
- * Cartão e PIX levam o grupo <card> com tpIntegra=2 (pagamento NÃO integrado ao sistema: a maquininha e o
- * PIX não conversam com este sistema), que dispensa CNPJ da credenciadora, bandeira e autorização. A regra
- * da NT 2020.006 (rejeição 391) cobra o grupo para 03, 04 e 17; mandar o grupo com tpIntegra=2 é aceito em
- * qualquer UF, não mandar pode ser rejeitado. Por isso o PIX segue a mesma regra do cartão.
+ * Cartão leva o grupo <card> com tpIntegra=2 (pagamento NÃO integrado ao sistema: a maquininha não conversa com
+ * este sistema), que dispensa CNPJ da credenciadora, bandeira e autorização. A regra da NT 2020.006 (rejeição 391)
+ * cobra o grupo para 03, 04 e 17. O PIX estático (20) não tem credenciadora nem maquininha e sai sem o grupo.
  */
 export type NfcePaymentMethod = "pix" | "cartao_credito" | "cartao_debito" | "dinheiro" | "boleto" | "transferencia_bancaria";
 
 export const NFCE_PAYMENT_BY_METHOD: Record<NfcePaymentMethod, { tPag: string; label: string; tpIntegra?: "2" }> = {
-  pix: { tPag: "17", label: "PIX", tpIntegra: "2" },
+  pix: { tPag: "20", label: "PIX" },
   cartao_credito: { tPag: "03", label: "Cartão de crédito", tpIntegra: "2" },
   cartao_debito: { tPag: "04", label: "Cartão de débito", tpIntegra: "2" },
   dinheiro: { tPag: "01", label: "Dinheiro" },
@@ -32,8 +34,8 @@ export function nfcePaymentInput(method: string | null | undefined, amountCents:
   return mapped ? { tPag: mapped.tPag, amountCents, ...(mapped.tpIntegra ? { tpIntegra: mapped.tpIntegra } : {}) } : null;
 }
 
-/** Formas que exigem o grupo <card>. 20 é o PIX estático do leiaute mais novo (NT 2023.004). */
-export const NFCE_CARD_GROUP_TPAG: ReadonlySet<string> = new Set(["03", "04", "17", "20"]);
+/** Formas que levam o grupo <card>: cartão e PIX dinâmico (17). O PIX estático (20, NT 2023.004) sai sem o grupo. */
+export const NFCE_CARD_GROUP_TPAG: ReadonlySet<string> = new Set(["03", "04", "17"]);
 
 /** tPag aceitos por este emissor. 90 (sem pagamento) e 99 (outros, que exige xPag) ficam de fora. */
 export const NFCE_SUPPORTED_TPAG: ReadonlySet<string> = new Set(["01", "02", "03", "04", "05", "10", "11", "12", "13", "15", "16", "17", "18", "19", "20"]);

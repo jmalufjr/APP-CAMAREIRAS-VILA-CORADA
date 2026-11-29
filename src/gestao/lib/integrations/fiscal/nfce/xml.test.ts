@@ -212,21 +212,27 @@ describe("XML da NFC-e (NF-e 4.00, modelo 65)", () => {
     expect(() => buildNfceXml(buildInput({ items: [{ ...waterItem, otherCents: -1 }] }))).toThrow("NFCE_ITEM_OTHER_INVALID");
   });
 
-  it("mapeia a forma de pagamento para tPag e põe o grupo card (tpIntegra=2) em cartão e PIX", () => {
+  it("mapeia a forma de pagamento para tPag (PIX estático = 20) e põe o grupo card (tpIntegra=2) só em cartão", () => {
     expect(Object.fromEntries(Object.entries(NFCE_PAYMENT_BY_METHOD).map(([method, value]) => [method, value.tPag]))).toEqual({
-      pix: "17", cartao_credito: "03", cartao_debito: "04", dinheiro: "01", boleto: "15", transferencia_bancaria: "18" });
+      pix: "20", cartao_credito: "03", cartao_debito: "04", dinheiro: "01", boleto: "15", transferencia_bancaria: "18" });
+    expect(Object.fromEntries(Object.entries(NFCE_PAYMENT_BY_METHOD).filter(([, value]) => value.tpIntegra).map(([method, value]) => [method, value.tpIntegra])))
+      .toEqual({ cartao_credito: "2", cartao_debito: "2" });
     expect(nfcePaymentForMethod("cheque")).toBeNull();
     expect(nfcePaymentForMethod(null)).toBeNull();
     expect(nfcePaymentForMethod("toString")).toBeNull();
-    expect(nfcePaymentInput("pix", 100)).toEqual({ tPag: "17", amountCents: 100, tpIntegra: "2" });
+    expect(nfcePaymentInput("pix", 100)).toEqual({ tPag: "20", amountCents: 100 });
+    expect(nfcePaymentInput("cartao_credito", 100)).toEqual({ tPag: "03", amountCents: 100, tpIntegra: "2" });
     expect(nfcePaymentInput("dinheiro", 100)).toEqual({ tPag: "01", amountCents: 100 });
+    expect(nfcePaymentLabel("20")).toBe("PIX");
     expect(nfcePaymentLabel("17")).toBe("PIX");
     expect(nfcePaymentLabel("03")).toBe("Cartão de crédito");
+    // PIX estático da pousada: sem credenciadora e sem maquininha, sai sem o grupo do cartão.
+    expect(buildNfceXml(buildInput({ payments: [nfcePaymentInput("pix", 16170)!] })).xml).toContain("<detPag><tPag>20</tPag><vPag>161.70</vPag></detPag>");
 
     for (const method of Object.keys(NFCE_PAYMENT_BY_METHOD)) {
       const payment = nfcePaymentInput(method, 16170)!;
       const detPag = path(parse(buildNfceXml(buildInput({ payments: [payment] })).xml), "infNFe/pag/detPag");
-      const card = ["pix", "cartao_credito", "cartao_debito"].includes(method);
+      const card = ["cartao_credito", "cartao_debito"].includes(method);
       expect(names(detPag), method).toEqual(card ? ["tPag", "vPag", "card"] : ["tPag", "vPag"]);
       expect(text(detPag, "tPag")).toBe(payment.tPag);
       expect(text(detPag, "vPag")).toBe("161.70");
@@ -235,7 +241,8 @@ describe("XML da NFC-e (NF-e 4.00, modelo 65)", () => {
         expect(text(detPag, "card/tpIntegra")).toBe("2");
       }
     }
-    // Sem tpIntegra informado, cartão e PIX continuam saindo com o grupo (2 = não integrado).
+    // Sem tpIntegra informado, cartão (e o PIX dinâmico, 17) continuam saindo com o grupo (2 = não integrado).
+    expect(buildNfceXml(buildInput({ payments: [{ tPag: "17", amountCents: 16170 }] })).xml).toContain("<detPag><tPag>17</tPag><vPag>161.70</vPag><card><tpIntegra>2</tpIntegra></card></detPag>");
     expect(buildNfceXml(buildInput({ payments: [{ tPag: "04", amountCents: 16170 }] })).xml).toContain("<detPag><tPag>04</tPag><vPag>161.70</vPag><card><tpIntegra>2</tpIntegra></card></detPag>");
     // Dois pagamentos que somam a nota.
     const split = path(parse(buildNfceXml(buildInput({ payments: [{ tPag: "01", amountCents: 6170 }, { tPag: "17", amountCents: 10000 }] })).xml), "infNFe/pag");

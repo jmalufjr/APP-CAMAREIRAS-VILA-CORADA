@@ -191,6 +191,53 @@ export async function listConsumptionBillIdsForReservation(staysReservationId: s
   }
 }
 
+export type UnpaidConsumptionBill = {
+  accountId: string;
+  staysReservationId: string;
+  status: "open" | "closed_pending_payment";
+  /** true quando a conta tem pelo menos um item lançado (frigobar ou comanda não cancelada). */
+  hasConsumption: boolean;
+};
+const UNPAID_CHUNK = 100;
+const UNPAID_MAX_BILLS = 1000;
+
+/**
+ * Contas ainda SEM pagamento (abertas ou fechadas) das reservas pedidas, em lote, dizendo se já têm consumo
+ * lançado. Serve aos selos das reservas ("Aguardando pagamento da conta"). Somente leitura.
+ * Lista cortada ou erro de leitura nunca vira "nenhuma conta": devolve unavailable.
+ */
+export async function listUnpaidConsumptionBills(staysReservationIds: readonly string[]): Promise<{ state: "ready"; bills: UnpaidConsumptionBill[] } | { state: "unavailable"; issue: string }> {
+  const ids = [...new Set(staysReservationIds.filter(id => typeof id === "string" && id.length > 0 && id.length <= 120))];
+  if (!ids.length) return { state: "ready", bills: [] };
+  try {
+    const client = directClient();
+    if (client === "mismatch") return { state: "unavailable", issue: "database_mismatch" };
+    if (!client) return { state: "unavailable", issue: "database_unconfigured" };
+    const rows: { id: string; status: string; stays_reservation_id: string }[] = [];
+    for (let start = 0; start < ids.length; start += UNPAID_CHUNK) {
+      const { data, error, count } = await client.from("room_bills").select("id, status, stays_reservation_id", { count: "exact" })
+        .in("stays_reservation_id", ids.slice(start, start + UNPAID_CHUNK)).neq("status", "paga").not("room_id", "is", null)
+        .order("id", { ascending: true }).limit(UNPAID_MAX_BILLS);
+      if (error || !Array.isArray(data) || typeof count !== "number") throw new ConsumptionReadError("database_error");
+      if (count !== data.length) throw new ConsumptionReadError("accounts_incomplete");
+      rows.push(...(data as unknown as { id: string; status: string; stays_reservation_id: string }[]));
+    }
+    const withConsumption = new Set<string>();
+    for (let start = 0; start < rows.length; start += UNPAID_CHUNK) {
+      const { minibar, poolbar } = await readItemRows(client, rows.slice(start, start + UNPAID_CHUNK).map(row => row.id));
+      for (const row of minibar) withConsumption.add(row.bill_id);
+      for (const row of poolbar) if (row.bar_comandas.status !== "cancelada") withConsumption.add(row.bar_comandas.bill_id);
+    }
+    return { state: "ready", bills: rows.filter(row => typeof row.id === "string" && typeof row.stays_reservation_id === "string").map(row => ({
+      accountId: row.id.toLowerCase(), staysReservationId: row.stays_reservation_id,
+      status: mapStatus(row.status) === "closed_pending_payment" ? "closed_pending_payment" as const : "open" as const,
+      hasConsumption: withConsumption.has(row.id),
+    })) };
+  } catch (error) {
+    return { state: "unavailable", issue: issueOf(error) };
+  }
+}
+
 /** Produtos reais do frigobar e do bar da piscina (ativos e inativos), para a tela de vínculos. */
 export async function listConsumptionProducts(): Promise<{ state: "ready"; products: ConsumptionProduct[] } | { state: "unavailable"; issue: string }> {
   try {

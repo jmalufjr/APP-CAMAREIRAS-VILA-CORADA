@@ -88,15 +88,15 @@ describe("serviço de emissão e núcleo da NFC-e juntos", () => {
     const sealed = sealedNfceItems(items.slice(0, 2), "excluded", 0);
     const amountCents = sealed.reduce((sum, item) => sum + item.totalCents, 0);
     const { emitter } = parseNfceEmitter(emitterJson, SYNTHETIC_CNPJ);
-    const expected: Record<string, string> = { pix: "17", cartao_credito: "03", cartao_debito: "04", dinheiro: "01", boleto: "15", transferencia_bancaria: "18" };
+    const expected: Record<string, string> = { pix: "20", cartao_credito: "03", cartao_debito: "04", dinheiro: "01", boleto: "15", transferencia_bancaria: "18" };
     for (const [method, tPag] of Object.entries(expected)) {
       const payment = nfcePayment(method);
       expect(payment.tPag, method).toBe(tPag);
       const { xml } = core.buildNfceXml({ environment: "production", emitter: emitter!, series: 1, number: 3, issuedAt: new Date("2026-11-29T15:00:00Z"),
         items: nfceItemInputs(sealed), payments: nfcePaymentInputs(payment, amountCents), qr: { version: "3", urlQr: URL_QR }, urlChave: URL_CHAVE });
       expect(xml, method).toContain(`<tPag>${tPag}</tPag>`);
-      // Cartão e PIX levam o grupo do pagamento não integrado; os demais não.
-      expect(xml.includes("<card><tpIntegra>2</tpIntegra></card>"), method).toBe(["pix", "cartao_credito", "cartao_debito"].includes(method));
+      // Só o cartão leva o grupo do pagamento não integrado; o PIX estático (QR fixo) e os demais não.
+      expect(xml.includes("<card><tpIntegra>2</tpIntegra></card>"), method).toBe(["cartao_credito", "cartao_debito"].includes(method));
     }
     for (const unknown of ["cheque", "constructor", "__proto__", "", null]) {
       const payment = nfcePayment(unknown);
