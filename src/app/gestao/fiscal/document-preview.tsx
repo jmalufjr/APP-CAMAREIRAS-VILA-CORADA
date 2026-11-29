@@ -7,17 +7,26 @@ import styles from "./fiscal.module.css";
 type PreviewState = "idle" | "loading" | "ready" | "error";
 const MAX_BYTES = 8 * 1024 * 1024;
 
+/** Aviso de quando o PDF não abre. Só fala em XML se a linha de onde veio tiver mesmo esse botão. */
+export function previewErrorText(xmlAvailable: boolean): string {
+  return xmlAvailable
+    ? "O PDF deste documento não está disponível agora. Feche e tente de novo; se continuar, use o botão “Baixar XML” da mesma linha."
+    : "O PDF deste documento não está disponível agora. Feche e tente de novo em alguns minutos.";
+}
+
 /**
  * Botão "Ver PDF" com janela de leitura. O arquivo é buscado com a sessão da pessoa, conferido (é mesmo um PDF,
  * dentro do tamanho) e só então mostrado; se a rota não tiver PDF para o documento, aparece um aviso simples.
  */
-export function DocumentPreview({ path, title, origin, label = "Ver PDF", fileName }: {
+export function DocumentPreview({ path, title, origin, label = "Ver PDF", fileName, xmlAvailable = false }: {
   /** Caminho da rota dentro da área, por exemplo "/api/fiscal/recebidas/<id>/pdf". */
   path: string;
   title: string;
   origin: string;
   label?: string;
   fileName?: string;
+  /** true só quando a mesma linha tem o botão "Baixar XML": aí o aviso de erro pode indicá-lo. */
+  xmlAvailable?: boolean;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -78,7 +87,7 @@ export function DocumentPreview({ path, title, origin, label = "Ver PDF", fileNa
       </div>
       <div className={styles.dialogFrame}>
         {state === "loading" ? <p role="status">Preparando o PDF…</p> : null}
-        {state === "error" ? <p role="alert">O PDF deste documento não está disponível agora. Feche e tente de novo; se continuar, baixe o XML.</p> : null}
+        {state === "error" ? <p role="alert">{previewErrorText(xmlAvailable)}</p> : null}
         {state === "ready" && pdfUrl ? <iframe title={`PDF: ${title}`} src={pdfUrl} /> : null}
       </div>
     </dialog>

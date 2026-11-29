@@ -2,11 +2,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { InvoiceSummary } from "@/gestao/lib/integrations/fiscal/invoice";
 import type { InvoiceArchiveEntry } from "@/gestao/lib/integrations/fiscal/invoice-archive";
-import type { NfceDocumentSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { NOTE_STATE_LABELS, type NfceDocumentSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
-import { consumptionRows, filterIssuedNotes, issuedPeriod, issuedTotals, lodgingRows, parseIssuedFilters } from "./issued-notes";
+import { previewErrorText } from "../document-preview";
+import { IssuedNoteRowView } from "./issued-note-row";
+import {
+  ISSUED_STATE_FILTERS, cancelBlockedText, consumptionRows, filterIssuedNotes, issuedPeriod, issuedRowView, issuedTotals, lodgingRows,
+  nfceRowActions, parseIssuedFilters, recipientText, searchesNames, type IssuedNoteRow,
+} from "./issued-notes";
 import { NfceActions } from "./nfce-actions";
 
 const invoice = (id: string, externalId: string, status: InvoiceSummary["status"], amount: number, number: string | null = null): InvoiceSummary =>
@@ -36,7 +41,8 @@ const rows = [
     nfce("doc-4", "cancelled", 5, { issuedAt: "2026-11-01T10:00:00Z", cancelledAt: "2026-11-02T10:00:00Z", cancellationReason: "CPF informado errado no caixa" }),
   ]),
 ];
-const everything = { kind: "" as const, state: "" as const, search: "", from: null, to: null };
+const everything = { kind: "" as const, state: "" as const, search: "", from: null, to: null, test: false };
+const GREEN = /data-tone="(success|ok)"/;
 
 describe("tabela única de notas emitidas", () => {
   it("junta hospedagem e consumo com tipo, número, data, reserva, valor e situação", () => {
@@ -49,6 +55,10 @@ describe("tabela única de notas emitidas", () => {
     expect(rows.find(row => row.key === "nfce:doc-2")?.detail).toBe("Produto sem classificação");
     expect(rows.find(row => row.key === "nfce:doc-4")).toMatchObject({ detail: "CPF informado errado no caixa", date: "2026-11-02T10:00:00Z" });
     expect(rows.find(row => row.number === "9" && row.kind === "nfse")?.current).toBe(false);
+    // Cada linha sabe de qual reserva é (para o nome do hóspede) e qual registro guarda a nota (para quem ela saiu).
+    expect(rows.find(row => row.key === "nfse:inv-1:11")).toMatchObject({ reservationExternalId: "ext-1", archiveEventId: 1, consumerIdentified: null });
+    expect(rows.find(row => row.key === "nfse:inv-2:aberta")).toMatchObject({ reservationExternalId: "ext-2", archiveEventId: null });
+    expect(rows.find(row => row.key === "nfce:doc-1")).toMatchObject({ reservationExternalId: "ext-1", archiveEventId: null, consumerIdentified: false });
   });
 
   it("ordena da mais recente para a mais antiga e filtra por tipo, situação, busca e período", () => {
@@ -65,6 +75,7 @@ describe("tabela única de notas emitidas", () => {
     expect(issuedTotals(rows)).toEqual({
       nfse: { issued: 1, issuedCents: 90000, cancelled: 1, attention: 1 },
       nfce: { issued: 1, issuedCents: 4500, cancelled: 1, attention: 2 },
+      test: 0,
     });
   });
 
@@ -76,33 +87,198 @@ describe("tabela única de notas emitidas", () => {
     expect(issuedPeriod("tudo", now)).toEqual({ key: "tudo", from: null, to: null });
     expect(issuedPeriod("ontem", now).key).toBe("");
     expect(parseIssuedFilters({ tipo: "nfce", estado: "rejeitada", q: " Res01 " }, { from: null, to: null }))
-      .toEqual({ kind: "nfce", state: "rejeitada", search: "res01", from: null, to: null });
-    expect(parseIssuedFilters({ tipo: "x", estado: "y" }, { from: null, to: null })).toMatchObject({ kind: "", state: "" });
+      .toEqual({ kind: "nfce", state: "rejeitada", search: "res01", from: null, to: null, test: false });
+    expect(parseIssuedFilters({ tipo: "x", estado: "y" }, { from: null, to: null })).toMatchObject({ kind: "", state: "", test: false });
+  });
+
+  it("o filtro de situação usa o mesmo nome que o selo da linha mostra", () => {
+    for (const item of ISSUED_STATE_FILTERS) if (item.state) expect(item.label, item.key).toBe(NOTE_STATE_LABELS[item.state]);
+    const filtered = filterIssuedNotes(rows, { ...everything, state: "rejeitada" });
+    const option = ISSUED_STATE_FILTERS.find(item => item.key === "rejeitada")!.label;
+    for (const row of filtered) expect(renderToStaticMarkup(<table><tbody><IssuedNoteRowView row={row} canWrite /></tbody></table>)).toContain(`>${option}<`);
+  });
+});
+
+describe("notas de teste (ambiente de teste da SEFAZ)", () => {
+  const testDocs = consumptionRows([
+    nfce("doc-t1", "issued", 3, { environment: "homologation", issuedAt: "2026-11-24T10:00:00Z", amountCents: 9900 }),
+    nfce("doc-t2", "rejected", 4, { environment: "homologation", rejectionMessage: "Rejeição de teste" }),
+    nfce("doc-t3", "cancelled", 2, { environment: "homologation", cancelledAt: "2026-11-20T10:00:00Z" }),
+  ]);
+  const mixed = [...rows, ...testDocs];
+
+  it("o ambiente gravado no documento decide: só produção é nota de verdade", () => {
+    expect(testDocs.every(row => row.test)).toBe(true);
+    expect(rows.every(row => !row.test)).toBe(true);
+    // Ambiente ausente ou desconhecido nunca vira nota de verdade.
+    expect(consumptionRows([nfce("doc-x", "issued", 1, { environment: undefined as unknown as "production" })])[0].test).toBe(true);
+  });
+
+  it("nunca aparece na lista de emitidas nem soma nos totais; fica só na aba Notas de teste", () => {
+    const main = filterIssuedNotes(mixed, everything);
+    expect(main.some(row => row.test)).toBe(false);
+    expect(filterIssuedNotes(mixed, { ...everything, state: "emitida" }).map(row => row.key)).toEqual(["nfce:doc-1", "nfse:inv-1:11"]);
+    expect(issuedTotals(mixed)).toEqual({
+      nfse: { issued: 1, issuedCents: 90000, cancelled: 1, attention: 1 },
+      nfce: { issued: 1, issuedCents: 4500, cancelled: 1, attention: 2 },
+      test: 3,
+    });
+    const tab = parseIssuedFilters({ ambiente: "teste", tipo: "nfse" }, { from: null, to: null });
+    expect(tab).toMatchObject({ test: true, kind: "nfce" });
+    expect(filterIssuedNotes(mixed, tab).map(row => row.key)).toEqual(["nfce:doc-t1", "nfce:doc-t2", "nfce:doc-t3"]);
+    expect(issuedTotals(filterIssuedNotes(mixed, tab))).toMatchObject({ nfce: { issued: 0, issuedCents: 0 }, test: 3 });
+  });
+
+  it("mostra Teste, nunca Emitida nem verde, com a situação por extenso", () => {
+    expect(issuedRowView(testDocs[0])).toEqual({ state: "test", detail: "Autorizada no ambiente de teste, sem valor fiscal" });
+    expect(issuedRowView(testDocs[1])).toEqual({ state: "test", detail: "Não foi aceita no ambiente de teste · Rejeição de teste" });
+    expect(issuedRowView(testDocs[2]).detail).toBe("Cancelada no ambiente de teste");
+    expect(issuedRowView(rows[3])).toEqual({ state: "issued", detail: null });
+    const html = renderToStaticMarkup(<table><tbody><IssuedNoteRowView row={testDocs[0]} canWrite issuing={{ enabled: true, environment: "homologation" }} /></tbody></table>);
+    expect(html).toContain(">Teste<");
+    expect(html).not.toMatch(GREEN);
+    expect(html).not.toContain(">Emitida<");
+    // As ações continuam valendo para o documento real (PDF, XML, cancelar), com o texto de teste.
+    expect(html).toContain("Nota de consumo nº 3 (teste)");
+    expect(html).toContain('download="nota-consumo-teste-3.xml"');
+    expect(html).toContain("nota de teste, sem valor fiscal");
+  });
+});
+
+describe("para quem a nota saiu e de qual hóspede é", () => {
+  const lodging = rows.find(row => row.key === "nfse:inv-1:11")!;
+  const named: IssuedNoteRow[] = [
+    { ...lodging, guestName: "Pessoa Teste", recipientName: "Empresa Sintética Ltda" },
+    { ...rows.find(row => row.key === "nfce:doc-1")!, guestName: "Outra Hóspede", consumerIdentified: true },
+    { ...rows.find(row => row.key === "nfse:inv-2:aberta")!, guestName: "Terceiro Hóspede" },
+  ];
+
+  it("a busca com letras procura no hóspede e em quem recebeu a nota, sem acento", () => {
+    expect(searchesNames("empresa")).toBe(true);
+    expect(searchesNames("0015")).toBe(false);
+    expect(filterIssuedNotes(named, { ...everything, search: "sintetica" }).map(row => row.key)).toEqual(["nfse:inv-1:11"]);
+    expect(filterIssuedNotes(named, { ...everything, search: "outra hospede" }).map(row => row.key)).toEqual(["nfce:doc-1"]);
+    expect(filterIssuedNotes(named, { ...everything, search: "hospede" }).map(row => row.key).sort()).toEqual(["nfce:doc-1", "nfse:inv-2:aberta"]);
+    expect(filterIssuedNotes(named, { ...everything, search: "ninguem" })).toEqual([]);
+  });
+
+  it("mostra o nome que está na nota ou se o consumidor foi identificado; nunca CPF ou CNPJ", () => {
+    expect(recipientText(named[0])).toBe("Empresa Sintética Ltda");
+    expect(recipientText({ ...lodging, recipientName: null })).toBe("Sem identificação de quem recebe");
+    // Sem leitura do arquivo da nota: indisponível, nunca "sem identificação".
+    expect(recipientText(lodging)).toBe("Nome indisponível agora");
+    expect(recipientText(named[1])).toBe("Consumidor identificado pelo CPF");
+    expect(recipientText(rows.find(row => row.key === "nfce:doc-1")!)).toBe("Consumidor sem identificação");
+    expect(recipientText(named[2])).toBe("—");
+    const html = renderToStaticMarkup(<table><tbody>{named.map(row => <IssuedNoteRowView key={row.key} row={row} canWrite />)}</tbody></table>);
+    expect(html).toContain("Empresa Sintética Ltda");
+    expect(html).toContain("Pessoa Teste");
+    expect(html).toContain('data-label="Para quem"');
+    expect(html).not.toMatch(/\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|CPF \d|CNPJ/);
+  });
+});
+
+describe("arquivos da nota de hospedagem", () => {
+  const lodging: IssuedNoteRow = { ...rows.find(row => row.key === "nfse:inv-1:11")!, guestName: "Pessoa Teste", recipientName: null };
+  const render = (row: IssuedNoteRow, canWrite: boolean) => renderToStaticMarkup(<table><tbody><IssuedNoteRowView row={row} canWrite={canWrite} /></tbody></table>);
+
+  it("administrador vê Baixar XML da nota em vigor, ao lado do PDF", () => {
+    const html = render(lodging, true);
+    expect(html).toContain("Ver PDF");
+    expect(html).toContain('href="/gestao/api/reservations/invoices/inv-1/xml?number=15"');
+    expect(html).toContain('download="nota-hospedagem-15.xml"');
+  });
+
+  it("quem só consulta, nota antiga da mesma reserva e nota sem arquivo não têm o botão", () => {
+    expect(render(lodging, false)).not.toContain("Baixar XML");
+    expect(render({ ...rows.find(row => row.number === "9" && row.kind === "nfse")! }, true)).not.toContain("Baixar XML");
+    const open = render(rows.find(row => row.key === "nfse:inv-2:aberta")!, true);
+    expect(open).not.toContain("Baixar XML");
+    expect(open).not.toContain("Ver PDF");
+    expect(open).toContain("Resolver na reserva");
+  });
+
+  it("o aviso de PDF indisponível só fala em XML quando a linha tem esse botão", () => {
+    expect(previewErrorText(false)).not.toMatch(/XML/);
+    expect(previewErrorText(true)).toContain("Baixar XML");
+    expect(render(lodging, false)).not.toMatch(/baixe o XML/i);
   });
 });
 
 describe("ações da nota de consumo", () => {
-  it("emitida: PDF, XML e cancelar com motivo", () => {
-    const html = renderToStaticMarkup(<NfceActions id="doc-1" number="7" state="issued" canWrite />);
+  const live = { enabled: true, environment: "production" as const };
+  const testing = { enabled: true, environment: "homologation" as const };
+  const off = { enabled: false, environment: "production" as const };
+  const issued = rows.find(row => row.key === "nfce:doc-1")!;
+  const [testIssued] = consumptionRows([nfce("doc-t9", "issued", 3, { environment: "homologation" })]);
+
+  it("emitida: PDF, XML, cancelar com motivo e consultar o resultado (para cancelamento que ficou sem resposta)", () => {
+    const actions = nfceRowActions(issued, live);
+    expect(actions).toEqual({ query: "confirm", cancel: "allowed" });
+    const html = renderToStaticMarkup(<NfceActions id="doc-1" number="7" state="issued" canWrite actions={actions} />);
     expect(html).toContain("Ver PDF");
     expect(html).toContain('href="/gestao/api/fiscal/nfce/doc-1/xml"');
     expect(html).toContain("Cancelar esta nota");
     expect(html).toContain("não pode ser desfeito");
-    expect(html).not.toContain("Consultar resposta");
+    expect(html).toMatch(/<button[^>]*>Consultar resultado<\/button>/);
+    expect(html).not.toMatch(/Emitir|Reenviar/);
   });
 
-  it("sem resposta: só consultar, nunca reenviar; recusada: nenhuma ação de arquivo", () => {
-    const waiting = renderToStaticMarkup(<NfceActions id="doc-3" number="9" state="processing" canWrite />);
-    expect(waiting).toContain("Consultar resposta");
-    expect(waiting).not.toContain("Baixar XML");
-    expect(waiting).not.toMatch(/Emitir|Reenviar/);
-    const rejected = renderToStaticMarkup(<NfceActions id="doc-2" number="8" state="rejected" canWrite />);
-    expect(rejected).not.toContain("Baixar XML");
-    expect(rejected).not.toContain("Consultar resposta");
+  it("cancelar exige a emissão ligada no mesmo ambiente da nota; senão não há botão e a linha diz o motivo", () => {
+    // Nota de verdade com o sistema em teste: nunca se oferece cancelar (seria um cancelamento real).
+    expect(nfceRowActions(issued, testing)).toEqual({ query: "confirm", cancel: "other_environment" });
+    const real = renderToStaticMarkup(<NfceActions id="doc-1" number="7" state="issued" canWrite actions={nfceRowActions(issued, testing)} />);
+    expect(real).not.toMatch(/>Cancelar<|Cancelar esta nota/);
+    expect(real).toContain("Cancelamento indisponível: o sistema está em ambiente de teste e esta nota tem valor fiscal.");
+    expect(real).toContain("Baixar XML");
+    // Nota de teste com o sistema emitindo de verdade.
+    expect(nfceRowActions(testIssued, live).cancel).toBe("other_environment");
+    expect(cancelBlockedText("other_environment", true)).toBe("Cancelamento indisponível: esta nota é de teste e o sistema está emitindo de verdade.");
+    expect(nfceRowActions(testIssued, testing).cancel).toBe("allowed");
+    // Chave desligada ou ambiente não informado: nem cancelar nem consulta de nota emitida.
+    for (const issuing of [off, { enabled: true, environment: null }, { enabled: false, environment: null }]) {
+      expect(nfceRowActions(issued, issuing)).toEqual({ query: null, cancel: "off" });
+    }
+    expect(cancelBlockedText("off", false)).toBe("Cancelamento indisponível: a emissão de notas de consumo está desligada.");
+    expect(cancelBlockedText("allowed", false)).toBeNull();
+    // Sem dizer o ambiente (padrão do componente e da linha), nada de cancelamento.
+    const bare = renderToStaticMarkup(<NfceActions id="doc-1" number="7" state="issued" canWrite />);
+    expect(bare).not.toMatch(/>Cancelar<|Cancelar esta nota/);
+    const row = renderToStaticMarkup(<table><tbody><IssuedNoteRowView row={issued} canWrite /></tbody></table>);
+    expect(row).not.toMatch(/>Cancelar<|Cancelar esta nota/);
+    expect(renderToStaticMarkup(<table><tbody><IssuedNoteRowView row={issued} canWrite issuing={live} /></tbody></table>)).toMatch(/<button[^>]*>Cancelar<\/button>/);
+  });
+
+  it("sem resposta: só consultar, nunca reenviar", () => {
+    const waiting = rows.find(row => row.key === "nfce:doc-3")!;
+    expect(nfceRowActions(waiting, live)).toEqual({ query: "answer", cancel: null });
+    // A consulta de nota sem resposta aparece mesmo com a chave desligada: o servidor responde com a frase certa.
+    expect(nfceRowActions(waiting, off).query).toBe("answer");
+    const html = renderToStaticMarkup(<NfceActions id="doc-3" number="9" state="processing" canWrite actions={nfceRowActions(waiting, live)} />);
+    expect(html).toMatch(/<button[^>]*>Consultar resultado<\/button>/);
+    expect(html).not.toContain("Baixar XML");
+    expect(html).not.toMatch(/Emitir|Reenviar|Cancelar/);
+  });
+
+  it("recusada: só oferece conferir a recusa quando a nota chegou a ser enviada e o número continua preso", () => {
+    const [stuck, released, neverSent] = consumptionRows([
+      nfce("doc-r1", "rejected", 12, { transmissionStartedAt: "2026-11-21T12:00:05Z" }),
+      nfce("doc-r2", "rejected", 13, { transmissionStartedAt: "2026-11-21T12:00:05Z", numberReleased: true }),
+      nfce("doc-r3", "rejected", 14),
+    ]);
+    expect([stuck.checkPending, released.checkPending, neverSent.checkPending]).toEqual([true, false, false]);
+    expect(nfceRowActions(stuck, live)).toEqual({ query: "rejection", cancel: null });
+    expect(nfceRowActions(released, live)).toEqual({ query: null, cancel: null });
+    expect(nfceRowActions(neverSent, live)).toEqual({ query: null, cancel: null });
+    const html = renderToStaticMarkup(<NfceActions id="doc-r1" number="12" state="rejected" canWrite actions={nfceRowActions(stuck, live)} />);
+    expect(html).toMatch(/<button[^>]*>Conferir a recusa na SEFAZ<\/button>/);
+    expect(html).not.toContain("Baixar XML");
+    expect(renderToStaticMarkup(<NfceActions id="doc-r2" number="13" state="rejected" canWrite actions={nfceRowActions(released, live)} />)).not.toMatch(/<button/);
   });
 
   it("sem acesso de administrador os botões de escrita ficam desligados", () => {
-    const html = renderToStaticMarkup(<NfceActions id="doc-1" number="7" state="issued" canWrite={false} />);
+    const html = renderToStaticMarkup(<NfceActions id="doc-1" number="7" state="issued" canWrite={false} actions={nfceRowActions(issued, live)} />);
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Cancelar<\/button>/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Consultar resultado<\/button>/);
   });
 });
