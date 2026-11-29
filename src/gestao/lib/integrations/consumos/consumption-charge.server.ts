@@ -54,7 +54,7 @@ export async function listPotentialConsumptionDuplicates(reservationIds: readonl
 /** Import is an explicit local billing action, never an external payment or Stays write. */
 export async function importConsumptionAccountCharge(reference: string, accountId: string,
   expectedVersion: number, expectedTotalCents: number, actor: string, reviewReason: string) {
-  if (process.env.CONSUMOS_CHARGE_IMPORT_ENABLED !== "true" || process.env.CONSUMOS_SOURCE !== "production")
+  if (process.env.CONSUMOS_CHARGE_IMPORT_ENABLED !== "true")
     throw new Error("CONSUMPTION_IMPORT_DISABLED");
   const [source, account, rooms] = await Promise.all([
     getStaysHospitalitySnapshot(), getConsumptionAccount(accountId), listConsumptionRooms(),

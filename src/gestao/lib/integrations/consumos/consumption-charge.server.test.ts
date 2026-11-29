@@ -21,7 +21,6 @@ describe("importação de uma conta na cobrança local", () => {
   beforeEach(() => {
     mock.snapshot.mockReset(); mock.account.mockReset(); mock.rooms.mockReset(); mock.rpc.mockReset();
     vi.stubEnv("CONSUMOS_CHARGE_IMPORT_ENABLED", "true");
-    vi.stubEnv("CONSUMOS_SOURCE", "production");
     vi.stubEnv("SUPABASE_URL", "https://synthetic.invalid");
     vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "synthetic-test-only");
     mock.snapshot.mockResolvedValue({ state: "connected", complete: true,

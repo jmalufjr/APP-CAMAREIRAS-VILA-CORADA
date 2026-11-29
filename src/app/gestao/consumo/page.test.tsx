@@ -40,19 +40,15 @@ describe("página de Consumo", () => {
     getStoredNames.mockResolvedValue(new Map());
   });
 
-  it("explica quando a homologação responde sem contas", async () => {
-    listAccounts.mockResolvedValue({ state: "ready", source: "homologation", accounts: [] });
+  it("não inventa contas nem fala em token quando a leitura direta falha", async () => {
+    listAccounts.mockResolvedValue({ state: "unavailable", source: "production", issue: "database_error" });
     const html = renderToStaticMarkup(await ConsumptionPage({ searchParams: Promise.resolve({}) }));
-    expect(html).toContain("Homologação sem contas de consumo");
-    expect(html).toContain("Os consumos reais não estão liberados");
-    expect(html).not.toContain("Consulta ainda não configurada");
-  });
-
-  it("não inventa contas quando faltam credenciais", async () => {
-    listAccounts.mockResolvedValue({ state: "unconfigured", source: "homologation" });
-    const html = renderToStaticMarkup(await ConsumptionPage({ searchParams: Promise.resolve({}) }));
-    expect(html).toContain("Consulta ainda não configurada");
+    expect(html).toContain("Não foi possível consultar os consumos");
+    expect(html).toContain("database_error");
     expect(html).not.toContain("Contas encontradas");
+    expect(html).not.toContain("não configurada");
+    expect(html).not.toContain("token");
+    expect(html).not.toContain("homologação");
   });
 
   it("identifica o retrato salvo e mantém validação no servidor ao salvar", async () => {
@@ -68,13 +64,12 @@ describe("página de Consumo", () => {
     listAccounts.mockResolvedValue({ state: "ready", source: "production", accounts: [] });
     const html = renderToStaticMarkup(await ConsumptionPage({ searchParams: Promise.resolve({}) }));
     expect(html).toContain("Origem em leitura · Dados reais");
-    expect(html).toContain("Produção sem contas de consumo");
-    expect(html).not.toContain("Os consumos reais não estão liberados");
+    expect(html).toContain("Nenhuma conta de consumo registrada");
+    expect(html).toContain("lidas direto do sistema da pousada");
+    expect(html).not.toContain("Dados sintéticos");
   });
 
-  it("inicia consultas independentes antes de a lista de contas terminar", async () => {
-    vi.stubEnv("CONSUMOS_SOURCE", "production");
-    vi.stubEnv("CONSUMOS_PRODUCTION_SERVICE_TOKEN", "synthetic-token");
+  it("inicia consultas independentes antes de a lista de contas terminar, sem depender de token", async () => {
     let finishAccounts!: (value: unknown) => void;
     listAccounts.mockReturnValue(new Promise(resolve => { finishAccounts = resolve; }));
     const rendering = ConsumptionPage({ searchParams: Promise.resolve({}) });

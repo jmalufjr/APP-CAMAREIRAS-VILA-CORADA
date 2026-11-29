@@ -128,21 +128,17 @@ function AccountCard({ account, review, readOnly }: { account: ConsumptionAccoun
 
 export default async function ConsumptionPage({ searchParams }: { searchParams: Promise<Filters> }) {
   // Stays can start while the complete saved account snapshot is read.
-  const prefetchProduction = process.env.CONSUMOS_SOURCE === "production"
-    && Boolean(process.env.CONSUMOS_PRODUCTION_SERVICE_TOKEN?.trim());
-  const staysPromise = prefetchProduction ? getStaysHospitalitySnapshotForPage() : Promise.resolve(null);
+  const staysPromise = getStaysHospitalitySnapshotForPage();
   const [dashboard, requested, cookieStore] = await Promise.all([getConsumptionDashboardSourceForPage(), searchParams, cookies()]);
   const { result, rooms } = dashboard;
   const readOnly = getBoundSessionIdentity(cookieStore.getAll())?.readOnly === true;
-  const isProduction = result.source === "production";
-  const sourceName = isProduction ? "produção" : "homologação";
+  const importEnabled = process.env.CONSUMOS_CHARGE_IMPORT_ENABLED === "true";
   const q = (requested.q ?? "").trim().slice(0, 60);
   const tab: ConsumptionTab = requested.tab === "closed" || requested.tab === "finalized" || requested.tab === "excluded" ? requested.tab : "open";
   const link = ["linked", "unlinked"].includes(requested.link ?? "") ? requested.link ?? "" : "";
   const accounts = result.state === "ready" ? result.accounts : [];
   const [stays, imported, local, exclusions] = await Promise.all([
-    accounts.length && result.source === "production"
-      ? prefetchProduction ? staysPromise : getStaysHospitalitySnapshotForPage() : Promise.resolve(null),
+    accounts.length ? staysPromise : staysPromise.then(() => null, () => null),
     result.state === "ready" ? listImportedConsumptionCharges(accounts.map(item => item.account_id))
       : Promise.resolve({ state: "unavailable" as const, charges: [] as ImportedConsumptionCharge[] }),
     result.state === "ready" ? listConsumptionReviews(accounts.map(item => item.account_id))
@@ -175,10 +171,10 @@ export default async function ConsumptionPage({ searchParams }: { searchParams: 
   const page = currentPage(requested.page, selectedAccounts.length);
   const visibleAccounts = selectedAccounts.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const reservationsById = new Map(stays?.state === "connected" ? stays.reservations.map(item => [item.externalId, item] as const) : []);
-  const sourceReady = dashboard.canOperate && result.state === "ready" && result.source === "production" && Boolean(rooms)
+  const sourceReady = dashboard.canOperate && result.state === "ready" && Boolean(rooms)
     && stays?.state === "connected" && stays.complete && imported.state === "connected"
     && local.state === "connected" && exclusions.state === "connected"
-    && process.env.CONSUMOS_CHARGE_IMPORT_ENABLED === "true";
+    && importEnabled;
   const neededReservationIds = new Set(visibleAccounts.flatMap(account => [
     account.reservation.stays_id,
     localByAccount.get(account.account_id)?.reservationExternalId,
@@ -230,20 +226,18 @@ export default async function ConsumptionPage({ searchParams }: { searchParams: 
   return <section className={styles.workspace}>
     <header className={styles.hero}>
       <div><p className={styles.kicker}>Hospedagem / Conferência</p><h1>Consumo</h1>
-        <p>Contas de frigobar e bar da piscina, consultadas no ambiente de {sourceName} do app de consumos.</p></div>
-      <span className={styles.environment}>Origem em leitura · {isProduction ? "Dados reais" : "Dados sintéticos"}</span>
+        <p>Contas de frigobar e bar da piscina, lidas direto do sistema da pousada.</p></div>
+      <span className={styles.environment}>Origem em leitura · Dados reais</span>
     </header>
     <div className={styles.syncLine}><ReservationAutoRefresh description="Contas e vínculos são conferidos a cada 60s" syncingLabel="Conferindo consumos…"/></div>
-    <ConsumptionAutoAssociation enabled={!readOnly && isProduction}/>
+    <ConsumptionAutoAssociation enabled={!readOnly && importEnabled}/>
     {dashboard.state === "stored" ? <p className={styles.reviewNotice} role="status">
       Dados salvos de {dashboard.observedAt ? dateTime(dashboard.observedAt) : "sincronização anterior"}.
       {dashboard.canOperate ? " Conferindo novidades em segundo plano; a origem será validada novamente ao salvar." : " Conferindo a origem; ações ficam pausadas até a próxima atualização."}
     </p> : null}
-    {result.state !== "ready" ? <section className={styles.emptyState} role="status" data-consumption-issue={result.state === "unavailable" ? result.issue : undefined}>
-      <h2>{result.state === "unconfigured" ? "Consulta ainda não configurada" : "Não foi possível consultar os consumos"}</h2>
-      <p>{result.state === "unconfigured"
-        ? isProduction ? "Falta configurar o token de serviço de produção no servidor. Nenhuma conta será exibida até a configuração." : "Falta configurar o token de serviço e o acesso à homologação no servidor. Nenhum dado demonstrativo foi inserido nesta página."
-        : `A consulta da ${sourceName} falhou ou veio incompleta. Nenhuma conta parcial será exibida; tente novamente mais tarde. Referência: ${result.issue}.`}</p>
+    {result.state !== "ready" ? <section className={styles.emptyState} role="status" data-consumption-issue={result.issue}>
+      <h2>Não foi possível consultar os consumos</h2>
+      <p>{`A leitura das contas falhou ou veio incompleta. Nenhuma conta parcial será exibida; tente novamente mais tarde. Referência: ${result.issue}.`}</p>
     </section> : <>
       <div className={styles.overview} aria-label="Resumo das contas de consumo">
         <div><span>Contas encontradas</span><strong>{accounts.length}</strong><small>Todos os estados</small></div>
@@ -278,9 +272,9 @@ export default async function ConsumptionPage({ searchParams }: { searchParams: 
             ? "Contas retiradas da operação local; o app de origem permanece intacto." : "Contas associadas à reserva ou fechadas sem valor. A associação não confirma pagamento."}
         accounts={selectedAccounts} page={page} filters={filters} tab={tab} reviews={reviews} readOnly={readOnly || !dashboard.canOperate}/>
         : <div className={styles.emptyState}>
-          <h3>{!classificationReady ? "Conferência indisponível" : accounts.length === 0 ? `${isProduction ? "Produção" : "Homologação"} sem contas de consumo` : "Nenhuma conta neste recorte"}</h3>
+          <h3>{!classificationReady ? "Conferência indisponível" : accounts.length === 0 ? "Nenhuma conta de consumo registrada" : "Nenhuma conta neste recorte"}</h3>
           <p>{!classificationReady ? "Tente novamente mais tarde; nenhuma conta será exibida em uma etapa possivelmente incorreta." : accounts.length === 0
-            ? isProduction ? "A API de produção respondeu normalmente, mas não retornou contas. Confirme no aplicativo de consumos se existem contas registradas." : "A API respondeu normalmente, mas esta base de testes ainda não contém contas. Os consumos reais não estão liberados para esta integração."
+            ? "A leitura funcionou, mas ainda não há contas de frigobar ou bar registradas no sistema."
             : "Altere os filtros para consultar outras contas."}</p>
         </div>}
     </>}

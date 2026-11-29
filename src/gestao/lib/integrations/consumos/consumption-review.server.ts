@@ -53,7 +53,7 @@ export async function listConsumptionExclusions(accountIds: readonly string[]) {
 export async function manageConsumptionAccount(input: { accountId: string;
   action: "dissociate" | "exclude" | "restore"; expectedReviewRevision: number;
   expectedExclusionRevision: number; actor: string }) {
-  if (process.env.CONSUMOS_SOURCE !== "production" || process.env.CONSUMOS_CHARGE_IMPORT_ENABLED !== "true")
+  if (process.env.CONSUMOS_CHARGE_IMPORT_ENABLED !== "true")
     throw new Error("CONSUMPTION_REVIEW_DISABLED");
   if (!/^[0-9a-f-]{36}$/i.test(input.accountId)
     || !Number.isSafeInteger(input.expectedReviewRevision) || input.expectedReviewRevision < 0
@@ -74,7 +74,7 @@ export async function changeConsumptionReview(input: {
   accountId: string; reference: string | null; action: "link" | "finalize" | "reopen";
   expectedRevision: number; expectedVersion: number; expectedTotalCents: number; actor: string;
 }) {
-  if (process.env.CONSUMOS_SOURCE !== "production" || process.env.CONSUMOS_CHARGE_IMPORT_ENABLED !== "true")
+  if (process.env.CONSUMOS_CHARGE_IMPORT_ENABLED !== "true")
     throw new Error("CONSUMPTION_REVIEW_DISABLED");
   if (!/^[0-9a-f-]{36}$/i.test(input.accountId) || !Number.isSafeInteger(input.expectedRevision)
     || input.expectedRevision < 0 || !Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 1

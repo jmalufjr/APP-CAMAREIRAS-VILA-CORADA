@@ -8,9 +8,9 @@ import { listConsumptionExclusions, listConsumptionReviews, changeConsumptionRev
 const BATCH_SIZE = 4;
 type SyncResult = { state: "ready" | "unavailable"; associated: number; remaining: number };
 
-/** Only exact Stays ID + verified room matches may create a local charge. Source APIs remain GET-only. */
+/** Only exact Stays ID + verified room matches may create a local charge. The source is read directly from the database and never written. */
 export async function syncConsumptionAssociations(): Promise<SyncResult> {
-  if (process.env.CONSUMOS_SOURCE !== "production" || process.env.CONSUMOS_CHARGE_IMPORT_ENABLED !== "true")
+  if (process.env.CONSUMOS_CHARGE_IMPORT_ENABLED !== "true")
     return { state: "unavailable", associated: 0, remaining: 0 };
   const [source, rooms, stays] = await Promise.all([
     listConsumptionAccounts(), listConsumptionRooms(), getStaysHospitalitySnapshot(),

@@ -20,7 +20,6 @@ const sourceAccount = (id: string, staysId: string | null, total = 1000) => ({
 
 beforeEach(() => {
   Object.values(mock).forEach(method => method.mockReset());
-  vi.stubEnv("CONSUMOS_SOURCE", "production");
   vi.stubEnv("CONSUMOS_CHARGE_IMPORT_ENABLED", "true");
   mock.rooms.mockResolvedValue([{ id: "room-1", number: "1", stays_listing_id: "listing-1" }]);
   mock.stays.mockResolvedValue({ state: "connected", complete: true,
