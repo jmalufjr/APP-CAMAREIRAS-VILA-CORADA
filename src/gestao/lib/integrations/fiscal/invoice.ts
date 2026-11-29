@@ -13,6 +13,20 @@ type InvoiceStay = {
 };
 export type InvoiceScope = InvoiceSummary["scope"];
 type InvoiceCharge = RoutingCharge;
+/**
+ * Data e hora em que a nota de hospedagem (NFS-e) foi emitida, para a tela mostrar "Emitida em": a "emissão da
+ * NFS-e" que está no XML guardado da própria nota (dhProc, a mesma do PDF). Sem o XML, vale o instante em que a
+ * emissão do número da nota foi registrada no histórico. null quando nenhum dos dois dá para ler.
+ */
+export function invoiceIssuedAt(noteXml: string | null | undefined, history: readonly { number?: unknown; status?: unknown; created_at?: unknown }[] | null | undefined,
+  number: string | null | undefined): string | null {
+  const readable = (value: unknown) => typeof value === "string" && value.length <= 40 && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value) && Number.isFinite(Date.parse(value)) ? value : null;
+  const fromNote = typeof noteXml === "string" ? readable(/<dhProc>\s*([^<\s]{16,40})\s*<\/dhProc>/.exec(noteXml)?.[1]) : null;
+  if (fromNote) return fromNote;
+  // O histórico vem da emissão mais recente para a mais antiga: vale a emissão do número que a nota tem hoje.
+  const event = number ? (history ?? []).find(entry => entry.status === "issued" && entry.number === number) : null;
+  return readable(event?.created_at);
+}
 /** Consumo importado do app (conta de frigobar e bar). Em qual nota ele sai é decidido por consumption-note-routing.ts. */
 export function isImportedConsumptionCharge(charge: Pick<InvoiceCharge, "kind" | "source">) {
   return isImportedConsumption(charge);

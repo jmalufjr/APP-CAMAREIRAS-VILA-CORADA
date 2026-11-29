@@ -1,5 +1,6 @@
 /**
- * Cliente identificado na nota de consumo (NFC-e): CPF ou CNPJ e, se a pessoa quiser, o nome. Tudo opcional.
+ * Cliente identificado na nota de consumo (NFC-e): CPF ou CNPJ e o nome. Tudo opcional, com uma exceção: com
+ * CNPJ o nome (razão social) é obrigatório, porque nota para empresa sem xNome não identifica quem recebe.
  * Puro (sem banco, sem rede, sem "server-only"): serve à prévia, à emissão, ao painel da reserva e aos testes.
  * O documento nunca entra em log nem em mensagem de erro: as frases daqui não repetem o que foi digitado.
  */
@@ -8,6 +9,8 @@ import { fiscalText } from "./nfce/text";
 import type { NfceSealedPayload } from "./nfce/types";
 import { formatTaxId, isValidCnpj, isValidCpf, maskTaxId, type TaxIdKind } from "./tax-id";
 
+/** Nota de consumo com CNPJ sem o nome da empresa: a frase da tela e da rota. */
+export const NFCE_CNPJ_NAME_REQUIRED = "Com CNPJ, escreva o nome da empresa. Ou apague o CNPJ.";
 /** Tamanho do nome na nota de consumo (xNome do leiaute da NF-e). */
 export const NFCE_CONSUMER_NAME_MIN = 2;
 export const NFCE_CONSUMER_NAME_MAX = 60;
@@ -59,6 +62,7 @@ export function parseNfceConsumer(input: NfceConsumerInput): NfceConsumer | null
     if (name) throw invalid("Para colocar o nome na nota, informe também o CPF ou CNPJ do cliente. Ou apague o nome.");
     return null;
   }
+  if (document.length === 14 && !name) throw invalid(NFCE_CNPJ_NAME_REQUIRED);
   return { kind: document.length === 14 ? "cnpj" : "cpf", document, name: name || null };
 }
 

@@ -64,6 +64,9 @@ const NOT_SENT_CODE = "NOT_SENT";
 const NOT_SENT_MESSAGE = "O servidor não conseguiu falar com a SEFAZ, então nada foi enviado. Veja em Fiscal > Situação se a conexão com a SEFAZ está funcionando e emita de novo.";
 /** Recusas transmitidas que fazem a série parar para uma pessoa decidir (igual ao banco). */
 const NUMBER_REVIEW_LIMIT = 3;
+/** Nota de consumo com CNPJ que não é enviada porque o próximo número já carrega recusa (ver a trava em issueNfce). */
+export const NFCE_CNPJ_HOLD_MESSAGE = "Nada foi enviado. A SEFAZ recusou a última nota de consumo, e outra recusa pode parar todas as notas de consumo. "
+  + "Emita esta nota sem CNPJ.";
 const STUCK_NUMBER_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 const NUMBER_TAKEN_MESSAGE = "A SEFAZ informou que já existe outra nota com este número. Nada foi emitido; a próxima tentativa usa outro número.";
 
@@ -537,6 +540,14 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
   try {
     // Número preso de nota recusada: tenta devolver à fila antes de gastar um número novo.
     await releaseStuckNumbers(db, property, configuration.environment, configuration.series, certificate, input.actor.trim());
+    // Trava do CNPJ. A SEFAZ pode não aceitar nota de consumo em nome de empresa, e cada recusa transmitida conta
+    // para o limite do número (3 recusas param TODAS as notas de consumo até alguém decidir). Enquanto o número que
+    // esta nota usaria já carrega alguma recusa, nota com CNPJ não é enviada: assim o CNPJ soma no máximo uma
+    // recusa por número e, sozinho, nunca para a série. Nota sem CNPJ segue exatamente como sempre.
+    if (consumer?.kind === "cnpj") {
+      const queued = await readQueuedNumber(db, property, configuration.environment, configuration.series).catch(() => { throw new NfceError("FISCAL_UNAVAILABLE"); });
+      if (queued && queued.counted.length > 0 && queued.counted.length < queued.limit) throw new NfceError("ISSUE_BLOCKED", { text: NFCE_CNPJ_HOLD_MESSAGE });
+    }
     // Camada 4a: reserva do número. A linha nasce "submitting", ainda sem nada transmitido.
     const snapshot: NfceReserveSnapshot = {
       account_id: accountId, reservation_external_id: preview.reservationExternalId, reservation_reference: preview.reservationReference,
@@ -816,6 +827,39 @@ export type NfceNumberReview = {
   rejections: { code: string | null; message: string | null; at: string }[];
 };
 
+type QueuedNumberRow = { number: number | string; number_released_at: string | null; transmission_started_at: string | null; rejection_code: string | null; rejection_message: string | null; updated_at: string };
+/**
+ * O próximo número que a reserva vai reaproveitar (o menor já devolvido à fila), com as recusas dele que contam para
+ * o limite (transmitidas, da mais recente para a mais antiga) e o limite de agora (3 mais as tentativas já liberadas).
+ * É a mesma conta que gestao.reserve_nfce_document faz. null = não há número na fila. Lança quando a leitura falha.
+ */
+async function readQueuedNumber(db: Db, property: string, environment: NfceEnvironment, series: number): Promise<{ number: number; counted: QueuedNumberRow[]; limit: number } | null> {
+  const [numbering, documents] = await Promise.all([
+    db.from("nfce_numbering").select("retired_numbers,retry_grants").eq("property_id", property).eq("environment", environment).eq("series", series).maybeSingle(),
+    db.from("nfce_documents").select("number,status,number_released_at,transmission_started_at,rejection_code,rejection_message,updated_at", { count: "exact" })
+      .eq("property_id", property).eq("environment", environment).eq("series", series).eq("status", "rejected").order("updated_at", { ascending: false }).limit(1000),
+  ]);
+  if (numbering.error || documents.error || !Array.isArray(documents.data) || documents.count !== documents.data.length) throw new Error("FISCAL_UNAVAILABLE");
+  if (!numbering.data) return null;
+  const retired = new Set((Array.isArray(numbering.data.retired_numbers) ? numbering.data.retired_numbers : []).map(Number));
+  const grants = (numbering.data.retry_grants && typeof numbering.data.retry_grants === "object" ? numbering.data.retry_grants : {}) as Record<string, unknown>;
+  const rows = documents.data as unknown as QueuedNumberRow[];
+  // Número com alguma recusa ainda presa não está na fila; o menor número livre é o que a reserva vai tentar.
+  const held = new Set(rows.filter(row => row.number_released_at === null).map(row => Number(row.number)));
+  const free = [...new Set(rows.filter(row => row.number_released_at !== null).map(row => Number(row.number)))]
+    .filter(number => !held.has(number) && !retired.has(number)).sort((a, b) => a - b);
+  const number = free[0];
+  if (number === undefined) return null;
+  // O mesmo número pode estar com nota viva (enviando, sem resposta ou emitida): aí não está na fila.
+  const live = await db.from("nfce_documents").select("id", { count: "exact", head: true }).eq("property_id", property).eq("environment", environment)
+    .eq("series", series).eq("number", number).is("number_released_at", null);
+  if (live.error || typeof live.count !== "number") throw new Error("FISCAL_UNAVAILABLE");
+  if (live.count > 0) return null;
+  const counted = rows.filter(row => Number(row.number) === number && row.number_released_at !== null && row.transmission_started_at !== null && row.rejection_code !== NOT_SENT_CODE);
+  const granted = Number(grants[String(number)]);
+  return { number, counted, limit: NUMBER_REVIEW_LIMIT + (Number.isSafeInteger(granted) && granted > 0 ? granted : 0) };
+}
+
 /**
  * O número que está parando a série configurada (recusado 3 vezes depois de transmitido), se houver. É a mesma
  * conta que gestao.reserve_nfce_document faz; aqui só para a tela de Situação mostrar e pedir a decisão.
@@ -829,33 +873,10 @@ export async function getNfceNumberReview(): Promise<{ available: boolean; revie
   const series = Number(seriesText);
   try {
     const { db, property } = await context();
-    const [numbering, documents] = await Promise.all([
-      db.from("nfce_numbering").select("retired_numbers,retry_grants").eq("property_id", property).eq("environment", environment).eq("series", series).maybeSingle(),
-      db.from("nfce_documents").select("number,status,number_released_at,transmission_started_at,rejection_code,rejection_message,updated_at", { count: "exact" })
-        .eq("property_id", property).eq("environment", environment).eq("series", series).eq("status", "rejected").order("updated_at", { ascending: false }).limit(1000),
-    ]);
-    if (numbering.error || documents.error || !Array.isArray(documents.data) || documents.count !== documents.data.length) throw new Error("FISCAL_UNAVAILABLE");
-    if (!numbering.data) return { available: true, review: null };
-    const retired = new Set((Array.isArray(numbering.data.retired_numbers) ? numbering.data.retired_numbers : []).map(Number));
-    const grants = (numbering.data.retry_grants && typeof numbering.data.retry_grants === "object" ? numbering.data.retry_grants : {}) as Record<string, unknown>;
-    type Row = { number: number | string; number_released_at: string | null; transmission_started_at: string | null; rejection_code: string | null; rejection_message: string | null; updated_at: string };
-    const rows = documents.data as unknown as Row[];
-    // Número com alguma recusa ainda presa não está na fila; o menor número livre é o que a reserva vai tentar.
-    const held = new Set(rows.filter(row => row.number_released_at === null).map(row => Number(row.number)));
-    const free = [...new Set(rows.filter(row => row.number_released_at !== null).map(row => Number(row.number)))]
-      .filter(number => !held.has(number) && !retired.has(number)).sort((a, b) => a - b);
-    const number = free[0];
-    if (number === undefined) return { available: true, review: null };
-    // O mesmo número pode estar com nota viva (enviando, sem resposta ou emitida): aí não está na fila.
-    const live = await db.from("nfce_documents").select("id", { count: "exact", head: true }).eq("property_id", property).eq("environment", environment)
-      .eq("series", series).eq("number", number).is("number_released_at", null);
-    if (live.error || typeof live.count !== "number") throw new Error("FISCAL_UNAVAILABLE");
-    if (live.count > 0) return { available: true, review: null };
-    const counted = rows.filter(row => Number(row.number) === number && row.number_released_at !== null && row.transmission_started_at !== null && row.rejection_code !== NOT_SENT_CODE);
-    const granted = Number(grants[String(number)]);
-    if (counted.length < NUMBER_REVIEW_LIMIT + (Number.isSafeInteger(granted) && granted > 0 ? granted : 0)) return { available: true, review: null };
-    return { available: true, review: { environment, series, number, attempts: counted.length,
-      rejections: counted.slice(0, 6).map(row => ({ code: row.rejection_code, message: row.rejection_message, at: row.updated_at })) } };
+    const queued = await readQueuedNumber(db, property, environment, series);
+    if (!queued || queued.counted.length < queued.limit) return { available: true, review: null };
+    return { available: true, review: { environment, series, number: queued.number, attempts: queued.counted.length,
+      rejections: queued.counted.slice(0, 6).map(row => ({ code: row.rejection_code, message: row.rejection_message, at: row.updated_at })) } };
   } catch {
     return { available: false, review: null };
   }

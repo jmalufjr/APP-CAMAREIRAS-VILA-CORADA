@@ -42,7 +42,8 @@ export type LodgingNoteCard = {
   available: boolean;
   state: NoteState;
   stateLabel: string;
-  invoice: { id: string; status: InvoiceState; revision: number; number: string | null; amountCents: number; scope: InvoiceScope } | null;
+  invoice: { id: string; status: InvoiceState; revision: number; number: string | null; amountCents: number; scope: InvoiceScope;
+    /** Data e hora da emissão da nota emitida (ou cancelada); null quando não dá para ler agora. */ issuedAt: string | null } | null;
   /** Valor da nota: o da nota já enviada, ou o que seria emitido agora. É o que a confirmação mostra e manda em expectedAmountCents. */
   amountCents: number | null;
   /**
@@ -209,7 +210,9 @@ async function lodgingCard(reference: string, externalId: string): Promise<Lodgi
     return {
       available: true, state, stateLabel: NOTE_STATE_LABELS[state],
       invoice: invoice ? { id: invoice.id, status: invoice.status, revision: invoice.revision, number: invoice.number,
-        amountCents: Number(invoice.amount_cents), scope: invoice.scope } : null,
+        amountCents: Number(invoice.amount_cents), scope: invoice.scope,
+        // "Emitida em", igual ao cartão da nota de consumo: só para nota emitida ou cancelada.
+        issuedAt: downloadable ? editor.issuedAt ?? null : null } : null,
       amountCents, breakdown,
       // Nota antiga (scope "total") já levou o consumo junto: para ela não há consumo "de fora".
       consumptionOutsideCents: sent && invoice!.scope === "total" ? 0 : current.importedConsumptionCents,
@@ -234,8 +237,9 @@ async function lodgingCard(reference: string, externalId: string): Promise<Lodgi
     : [{ code: "SOURCE_UNAVAILABLE", message: "Não foi possível conferir os valores desta reserva agora. Nenhuma emissão foi iniciada." }];
   return {
     available: store.available, state, stateLabel: NOTE_STATE_LABELS[state],
+    // Sem a leitura completa da nota (Stays fora do ar, reserva cancelada) a data da emissão não é lida: o cartão mostra só o número.
     invoice: invoice ? { id: invoice.id, status: invoice.status, revision: invoice.revision, number: invoice.number,
-      amountCents: Number(invoice.amount_cents), scope: invoice.scope } : null,
+      amountCents: Number(invoice.amount_cents), scope: invoice.scope, issuedAt: null } : null,
     amountCents: invoice ? Number(invoice.amount_cents) : null, breakdown: null, consumptionOutsideCents: null, includesConsumption: null, recipient: null,
     description: null, eligible: nothingToIssue ? false : null, configured, amountMismatch: false, currentAmountCents: null,
     blocks, manageHref, pdfHref: downloadable ? pdfHref(invoice!.id) : null, xmlHref: downloadable ? xmlHref(invoice!.id) : null,

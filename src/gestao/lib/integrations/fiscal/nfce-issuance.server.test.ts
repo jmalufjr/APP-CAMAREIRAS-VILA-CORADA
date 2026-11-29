@@ -7,6 +7,8 @@ const state = vi.hoisted(() => ({
   docs: [] as Record<string, unknown>[],
   events: [] as { id: string; status: string; revision: number }[],
   lastNumber: 0,
+  /** A leitura do contador da série (gestao.nfce_numbering) falha. */
+  numberingUnavailable: false,
   failRpc: null as null | ((name: string, args: Record<string, unknown>) => string | null),
   bill: null as Record<string, unknown> | null,
   billUnavailable: false,
@@ -161,15 +163,18 @@ vi.mock("@supabase/supabase-js", () => {
         limit: (value: number) => { maximum = value; return query; },
         single: async () => table === "properties" ? { data: { id: "property-synthetic" }, error: null } : { data: null, error: { message: "unexpected" } },
         maybeSingle: async () => {
+          // contador da série (números pulados e tentativas liberadas): lido só pela trava do CNPJ
+          if (table === "nfce_numbering") return state.numberingUnavailable ? { data: null, error: { message: "synthetic failure" } }
+            : { data: { retired_numbers: [], retry_grants: {} }, error: null };
           if (table !== "nfce_documents") return { data: null, error: { message: "unexpected" } };
           const found = state.docs.find(doc => filters.every(filter => filter(doc)));
           return { data: found ? structuredClone(found) : null, error: null };
         },
         // lista (notas recusadas com número ainda preso), da mais antiga para a mais recente
-        then: (resolve: (value: { data: Row[] | null; error: { message: string } | null }) => unknown) => {
+        then: (resolve: (value: { data: Row[] | null; error: { message: string } | null; count?: number }) => unknown) => {
           if (table !== "nfce_documents") return Promise.resolve({ data: null, error: { message: "unexpected" } }).then(resolve);
           const rows = state.docs.filter(doc => filters.every(filter => filter(doc))).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-          return Promise.resolve({ data: structuredClone(maximum === null ? rows : rows.slice(0, maximum)), error: null }).then(resolve);
+          return Promise.resolve({ data: structuredClone(maximum === null ? rows : rows.slice(0, maximum)), error: null, count: rows.length }).then(resolve);
         },
       };
       return query;
@@ -254,7 +259,7 @@ const sealed = (index = 0) => unsealNfcePayload(structuredClone(doc(index)) as n
 const code = async (promise: Promise<unknown>) => promise.then(() => "resolved", error => error instanceof NfceError ? error.code : `unexpected:${String(error)}`);
 
 beforeEach(() => {
-  state.docs = []; state.events = []; state.lastNumber = 0; state.failRpc = null; state.billUnavailable = false; state.beforeRecheck = null;
+  state.docs = []; state.events = []; state.lastNumber = 0; state.numberingUnavailable = false; state.failRpc = null; state.billUnavailable = false; state.beforeRecheck = null;
   state.linksAvailable = true; state.reviews = []; state.exclusions = []; state.clock = 0;
   state.invoices = { available: true, invoices: new Map() }; state.invoiceReads = 0;
   state.links = [link("minibar", WATER, 7), link("pool_bar", SNACK, 12), link("pool_bar", DOUBT, 22)];
@@ -1253,5 +1258,76 @@ describe("NFC-e com o cliente identificado: CPF ou CNPJ e nome (tudo opcional)",
     expect(state.core.buildNfceXml).toHaveBeenCalledTimes(1);
     expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
     expect(state.docs).toHaveLength(1);
+  });
+});
+
+describe("trava do CNPJ na nota de consumo: recusa de nota com CNPJ nunca para as notas de consumo", () => {
+  const CNPJ = "11444777000161";
+  const COMPANY = "EMPRESA SINTETICA LTDA";
+  const request = (index: number) => `aaaaaaaa-0000-4000-8000-00000000000${index}`;
+  const refusal = { outcome: "rejected", statusCode: "999", message: "Rejeição sintética do destinatário", responseXml: "<r>999</r>" };
+  const failure = (extra: Row, requestId: string) => issue(requestId, extra).then(() => "emitiu", error => nfceErrorMessage(error));
+  beforeEach(() => {
+    state.numberingUnavailable = false;
+    state.core.queryNfceProtocol.mockResolvedValue({ outcome: "absent", statusCode: "217", message: "não consta", responseXml: "<q/>" });
+  });
+
+  it("O CASO DO DONO: a SEFAZ recusa a nota com CNPJ; insistir com o CNPJ não envia mais nada, e a nota sem CNPJ sai com o mesmo número", async () => {
+    state.core.authorizeNfce.mockResolvedValueOnce(refusal);
+    expect(await issue(request(1), { consumerDocument: CNPJ, consumerName: COMPANY }))
+      .toMatchObject({ outcome: "rejected", document: { number: 1, numberReleased: true, rejectionCode: "999" } });
+    // segunda e terceira tentativas com o mesmo CNPJ: nada é reservado, montado nem enviado, e a frase diz o que fazer
+    for (const index of [2, 3, 4]) {
+      expect(await failure({ consumerDocument: CNPJ, consumerName: COMPANY }, request(index))).toEqual({ code: "ISSUE_BLOCKED",
+        message: "Nada foi enviado. A SEFAZ recusou a última nota de consumo, e outra recusa pode parar todas as notas de consumo. Emita esta nota sem CNPJ." });
+    }
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+    expect(state.docs).toHaveLength(1);
+    // a frase não repete o documento
+    expect(JSON.stringify(await failure({ consumerDocument: CNPJ, consumerName: COMPANY }, request(5)))).not.toContain(CNPJ);
+    // sem CNPJ (ou com CPF) a nota segue como sempre, reaproveita o número 1 e a série não para
+    expect(await issue(request(6), { consumerDocument: CPF })).toMatchObject({ outcome: "issued", document: { number: 1, consumerIdentified: true } });
+    expect(state.lastNumber).toBe(1);
+  });
+
+  it("depois que o número recusado é usado por uma nota aceita, o CNPJ volta a poder ser tentado em outra conta", async () => {
+    state.core.authorizeNfce.mockResolvedValueOnce(refusal);
+    await issue(request(1), { consumerDocument: CNPJ, consumerName: COMPANY });
+    expect(await issue(request(2))).toMatchObject({ outcome: "issued", document: { number: 1 } });
+    // outra conta de consumo, com CNPJ: a fila de números está vazia, então a nota é enviada
+    const OTHER_ACCOUNT = "22222222-2222-4222-8222-222222222222";
+    setBill({ accountId: OTHER_ACCOUNT });
+    state.charges = state.charges.map(charge => ({ ...charge, accountId: OTHER_ACCOUNT }));
+    expect(await issueNfce({ accountId: OTHER_ACCOUNT, requestId: request(3), actor: "synthetic-admin", consumerDocument: CNPJ, consumerName: COMPANY }))
+      .toMatchObject({ outcome: "issued", document: { number: 2, consumerIdentified: true } });
+  });
+
+  it("recusa de nota SEM CNPJ também segura o CNPJ seguinte (o número já carrega uma recusa); nota sem CNPJ nunca passa pela trava", async () => {
+    state.core.authorizeNfce.mockResolvedValueOnce(refusal).mockResolvedValueOnce(refusal);
+    await issue(request(1));
+    expect(await failure({ consumerDocument: CNPJ, consumerName: COMPANY }, request(2))).toMatchObject({ code: "ISSUE_BLOCKED", message: expect.stringContaining("Emita esta nota sem CNPJ.") });
+    // a nota sem CNPJ continua indo até o limite de sempre, mesmo com a leitura do contador da série fora do ar
+    state.numberingUnavailable = true;
+    expect(await issue(request(3), { consumerDocument: CPF })).toMatchObject({ outcome: "rejected", document: { number: 1 } });
+    expect(await issue(request(4))).toMatchObject({ outcome: "issued", document: { number: 1 } });
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(3);
+  });
+
+  it("tentativa que nem saiu do servidor não conta: o CNPJ pode ser tentado de novo; sem conseguir ler a fila, nota com CNPJ não é enviada", async () => {
+    state.core.authorizeNfce.mockResolvedValueOnce({ outcome: "unknown", reason: "network", statusCode: null, message: "x", responseXml: null, notSent: true });
+    expect(await issue(request(1), { consumerDocument: CNPJ, consumerName: COMPANY })).toMatchObject({ outcome: "rejected", document: { rejectionCode: "NOT_SENT", numberReleased: true } });
+    state.numberingUnavailable = true;
+    expect(await failure({ consumerDocument: CNPJ, consumerName: COMPANY }, request(2))).toMatchObject({ code: "FISCAL_UNAVAILABLE" });
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+    state.numberingUnavailable = false;
+    expect(await issue(request(3), { consumerDocument: CNPJ, consumerName: COMPANY })).toMatchObject({ outcome: "issued", document: { number: 1, consumerIdentified: true } });
+  });
+
+  it("com o número já parado por 3 recusas, vale a frase da revisão do número, com ou sem CNPJ", async () => {
+    state.core.authorizeNfce.mockResolvedValueOnce(refusal).mockResolvedValueOnce(refusal).mockResolvedValueOnce(refusal);
+    for (const index of [1, 2, 3]) await issue(request(index));
+    expect(await failure({ consumerDocument: CNPJ, consumerName: COMPANY }, request(4))).toMatchObject({ code: "NUMBER_REVIEW" });
+    expect(await failure({}, request(5))).toMatchObject({ code: "NUMBER_REVIEW" });
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(3);
   });
 });

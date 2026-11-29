@@ -109,8 +109,9 @@ function paymentXml(payment: NfcePaymentInput): string {
 
 /**
  * <dest> da NFC-e: o cliente que pediu CPF ou CNPJ na nota. Sem documento, não existe <dest> (nota sem identificação).
- * Ordem do leiaute NF-e 4.00: CNPJ ou CPF, xNome (opcional), indIEDest. indIEDest=9 = não contribuinte, o único
- * valor que a NFC-e aceita, também para empresa. Em homologação o nome é sempre o texto oficial do ambiente de teste.
+ * Ordem do leiaute NF-e 4.00: CNPJ ou CPF, xNome, indIEDest. indIEDest=9 = não contribuinte, o único valor que a
+ * NFC-e aceita, também para empresa. xNome é opcional com CPF e obrigatório com CNPJ (nota para empresa sem a razão
+ * social não é montada). Em homologação o nome é sempre o texto oficial do ambiente de teste.
  */
 function recipientXml(input: Pick<NfceBuildInput, "consumerCpf" | "consumerDocument" | "consumerName">, homologation: boolean): string {
   const blank = (value: unknown) => value === undefined || value === null || value === "";
@@ -130,6 +131,7 @@ function recipientXml(input: Pick<NfceBuildInput, "consumerCpf" | "consumerDocum
   }
   if (document === null) return "";
   const xNome = homologation ? HOMOLOGATION_RECIPIENT_TEXT : name;
+  if (document.length === 14 && !xNome) throw new Error("NFCE_CONSUMER_NAME_REQUIRED");
   return `<dest>${document.length === 14 ? `<CNPJ>${document}</CNPJ>` : `<CPF>${document}</CPF>`}${xNome ? tag("xNome", xNome) : ""}<indIEDest>9</indIEDest></dest>`;
 }
 

@@ -6,7 +6,7 @@ import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server"
 import { listStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
 import type { InvoiceSummary, Recipient } from "./invoice";
-import { invoiceCheckoutPassed, invoiceServiceDescription, isImportedConsumptionCharge } from "./invoice";
+import { invoiceCheckoutPassed, invoiceIssuedAt, invoiceServiceDescription, isImportedConsumptionCharge } from "./invoice";
 import { consumptionChargeAccountId, lodgingNoteAmount, lodgingNoteExpectedCents, nfceProductionActive } from "./consumption-note-routing";
 import { lodgingAmountFacts, readConsumptionBillFacts } from "./consumption-bill-facts.server";
 import { parseInvoiceParticipants, type InvoiceParticipants } from "./invoice-participants";
@@ -138,6 +138,8 @@ export async function getInvoiceEditor(reference: string) {
     recipient:payload ? payload.recipient : {document:"",name:"",email:""}, changed:!!row && ["draft","rejected"].includes(row.status) && (row.snapshot_hash!==current.hash || row.scope!==current.scope),history:history?.data??[],
     // Texto do serviço: o da nota já gravada ou, antes disso, o que seria emitido agora.
     description:payload?.description ?? current.description,
+    // Data e hora da emissão da nota já emitida (ou cancelada), para o cartão da reserva mostrar "Emitida em".
+    issuedAt:row && (row.status==="issued" || row.status==="cancelled") ? invoiceIssuedAt(payload?.note?.xml,history?.data,row.number) : null,
     // Valor que a nota JÁ GRAVADA deveria ter hoje, conforme o scope dela (para o aviso de diferença).
     expectedCents:row ? lodgingNoteExpectedCents(row.scope,current.financial.summary.totalCents,current.charges,current.liveNfceAccountIds,current.amountFacts) : current.amountCents};
 }

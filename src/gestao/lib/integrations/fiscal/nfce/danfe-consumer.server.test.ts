@@ -83,8 +83,9 @@ describe("PDF do DANFE: bloco do consumidor", () => {
     expect(cpfAt).toBeGreaterThan(-1);
     // logo depois vem a identificação da nota, não um nome
     expect(onlyCpf[cpfAt + 1]).toBe("NFC-e nº 000000007 · Série 001");
-    const onlyCnpj = await pdfLines(await renderDanfeNfcePdf(authorizedProc({ ...production, consumerDocument: OTHER_SYNTHETIC_CNPJ }).nfeProc));
-    expect(onlyCnpj[onlyCnpj.indexOf("CONSUMIDOR - CNPJ 11.444.777/0001-61") + 1]).toBe("NFC-e nº 000000007 · Série 001");
+    // com CNPJ o nome da empresa é obrigatório: ele vem logo abaixo do documento
+    const company = await pdfLines(await renderDanfeNfcePdf(authorizedProc({ ...production, consumerDocument: OTHER_SYNTHETIC_CNPJ, consumerName: COMPANY }).nfeProc));
+    expect(company[company.indexOf("CONSUMIDOR - CNPJ 11.444.777/0001-61") + 1]).toBe(COMPANY);
   });
 
   it("nota sem cliente continua com o bloco de sempre, e o PDF com e sem o cliente só difere nesse bloco", async () => {

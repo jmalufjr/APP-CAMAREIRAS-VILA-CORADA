@@ -23,7 +23,11 @@ async function answer(value: unknown, reference: unknown) {
 /**
  * Confere um CPF ou CNPJ e já traz o que dá para preencher, para as duas notas (hospedagem e consumo).
  *
- *   GET /gestao/api/fiscal/documento?valor=<11 ou 14 números>&reserva=<código da reserva, opcional>
+ *   POST /gestao/api/fiscal/documento  { valor: <11 ou 14 números>, reserva?: <código da reserva> }
+ *
+ * Só POST, com o número no CORPO do pedido: CPF nunca vai no endereço, porque o endereço fica no histórico do
+ * navegador e nos registros de acesso da hospedagem. Não existe GET (o Next responde 405 sozinho).
+ * Exige que o pedido venha da própria área (mesma origem).
  *
  * Só administrador logado com acesso à área fiscal (as mesmas camadas das outras rotas fiscais); sem cache.
  * 200 { ok:true, kind:"cpf"|"cnpj", valid, formatted, name, tradeName, registrationStatus, registrationOk, address,
@@ -34,17 +38,6 @@ async function answer(value: unknown, reference: unknown) {
  * hóspede da reserva informada (source "reserva"). CNPJ: dígitos conferidos aqui e dados públicos da empresa buscados
  * na Receita (source "receita"); se a busca falhar ou demorar, a resposta vem válida e sem os dados, com a frase
  * "Não foi possível buscar os dados agora. Preencha o nome e siga." Nenhuma emissão depende desta rota.
- */
-export async function GET(request: NextRequest) {
-  const access = await fiscalAdmin(request, { write: false });
-  if ("denied" in access) return access.denied;
-  const query = request.nextUrl.searchParams;
-  return answer(query.get("valor"), query.get("reserva"));
-}
-
-/**
- * A mesma consulta com o documento no CORPO do pedido ({ valor, reserva? }) em vez de no endereço: assim o CPF não
- * fica no histórico de endereços do servidor. Exige que o pedido venha da própria área (mesma origem).
  */
 export async function POST(request: NextRequest) {
   const access = await fiscalAdmin(request, { write: true });

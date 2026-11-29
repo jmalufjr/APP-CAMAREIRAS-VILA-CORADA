@@ -59,10 +59,17 @@ describe("<dest> com CPF", () => {
 });
 
 describe("<dest> com CNPJ", () => {
-  it("só o CNPJ: <CNPJ> e <indIEDest>=9 (a nota de consumo não aceita outro), sem <CPF> e sem inscrição estadual", () => {
-    const root = info({ ...production, consumerDocument: OTHER_SYNTHETIC_CNPJ });
+  it("CNPJ: <CNPJ>, <xNome> e <indIEDest>=9 (a nota de consumo não aceita outro), sem <CPF> e sem inscrição estadual", () => {
+    const root = info({ ...production, consumerDocument: OTHER_SYNTHETIC_CNPJ, consumerName: COMPANY });
     expect(names(root)).toEqual(["ide", "emit", "dest", "det", "det", "det", "total", "transp", "pag"]);
-    expect(pairs(child(root, "dest"))).toEqual([["CNPJ", OTHER_SYNTHETIC_CNPJ], ["indIEDest", "9"]]);
+    expect(pairs(child(root, "dest"))).toEqual([["CNPJ", OTHER_SYNTHETIC_CNPJ], ["xNome", COMPANY], ["indIEDest", "9"]]);
+    expect(kids(child(root, "dest")).map(node => node.localName)).not.toContain("IE");
+  });
+
+  it("CNPJ sem o nome da empresa: nada é montado (com CNPJ, xNome é obrigatório)", () => {
+    for (const empty of [undefined, null, ""]) {
+      expect(() => buildNfceXml(buildInput({ ...production, consumerDocument: OTHER_SYNTHETIC_CNPJ, consumerName: empty })), String(empty)).toThrow("NFCE_CONSUMER_NAME_REQUIRED");
+    }
   });
 
   it("CNPJ com razão social: <CNPJ>, <xNome>, <indIEDest>, nesta ordem", () => {
@@ -71,14 +78,14 @@ describe("<dest> com CNPJ", () => {
     const xml = buildNfceXml(buildInput({ ...production, consumerDocument: OTHER_SYNTHETIC_CNPJ, consumerName: COMPANY })).xml;
     expect(xml).toContain(`</emit><dest><CNPJ>${OTHER_SYNTHETIC_CNPJ}</CNPJ><xNome>${COMPANY}</xNome><indIEDest>9</indIEDest></dest><det nItem="1">`);
     // o CNPJ do cliente não se confunde com o do emitente, que continua no lugar dele
-    expect(child(child(info({ ...production, consumerDocument: OTHER_SYNTHETIC_CNPJ }), "emit"), "CNPJ").textContent).toBe(SYNTHETIC_CNPJ);
+    expect(child(child(info({ ...production, consumerDocument: OTHER_SYNTHETIC_CNPJ, consumerName: COMPANY }), "emit"), "CNPJ").textContent).toBe(SYNTHETIC_CNPJ);
     expect(xml.match(/<CNPJ>/g)).toHaveLength(2);
     expect(xml).not.toContain("<CPF>");
   });
 
   it("o resto da nota é idêntico com CPF, com CNPJ ou sem cliente: só o bloco <dest> muda", () => {
     const without = buildNfceXml(buildInput(production));
-    for (const overrides of [{ consumerDocument: SYNTHETIC_CPF }, { consumerDocument: OTHER_SYNTHETIC_CNPJ }, { consumerDocument: OTHER_SYNTHETIC_CNPJ, consumerName: COMPANY }]) {
+    for (const overrides of [{ consumerDocument: SYNTHETIC_CPF }, { consumerDocument: SYNTHETIC_CPF, consumerName: NAME }, { consumerDocument: OTHER_SYNTHETIC_CNPJ, consumerName: COMPANY }]) {
       const built = buildNfceXml(buildInput({ ...production, ...overrides }));
       expect(built.accessKey).toBe(without.accessKey);
       expect(built.xml.replace(/<dest>.*<\/dest>/, "")).toBe(without.xml);

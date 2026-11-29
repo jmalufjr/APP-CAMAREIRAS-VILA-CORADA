@@ -16,11 +16,14 @@ describe("cliente da nota de consumo: o que a tela manda", () => {
       { consumerDocument: "   ", consumerName: "  \n " }, { consumerDocument: undefined }]) expect(parseNfceConsumer(input), JSON.stringify(input)).toBeNull();
   });
 
-  it("aceita CPF ou CNPJ, com ou sem máscara, e o nome opcional", () => {
+  it("aceita CPF ou CNPJ, com ou sem máscara; o nome é opcional com CPF e obrigatório com CNPJ", () => {
     expect(parseNfceConsumer({ consumerDocument: "111.444.777-35" })).toEqual({ kind: "cpf", document: CPF, name: null });
     expect(parseNfceConsumer({ consumerDocument: CPF, consumerName: "  Hóspede   Sintético\n" })).toEqual({ kind: "cpf", document: CPF, name: "Hóspede Sintético" });
     expect(parseNfceConsumer({ consumerDocument: "11.222.333/0001-81", consumerName: "EMPRESA SINTETICA LTDA" })).toEqual({ kind: "cnpj", document: CNPJ, name: "EMPRESA SINTETICA LTDA" });
-    expect(parseNfceConsumer({ consumerDocument: CNPJ })).toEqual({ kind: "cnpj", document: CNPJ, name: null });
+    for (const consumerName of [undefined, null, "", "   "]) {
+      expect(failure({ consumerDocument: CNPJ, consumerName: consumerName as string }), String(consumerName))
+        .toEqual({ code: "CONSUMER_INVALID", message: "Com CNPJ, escreva o nome da empresa. Ou apague o CNPJ." });
+    }
   });
 
   it("o campo antigo consumerCpf continua valendo, só para CPF, e pode vir junto com o novo se for o mesmo documento", () => {
@@ -85,6 +88,7 @@ describe("cliente da nota de consumo: como fica guardado e como aparece", () => 
   it("a prévia devolve o documento formatado e o nome como vão sair na nota", () => {
     expect(nfceConsumerEcho(null)).toBeNull();
     expect(nfceConsumerEcho(parseNfceConsumer({ consumerDocument: CPF, consumerName: "Hóspede Sintético" }))).toEqual({ kind: "cpf", document: CPF, formatted: "111.444.777-35", name: "Hóspede Sintético" });
-    expect(nfceConsumerEcho(parseNfceConsumer({ consumerDocument: CNPJ }))).toEqual({ kind: "cnpj", document: CNPJ, formatted: "11.222.333/0001-81", name: null });
+    expect(nfceConsumerEcho(parseNfceConsumer({ consumerDocument: CNPJ, consumerName: "EMPRESA SINTETICA LTDA" })))
+      .toEqual({ kind: "cnpj", document: CNPJ, formatted: "11.222.333/0001-81", name: "EMPRESA SINTETICA LTDA" });
   });
 });
