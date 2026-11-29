@@ -1,7 +1,7 @@
 /**
  * Campo "CPF ou CNPJ na nota" da confirmação de emissão (as duas notas usam o mesmo): máscara enquanto a pessoa
- * digita, conferência dos dígitos, leitura tolerante da consulta GET /gestao/api/fiscal/documento e o que a tela
- * mostra com o resultado. Sem React e sem fetch direto: a consulta entra por uma função, para a regra ser testada.
+ * digita, conferência dos dígitos, leitura tolerante da consulta POST /gestao/api/fiscal/documento e o que a tela
+ * mostra com o resultado. A máscara e a conta dos dígitos verificadores são as de tax-id.ts, as mesmas do servidor. Sem React e sem fetch direto: a consulta entra por uma função, para a regra ser testada.
  *
  * Regras:
  *  - campo vazio = nota sem identificação, como sempre foi;
@@ -10,9 +10,9 @@
  *    nunca depende dela;
  *  - o nome que a consulta trouxe só entra no campo enquanto a pessoa não digitou um nome por conta própria.
  */
-import { validTaxDocument } from "@/gestao/lib/integrations/fiscal/invoice";
+import { formatTaxId as formatTaxIdDigits, isValidTaxId, onlyDigits, type TaxIdKind } from "@/gestao/lib/integrations/fiscal/tax-id";
 
-export type TaxIdKind = "cpf" | "cnpj";
+export type { TaxIdKind };
 export const TAX_ID_KIND_LABELS: Record<TaxIdKind, string> = { cpf: "CPF", cnpj: "CNPJ" };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -20,19 +20,16 @@ export const TAX_ID_KIND_LABELS: Record<TaxIdKind, string> = { cpf: "CPF", cnpj:
 // ---------------------------------------------------------------------------------------------------------------
 
 /** Só os números do que foi digitado, no máximo 14 (tamanho do CNPJ). */
-export const taxIdDigits = (input: string) => input.replace(/\D/g, "").slice(0, 14);
+export const taxIdDigits = (input: string) => onlyDigits(input).slice(0, 14);
 
 /** Máscara que acompanha a digitação: até 11 números é CPF (000.000.000-00); do 12º em diante, CNPJ (00.000.000/0000-00). */
 export function maskTaxId(input: string): string {
-  const digits = taxIdDigits(input);
-  const part = (from: number, to: number, before: string) => digits.length > from ? before + digits.slice(from, to) : "";
-  if (digits.length <= 11) return digits.slice(0, 3) + part(3, 6, ".") + part(6, 9, ".") + part(9, 11, "-");
-  return digits.slice(0, 2) + part(2, 5, ".") + part(5, 8, ".") + part(8, 12, "/") + part(12, 14, "-");
+  return formatTaxIdDigits(input);
 }
 
 /** "529.982.247-25" ou "11.222.333/0001-81"; número de outro tamanho volta como veio. */
 export function formatTaxId(value: string): string {
-  const digits = value.replace(/\D/g, "");
+  const digits = onlyDigits(value);
   return digits.length === 11 || digits.length === 14 ? maskTaxId(digits) : value;
 }
 
@@ -49,10 +46,10 @@ export function readTaxId(input: string): TaxIdReading {
   const digits = taxIdDigits(input);
   if (!digits) return { status: "empty", digits: "", kind: null };
   if (digits.length < 11) return { status: "incomplete", digits, kind: null, message: TAX_ID_INCOMPLETE_MESSAGE };
-  if (digits.length === 11) return validTaxDocument(digits) ? { status: "valid", digits, kind: "cpf" }
+  if (digits.length === 11) return isValidTaxId(digits) ? { status: "valid", digits, kind: "cpf" }
     : { status: "invalid", digits, kind: "cpf", message: "CPF inválido. Confira os números. Se for CNPJ, continue digitando." };
   if (digits.length < 14) return { status: "incomplete", digits, kind: "cnpj", message: digits.length === 13 ? "Falta 1 número do CNPJ." : `Faltam ${14 - digits.length} números do CNPJ.` };
-  return validTaxDocument(digits) ? { status: "valid", digits, kind: "cnpj" }
+  return isValidTaxId(digits) ? { status: "valid", digits, kind: "cnpj" }
     : { status: "invalid", digits, kind: "cnpj", message: "CNPJ inválido. Confira os números." };
 }
 

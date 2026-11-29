@@ -282,6 +282,13 @@ describe("cartão da nota de consumo", () => {
     expect((actionBarOf(html).match(/<svg/g) ?? [])).toHaveLength(2);
     // Com CPF ou CNPJ na nota, o cartão diz que ela saiu identificada (o número fica só no arquivo da nota).
     expect(accountCard(account({ state: "issued", document: normalizeNoteDocument(rawDocument({ consumerIdentified: true })) }))).toContain("<strong>Com CPF ou CNPJ na nota</strong>");
+    // Quando a rota traz quem recebeu, o cartão mostra o nome e o documento mascarado (nunca o número inteiro).
+    const identified = accountCard(account({ state: "issued", document: normalizeNoteDocument(rawDocument({ consumerIdentified: true })),
+      consumer: { kind: "cnpj", documentMasked: "**.222.333/0001-**", name: "EMPRESA SINTETICA DE TESTES LTDA" } }));
+    expect(identified).toContain("<strong>EMPRESA SINTETICA DE TESTES LTDA (CNPJ **.222.333/0001-**)</strong>");
+    expect(identified).not.toContain("Com CPF ou CNPJ na nota");
+    expect(accountCard(account({ state: "issued", document: normalizeNoteDocument(rawDocument({ consumerIdentified: true })),
+      consumer: { kind: "cpf", documentMasked: "***.982.247-**", name: null } }))).toContain("<strong>CPF ***.982.247-**</strong>");
     expect(html).not.toContain("CPF na nota <small>");
     expect(html).not.toContain("<input");
     expect(html).toMatch(/<details[^>]*><summary>Detalhes<\/summary>.*Chave de acesso.*2{44}.*Protocolo/);

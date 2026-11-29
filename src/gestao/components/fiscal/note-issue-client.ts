@@ -39,20 +39,24 @@ export async function postFiscal(path: string, payload: unknown, fallback: strin
 /** A rota espera até 6 s pela base pública; aqui a folga é um pouco maior. Passou disso, a pessoa segue sem os dados. */
 export const TAX_ID_LOOKUP_TIMEOUT_MS = 9000;
 /**
- * Consulta um CPF ou CNPJ já conferido (só números, 11 ou 14) em GET /gestao/api/fiscal/documento. A reserva vai
- * junto para a rota sugerir o nome do hóspede quando o número é um CPF. null = não deu para consultar (rota fora do
- * ar, sem permissão, demora, resposta ilegível): a tela avisa e deixa a pessoa digitar o nome. Nunca lança.
+ * Consulta um CPF ou CNPJ já conferido (só números, 11 ou 14) em POST /gestao/api/fiscal/documento. O número vai
+ * no CORPO do pedido ({ valor, reserva? }), nunca no endereço: assim o CPF não fica no histórico de endereços do
+ * servidor nem do navegador. A reserva vai junto para a rota sugerir o nome do hóspede quando o número é um CPF.
+ * null = não deu para consultar (rota fora do ar, sem permissão, demora, resposta ilegível): a tela avisa e deixa a
+ * pessoa digitar o nome. Nunca lança.
  */
+const LOOKUP_REFERENCE = /^[A-Za-z0-9_-]{1,80}$/;
 export async function lookupTaxId(digits: string, reference: string | null, signal?: AbortSignal): Promise<TaxIdLookup | null> {
   if (!/^(\d{11}|\d{14})$/.test(digits) || signal?.aborted) return null;
-  const query = new URLSearchParams({ valor: digits });
-  if (reference) query.set("reserva", reference);
+  // Código de reserva fora do formato que a rota aceita não vai: a consulta segue sem o nome do hóspede.
+  const payload = { valor: digits, ...(reference && LOOKUP_REFERENCE.test(reference) ? { reserva: reference } : {}) };
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(abort, TAX_ID_LOOKUP_TIMEOUT_MS);
   try {
-    const response = await fetch(gestaoPath(`/api/fiscal/documento?${query.toString()}`), { cache: "no-store", signal: controller.signal, headers: { Accept: "application/json" } });
+    const response = await fetch(gestaoPath("/api/fiscal/documento"), { method: "POST", cache: "no-store", signal: controller.signal,
+      headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     if (!response.ok) return null;
     return normalizeTaxIdLookup(await response.json().catch(() => null), digits);
   } catch {

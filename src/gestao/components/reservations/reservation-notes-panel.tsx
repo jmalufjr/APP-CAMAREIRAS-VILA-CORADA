@@ -23,7 +23,7 @@ import {
   CANCEL_REASON_MAX, CANCEL_REASON_MIN, COVERED_BY_LODGING_MESSAGE, OFFICIAL_NOTE_LABEL, TEST_NOTE_WARNING, UNREAD_FEEDBACK,
   accountActionFeedback, accountStateNotes, courtesyLines, cancelReasonError, cleanCancelReason, consumptionAccountActions, consumptionAmountLines, consumptionContentsHint, consumptionCoveredByLodging,
   feedbackForState, formatCents, formatDateTime, isOfficialConsumptionNote, isOfficialLodgingNote, isOpenNoteState, isTestEnvironment, issuedAccountWarnings, issuedNoteFacts,
-  lodgingActions, lodgingBlocks, lodgingBreakdownLines, lodgingContentsText, lodgingXmlHref, notesIntroText, previewBlocks, testOnlyIssue,
+  lodgingActions, lodgingBlocks, lodgingBreakdownLines, lodgingContentsText, lodgingXmlHref, noteConsumerLabel, notesIntroText, previewBlocks, testOnlyIssue,
   type ConsumptionAccountPanel, type LodgingNotePanel, type NoteAmountLine, type NoteFact, type NoteFeedback, type ReservationNotesPanelData,
 } from "./reservation-notes-model";
 import ledger from "./reservation-ledger.module.css";
@@ -316,7 +316,8 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
   const production = note?.environment === "production";
   const facts = sent ? issuedNoteFacts({ prefix: "NFC-e", number, issuedAt: production ? note.issuedAt : null, protocol: production ? note.protocol : null }) : [];
   const paid = preview?.paymentLabel ? `Pago com ${preview.paymentLabel}${formatDateTime(preview.paidAt) ? ` · ${formatDateTime(preview.paidAt)}` : ""}` : null;
-  const recipient = note && !openState ? { value: note.consumerIdentified ? "Com CPF ou CNPJ na nota" : "Sem identificação", note: null }
+  // Nota já enviada: quem recebeu, com o documento mascarado. Se a rota não pôde ler o cliente agora, fica a frase geral.
+  const recipient = note && !openState ? { value: account.consumer ? noteConsumerLabel(account.consumer) : note.consumerIdentified ? "Com CPF ou CNPJ na nota" : "Sem identificação", note: null }
     : canStart ? RECIPIENT_TO_CHOOSE : { value: "Sem identificação", note: null };
   const awaiting = account.state === "processing" && actions.query && !!note;
   const queryInDetails = actions.query && !!note && !awaiting;

@@ -11,19 +11,25 @@ const found = { ok: true, kind: "cnpj", valid: true, formatted: "11.222.333/0001
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("consulta do CPF ou CNPJ pela rota da área", () => {
-  it("pede GET /gestao/api/fiscal/documento com o número e a reserva, sem guardar em cache, e lê a resposta", async () => {
+  it("pede POST /gestao/api/fiscal/documento com o número e a reserva no corpo (nunca no endereço), sem guardar em cache, e lê a resposta", async () => {
     const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => json(found));
     vi.stubGlobal("fetch", fetchMock);
     const result = await lookupTaxId(CNPJ, "R1");
     expect(result).toMatchObject({ kind: "cnpj", valid: true, name: "Empresa Sintética Ltda", city: "Cidade Exemplo", state: "CE", registrationOk: true, source: "receita" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe(`/gestao/api/fiscal/documento?valor=${CNPJ}&reserva=R1`);
-    expect(init).toMatchObject({ cache: "no-store" });
-    expect(init?.method).toBeUndefined();
-    // Sem reserva (área fiscal sem contexto), o parâmetro não vai.
+    expect(url).toBe("/gestao/api/fiscal/documento");
+    expect(init).toMatchObject({ method: "POST", cache: "no-store" });
+    expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json");
+    expect(JSON.parse(String(init?.body))).toEqual({ valor: CNPJ, reserva: "R1" });
+    // Sem reserva (área fiscal sem contexto), o campo não vai. E o CPF nunca aparece no endereço do pedido.
     await lookupTaxId(CPF, null);
-    expect(fetchMock.mock.calls[1][0]).toBe(`/gestao/api/fiscal/documento?valor=${CPF}`);
+    expect(fetchMock.mock.calls[1][0]).toBe("/gestao/api/fiscal/documento");
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({ valor: CPF });
+    // Código de reserva fora do formato que a rota aceita não vai junto: a consulta não se perde por causa dele.
+    await lookupTaxId(CNPJ, "reserva com espaço");
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({ valor: CNPJ });
+    for (const [calledUrl] of fetchMock.mock.calls) expect(calledUrl).not.toMatch(/\d{11}/);
   });
 
   it("só consulta número completo: nada de rede para número incompleto ou com pontuação", async () => {

@@ -32,6 +32,7 @@
  *         preview?: NfceIssuePreview | null,    // obrigatória para liberar "Emitir nota" (canIssue e bloqueios vêm dela)
  *         previewError?: { code, message } | null,
  *         document?: NfceDocumentSummary | null,// última NFC-e da conta (também aceito em existing ou preview.existing)
+ *         consumer?: { kind: "cpf"|"cnpj", documentMasked, name } | null, // quem recebeu a nota, com o documento MASCARADO
  *         actions?: { issue, query, cancel, download }   // o que o servidor permite; o painel nunca libera além disso
  *       }> } }
  * Erro: { ok: false, code, message } com message em português simples (mostrada como veio).
@@ -110,6 +111,12 @@ export type NotePreview = {
 };
 /** O que o servidor disse que esta conta permite; ausente = não informado. */
 export type ServerAccountActions = { issue?: boolean; query?: boolean; cancel?: boolean; download?: boolean };
+/** Cliente identificado numa nota de consumo já enviada. O documento chega MASCARADO da rota, nunca inteiro. */
+export type NoteConsumer = {
+  kind: "cpf" | "cnpj";
+  /** "***.444.777-**" ou "**.444.777/0001-**". */ documentMasked: string;
+  name: string | null;
+};
 export type ConsumptionAccountPanel = {
   accountId: string;
   label: string;
@@ -118,6 +125,8 @@ export type ConsumptionAccountPanel = {
   /** Frase do servidor quando não foi possível montar a prévia. */
   previewError?: string | null;
   document: NoteDocument | null;
+  /** Quem recebeu a nota (documento mascarado e nome). null = sem identificação, ou a rota não pôde ler agora. */
+  consumer?: NoteConsumer | null;
   serverActions?: ServerAccountActions | null;
   /** Frase do servidor sobre em qual nota este consumo sai (ou por que ele ainda não entra em nenhuma). */
   routeMessage?: string | null;
@@ -300,6 +309,20 @@ function serverActions(raw: unknown): ServerAccountActions | null {
   return { issue: flag(raw.issue), query: flag(raw.query), cancel: flag(raw.cancel), download: flag(raw.download) };
 }
 
+const MASKED_TAX_ID = { cpf: /^\*{3}\.\d{3}\.\d{3}-\*{2}$/, cnpj: /^\*{2}\.\d{3}\.\d{3}\/\d{4}-\*{2}$/ } as const;
+/** Cliente da nota como a rota manda. Só aceita documento mascarado: número inteiro que chegasse aqui é descartado. */
+export function normalizeNoteConsumer(raw: unknown): NoteConsumer | null {
+  if (!isRecord(raw)) return null;
+  const kind = oneOf(raw.kind, ["cpf", "cnpj"] as const);
+  if (!kind || typeof raw.documentMasked !== "string" || !MASKED_TAX_ID[kind].test(raw.documentMasked)) return null;
+  return { kind, documentMasked: raw.documentMasked, name: text(raw.name, 60) };
+}
+/** "EMPRESA SINTETICA LTDA (CNPJ **.444.777/0001-**)" ou "CPF ***.444.777-**": quem recebeu a nota de consumo. */
+export function noteConsumerLabel(consumer: NoteConsumer): string {
+  const labelled = `${consumer.kind === "cnpj" ? "CNPJ" : "CPF"} ${consumer.documentMasked}`;
+  return consumer.name ? `${consumer.name} (${labelled})` : labelled;
+}
+
 function account(raw: unknown, index: number): ConsumptionAccountPanel | null {
   if (!isRecord(raw)) return null;
   const preview = normalizeNotePreview(raw.preview);
@@ -312,6 +335,8 @@ function account(raw: unknown, index: number): ConsumptionAccountPanel | null {
   const state = informed === "issued" && document?.status === "issued" && document.environment === "homologation" ? TEST_NOTE_STATE : informed;
   return {
     accountId, label: text(raw.label, 80) ?? text(raw.suiteLabel, 80) ?? preview?.suiteLabel ?? `Conta ${index + 1}`, state, preview, document,
+    // O cliente só vale junto de uma nota que diz ter cliente.
+    consumer: document?.consumerIdentified ? normalizeNoteConsumer(raw.consumer) : null,
     previewError: isRecord(raw.previewError) ? text(raw.previewError.message, 240) : null, serverActions: serverActions(raw.actions),
     routeMessage: text(raw.routeMessage, 400), routeWarning: text(raw.routeWarning, 400), cancellationXmlHref: safeAreaHref(raw.cancellationXmlHref),
   };

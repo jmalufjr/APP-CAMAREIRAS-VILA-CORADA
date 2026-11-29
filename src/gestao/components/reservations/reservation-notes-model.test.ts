@@ -6,7 +6,7 @@ import {
   newRequestId, normalizeNoteDocument, normalizeNotePreview, normalizeReservationNotesPanel, panelConsumptionState, parseConsumerCpf, previewBlocks, recipientLabel,
   safeAreaHref, serviceFeeLine, testOnlyIssue, courtesyLines, HAND_ADJUSTED_MESSAGE, UNCERTAIN_MESSAGE,
   CONSUMPTION_NOTE_CONTENTS, LODGING_NOTE_CONTENTS, OFFICIAL_NOTE_LABEL, isOfficialConsumptionNote, isOfficialLodgingNote, lodgingBreakdownLines, lodgingContentsText,
-  sefazAuthorizationText, consumptionContentsHint, notesIntroText, consumptionAmountLines, issuedNoteFacts,
+  sefazAuthorizationText, consumptionContentsHint, notesIntroText, consumptionAmountLines, issuedNoteFacts, normalizeNoteConsumer, noteConsumerLabel,
   type ConsumptionAccountPanel, type LodgingNotePanel,
 } from "./reservation-notes-model";
 import { NFCE_ERROR_MESSAGES } from "@/gestao/lib/integrations/fiscal/nfce-errors";
@@ -263,6 +263,25 @@ describe("formato devolvido pela rota de notas da reserva", () => {
       serverActions: { issue: true, query: false, cancel: false, download: false } });
     expect(entry.preview).toMatchObject({ accountVersion: 4, itemsHash: "a".repeat(64), canIssue: true });
     expect(consumptionAccountActions(entry, true).issue).toBe(true);
+  });
+
+  it("lê quem recebeu a nota de consumo com o documento mascarado, e nunca guarda um número inteiro", () => {
+    const read = (accountExtra: Record<string, unknown>, documentExtra: Record<string, unknown> = {}) => normalizeReservationNotesPanel(response({
+      consumption: { state: "issued", accounts: [{ accountId: ACCOUNT, label: "Suíte 03", state: "issued", preview: null, document: document(documentExtra), ...accountExtra }] } }))!.consumption.accounts[0];
+    const company = read({ consumer: { kind: "cnpj", documentMasked: "**.222.333/0001-**", name: "EMPRESA SINTETICA DE TESTES LTDA" } });
+    expect(company.consumer).toEqual({ kind: "cnpj", documentMasked: "**.222.333/0001-**", name: "EMPRESA SINTETICA DE TESTES LTDA" });
+    expect(noteConsumerLabel(company.consumer!)).toBe("EMPRESA SINTETICA DE TESTES LTDA (CNPJ **.222.333/0001-**)");
+    const person = read({ consumer: { kind: "cpf", documentMasked: "***.982.247-**", name: null } });
+    expect(noteConsumerLabel(person.consumer!)).toBe("CPF ***.982.247-**");
+    // Sem o cliente (a rota não pôde ler agora) ou com a nota sem cliente, fica nulo: o cartão usa a frase geral.
+    expect(read({}).consumer).toBeNull();
+    expect(read({ consumer: null }).consumer).toBeNull();
+    expect(read({ consumer: { kind: "cpf", documentMasked: "***.982.247-**", name: null } }, { consumerIdentified: false }).consumer).toBeNull();
+    // Número inteiro, máscara do outro tipo ou formato estranho nunca passam para a tela.
+    for (const consumer of [{ kind: "cpf", documentMasked: CPF }, { kind: "cpf", documentMasked: "529.982.247-25" }, { kind: "cnpj", documentMasked: CNPJ },
+      { kind: "cpf", documentMasked: "**.222.333/0001-**" }, { kind: "outro", documentMasked: "***.982.247-**" }, { kind: "cpf" }, "***.982.247-**"])
+      expect(read({ consumer }).consumer).toBeNull();
+    expect(normalizeNoteConsumer({ kind: "cnpj", documentMasked: "**.222.333/0001-**", name: "  Empresa \t Sintética  " })).toEqual({ kind: "cnpj", documentMasked: "**.222.333/0001-**", name: "Empresa Sintética" });
   });
 
   it("o que o servidor nega nunca é liberado; a consulta de nota recusada só aparece quando ele pede", () => {
