@@ -1,10 +1,12 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { createContext, useContext, useRef, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
+import { Button, InlineNotice } from "../_ui";
+import { NoticeBlock, ResultList } from "../_ui/produtos-situacao-pieces";
 import { callFiscalApi } from "../fiscal-client";
-import styles from "../fiscal.module.css";
 import { collectionOutcome, probeOutcome, type ActionOutcome } from "./health-view";
+import styles from "./situacao.module.css";
 
 type Running = "collect" | "probe" | null;
 
@@ -48,38 +50,57 @@ function useHealthActions() {
   return { collect, probe, running, busy: running !== null || refreshing, outcome };
 }
 
-function OutcomeNotice({ outcome }: { outcome: ActionOutcome }) {
-  return <div className={styles.notice} data-tone={outcome.tone} role={outcome.tone === "bad" ? "alert" : "status"}>
-    <strong>{outcome.title}</strong>
+/** O resultado de um botão, na faixa de aviso do kit: título, uma frase e, se houver, uma linha por fonte ou serviço. */
+export function OutcomeNotice({ outcome }: { outcome: ActionOutcome }) {
+  return <NoticeBlock tone={outcome.tone} title={outcome.title}>
     {outcome.note ? <p>{outcome.note}</p> : null}
-    {outcome.lines.length ? <ul className={styles.resultList}>{outcome.lines.map(line => <li key={line.label}>
-      <strong>{line.label}</strong><span>{line.text}</span></li>)}</ul> : null}
-  </div>;
+    {outcome.lines.length ? <ResultList lines={outcome.lines} /> : null}
+  </NoticeBlock>;
+}
+
+const HealthContext = createContext<ReturnType<typeof useHealthActions> | null>(null);
+
+function useSharedHealthActions() {
+  const shared = useContext(HealthContext);
+  if (!shared) throw new Error("HealthButtons e HealthOutcome precisam estar dentro de HealthActionsProvider.");
+  return shared;
+}
+
+/**
+ * Liga os botões da Situação (que ficam no cabeçalho da página) ao resultado deles (que aparece no começo do
+ * conteúdo). Envolve a página inteira; quem desenha são HealthButtons e HealthOutcome.
+ */
+export function HealthActionsProvider({ children }: { children: ReactNode }) {
+  const actions = useHealthActions();
+  return <HealthContext.Provider value={actions}>{children}</HealthContext.Provider>;
 }
 
 /** Os dois botões da Situação: buscar notas novas agora e testar a conexão com os serviços de emissão. */
-export function HealthActions({ canWrite }: { canWrite: boolean }) {
-  const { collect, probe, running, busy, outcome } = useHealthActions();
-  return <div className={styles.healthActions}>
-    <div className={styles.actions}>
-      <button type="button" className={styles.button} disabled={busy || !canWrite} onClick={collect}>
-        {running === "collect" ? "Buscando notas novas…" : "Atualizar agora"}</button>
-      <button type="button" className={styles.buttonSecondary} disabled={busy || !canWrite} onClick={probe}>
-        {running === "probe" ? "Testando…" : "Testar conexão"}</button>
-    </div>
-    {!canWrite ? <p className={styles.feedback} data-tone="warn">Seu acesso permite consultar. Atualizar e testar exigem um administrador.</p> : null}
-    {running === "collect" ? <p className={styles.feedback} role="status">A busca pode levar até um minuto. Pode continuar usando o sistema.</p> : null}
-    {outcome ? <OutcomeNotice outcome={outcome} /> : null}
-  </div>;
+export function HealthButtons({ canWrite }: { canWrite: boolean }) {
+  const { collect, probe, running, busy } = useSharedHealthActions();
+  return <>
+    <Button variant="primary" icon="refresh" disabled={busy || !canWrite} onClick={collect}>
+      {running === "collect" ? "Buscando notas novas…" : "Atualizar agora"}</Button>
+    <Button variant="secondary" disabled={busy || !canWrite} onClick={probe}>
+      {running === "probe" ? "Testando…" : "Testar conexão"}</Button>
+  </>;
+}
+
+/** O que os botões responderam: enquanto busca, o aviso de espera; depois, o resultado. Vazio antes do primeiro clique. */
+export function HealthOutcome() {
+  const { running, outcome } = useSharedHealthActions();
+  if (running === "collect") return <InlineNotice title="Buscando notas novas">A busca pode levar até um minuto. Pode continuar usando o sistema.</InlineNotice>;
+  if (running === "probe") return <InlineNotice title="Testando a conexão">Conferindo se os serviços de emissão respondem. Nenhuma nota é emitida nem alterada.</InlineNotice>;
+  return outcome ? <OutcomeNotice outcome={outcome} /> : null;
 }
 
 /** "Atualizar agora" da Visão geral: faz a busca ali mesmo e mostra o resultado, sem mudar de página. */
 export function CollectNow() {
   const { collect, running, busy, outcome } = useHealthActions();
   return <div className={styles.collectNow}>
-    <button type="button" className={styles.buttonQuiet} disabled={busy} onClick={collect}>
-      {running === "collect" ? "Buscando notas novas…" : "Atualizar agora"}</button>
-    {running === "collect" ? <p className={styles.feedback} role="status">Pode levar até um minuto.</p> : null}
+    <Button size="sm" icon="refresh" disabled={busy} onClick={collect}>
+      {running === "collect" ? "Buscando notas novas…" : "Atualizar agora"}</Button>
+    {running === "collect" ? <p className={styles.hint} role="status">Pode levar até um minuto.</p> : null}
     {outcome ? <OutcomeNotice outcome={outcome} /> : null}
   </div>;
 }

@@ -222,3 +222,35 @@ export function productCounts(views: readonly ProductView[]) {
     exact: exactMatches(views).length,
   };
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Abas da lista: o filtro vai no endereço (?situacao=...), para valer o botão voltar e o link direto
+// ---------------------------------------------------------------------------------------------------------------
+
+export const PRODUCT_FILTER_PARAM = "situacao";
+export const PRODUCT_FILTERS: ReadonlyArray<{ key: ProductFilter; label: string }> = [
+  { key: "todos", label: "Todos" }, { key: "pendentes", label: "Falta confirmar" },
+  { key: "confirmados", label: "Confirmados" }, { key: "bloqueados", label: "Bloqueados" },
+];
+
+/** Aba pedida no endereço; qualquer valor desconhecido (ou ausente) é "todos". */
+export function productFilterFromParam(value: string | null | undefined): ProductFilter {
+  return PRODUCT_FILTERS.find(filter => filter.key === value)?.key ?? "todos";
+}
+
+/** Endereço de uma aba, a partir do endereço da página (sem o filtro). "todos" é o endereço limpo. */
+export function productFilterHref(base: string, filter: ProductFilter): string {
+  return filter === "todos" ? base : `${base}?${PRODUCT_FILTER_PARAM}=${filter}`;
+}
+
+/** Quantos produtos cada aba mostra. */
+export function productFilterCount(counts: ReturnType<typeof productCounts>, filter: ProductFilter): number {
+  return filter === "confirmados" ? counts.approved : filter === "bloqueados" ? counts.blocked : filter === "pendentes" ? counts.pending : counts.total;
+}
+
+/** O selo de cada produto: o nome curto, a cor e a frase completa (para leitor de tela e para quem passa o mouse). */
+export function productStatus(state: ProductState): { label: string; tone: "ok" | "warn" | "bad"; description: string } {
+  if (state === "approved") return { label: "Confirmado", tone: "ok", description: "Pronto para sair na nota de consumo" };
+  if (state === "blocked") return { label: "Bloqueado", tone: "bad", description: "A linha aguarda a contabilidade e a nota com este produto não sai" };
+  return { label: "Falta confirmar", tone: "warn", description: "Sem confirmação, a nota de consumo com este produto não sai" };
+}

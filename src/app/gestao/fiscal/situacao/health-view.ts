@@ -1,5 +1,8 @@
-import { FISCAL_SOURCE_LABELS, type DfeRunStatus, type DfeSourceStatus, type FiscalCollectionSource } from "@/gestao/lib/integrations/fiscal/notes-contract";
-import { dateTime, elapsed, plural, remaining } from "../fiscal-format";
+import {
+  FISCAL_SOURCE_LABELS, type DfeRunStatus, type DfeSourceStatus, type FiscalCertificateState, type FiscalCollectionSource, type FiscalHealth,
+  type NfceEnvironment,
+} from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { count, dateOnly, dateTime, elapsed, plural, remaining } from "../fiscal-format";
 import type { Tone } from "../fiscal-ui";
 
 /** Regras puras da seção "Situação": frases simples para o estado de cada fonte e para o resultado dos botões. */
@@ -148,4 +151,125 @@ export function consumptionProbeLine(data: unknown): CollectionLine {
   const reason = typeof body.message === "string" && body.message.trim() && body.message.length <= 300 ? ` Motivo: ${body.message.trim()}` : "";
   if (state === "unconfigured") return { label, tone: "warn", text: `A nota de consumo ainda não está configurada neste servidor.${reason}` };
   return { label, tone: "warn", text: `A SEFAZ não respondeu agora. Tente de novo em alguns minutos.${reason}` };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Painel de saúde: certificado, o que está ligado e a numeração da nota de consumo, em frases
+// ---------------------------------------------------------------------------------------------------------------
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+type CertificateFacts = FiscalHealth["certificate"];
+
+export type CertificateView = {
+  /** Selo do cartão. */
+  status: { label: string; tone: Tone };
+  /** Cor do número grande e da barra. */
+  tone: "ok" | "warn" | "bad";
+  /** Dias restantes, já formatados; "—" quando o certificado não pôde ser lido. */
+  days: string;
+  daysLabel: string;
+  /** Barra de validade: quanto resta do prazo total. null quando não há datas para medir. */
+  meter: { value: number; max: number; text: string } | null;
+  validFrom: string | null;
+  validTo: string | null;
+  /** Aviso do cartão: vencendo em menos de 30 dias, vencido, ausente ou ilegível. null = nada a avisar. */
+  alert: { tone: "warn" | "bad"; title: string; text: string } | null;
+};
+
+const CERTIFICATE_STATUS: Record<FiscalCertificateState, { label: string; tone: Tone }> = {
+  ok: { label: "Válido", tone: "ok" },
+  expiring: { label: "Perto de vencer", tone: "warn" },
+  expired: { label: "Vencido", tone: "bad" },
+  missing: { label: "Não instalado", tone: "bad" },
+  invalid: { label: "Não pôde ser lido", tone: "bad" },
+};
+
+/**
+ * O cartão do certificado em números e frases. O alerta de "menos de 30 dias" é o estado "expiring", calculado
+ * por quem lê o certificado (fiscal-health.server.ts): aqui ele só vira aviso.
+ */
+export function certificateView(certificate: CertificateFacts): CertificateView {
+  const status = CERTIFICATE_STATUS[certificate.state];
+  const tone = certificate.state === "ok" ? "ok" : certificate.state === "expiring" ? "warn" : "bad";
+  const from = certificate.validFrom ? Date.parse(certificate.validFrom) : NaN;
+  const to = certificate.validTo ? Date.parse(certificate.validTo) : NaN;
+  const left = certificate.daysLeft;
+  const total = Number.isFinite(from) && Number.isFinite(to) && to > from ? Math.max(1, Math.round((to - from) / DAY_MS)) : null;
+  const validFrom = certificate.validFrom ? dateOnly(certificate.validFrom) : null;
+  const validTo = certificate.validTo ? dateOnly(certificate.validTo) : null;
+  const readable = left !== null && (certificate.state === "ok" || certificate.state === "expiring" || certificate.state === "expired");
+  const meter = readable && total !== null ? { value: Math.min(left, total), max: total,
+    text: `${plural(left, "dia restante", "dias restantes")} de ${count(total)}` } : null;
+  const alert: CertificateView["alert"] =
+    certificate.state === "expiring" ? { tone: "warn", title: left === 0 ? "Vence hoje" : left === 1 ? "Vence amanhã" : `Vence em ${left ?? "poucos"} dias`,
+      text: `${validTo ? `O certificado vale até ${validTo}. ` : ""}Renove antes para a emissão não parar.` }
+    : certificate.state === "expired" ? { tone: "bad", title: "Certificado vencido",
+      text: `${validTo ? `Venceu em ${validTo}. ` : ""}É preciso renovar para voltar a emitir e a buscar notas.` }
+    : certificate.state === "missing" ? { tone: "bad", title: "Certificado não instalado",
+      text: "O certificado digital da empresa não está no servidor. Sem ele não é possível emitir nem buscar notas." }
+    : certificate.state === "invalid" ? { tone: "bad", title: "Certificado não pôde ser lido",
+      text: "Confira o arquivo e a senha com quem cuida do servidor." }
+    : null;
+  return { status, tone, days: readable ? count(left) : "—", daysLabel: left === 1 ? "dia restante" : "dias restantes", meter, validFrom, validTo, alert };
+}
+
+export type SwitchRow = { key: string; title: string; on: boolean; state: string; text: string };
+
+/** As chaves da área, na ordem da tela: o nome, se está ligada (por escrito) e uma linha dizendo para que serve. */
+export function switchRows(switches: FiscalHealth["switches"], configured: Pick<FiscalHealth["configured"], "cronSecret">): SwitchRow[] {
+  const onOff = (on: boolean) => (on ? "Ligada" : "Desligada");
+  const environment = switches.nfceEnvironment;
+  return [
+    { key: "nfse-issuance", title: "Emitir nota de hospedagem", on: switches.nfseIssuance, state: onOff(switches.nfseIssuance),
+      text: "Libera a nota de hospedagem em “Emitir notas” e na página da reserva." },
+    { key: "nfce-issuance", title: "Emitir nota de consumo", on: switches.nfceIssuance,
+      state: !switches.nfceIssuance ? "Desligada" : environment === "homologation" ? "Ligada em teste" : environment === "production" ? "Ligada" : "Ligada, sem ambiente",
+      text: environment === "production" ? "Nota do bar e do frigobar. Sai de verdade, com valor fiscal."
+        : environment === "homologation" ? "Nota do bar e do frigobar. Sai só em teste, sem valor fiscal; o consumo continua na nota de hospedagem."
+        : "Nota do bar e do frigobar. Falta definir se sai em teste ou de verdade; enquanto isso, nada é enviado." },
+    { key: "nfse-collection", title: "Buscar notas de serviço recebidas", on: switches.nfseCollection, state: onOff(switches.nfseCollection),
+      text: "Traz as notas de serviços contratados pela pousada." },
+    { key: "dfe-collection", title: "Buscar notas de compra e de frete", on: switches.dfeCollection, state: onOff(switches.dfeCollection),
+      text: "Traz da SEFAZ as notas de fornecedores e de transportadoras." },
+    { key: "nfe-acknowledgement", title: "Avisar a SEFAZ que a nota foi vista", on: switches.nfeAcknowledgement, state: onOff(switches.nfeAcknowledgement),
+      text: "Com esse aviso, a SEFAZ libera a nota completa de cada compra, e não só o resumo." },
+    { key: "daily", title: "Atualização automática diária", on: configured.cronSecret, state: configured.cronSecret ? "Configurada" : "Não configurada",
+      text: "Busca as notas sozinha, todo dia de madrugada." },
+  ];
+}
+
+/** Numeração da nota de consumo, como a tela precisa (quem lê do banco é numbering.server.ts). */
+export type NumberingFacts = {
+  /** false = não foi possível consultar agora (nunca vira "nenhuma nota ainda"). */
+  available: boolean;
+  /** Ambiente em que a nota de consumo está configurada para sair; null = ainda não definido. */
+  environment: NfceEnvironment | null;
+  series: number | null;
+  /** Último número usado na série; 0 = nenhuma nota ainda; null = sem leitura. */
+  lastNumber: number | null;
+  /** Números pulados por decisão de uma pessoa. */
+  retired: readonly number[];
+};
+export type NumberingPending = { number: number; attempts: number } | null;
+export type NumberingItem = { label: string; value: string; hint?: string };
+
+const NOT_READ = "Não foi possível consultar agora";
+
+/** Pares rótulo/valor do cartão "Numeração da nota de consumo". "reviewAvailable" = deu para conferir se há número parado. */
+export function numberingItems(numbering: NumberingFacts, pending: NumberingPending, reviewAvailable: boolean): NumberingItem[] {
+  const environment = numbering.environment;
+  const items: NumberingItem[] = [
+    { label: "Série", value: numbering.series === null ? "—" : String(numbering.series) },
+    { label: "Último número usado",
+      value: !environment ? "—" : !numbering.available || numbering.lastNumber === null ? NOT_READ
+        : numbering.lastNumber === 0 ? "Nenhuma nota ainda" : count(numbering.lastNumber) },
+    { label: "Ambiente", value: environment === "production" ? "De verdade" : environment === "homologation" ? "Teste" : "Ainda não definido",
+      hint: environment === "production" ? "As notas têm valor fiscal" : environment === "homologation" ? "As notas não têm valor fiscal" : "Nada é enviado" },
+    { label: "Decisão pendente",
+      value: pending ? `Número ${count(pending.number)}` : reviewAvailable ? "Nenhuma" : NOT_READ,
+      hint: pending ? `Recusado ${plural(pending.attempts, "vez", "vezes")}: a numeração está parada` : undefined },
+  ];
+  if (numbering.retired.length) items.push({ label: numbering.retired.length === 1 ? "Número pulado" : "Números pulados",
+    value: [...numbering.retired].sort((a, b) => a - b).map(count).join(", "), hint: "Ficaram sem nota, por decisão registrada aqui" });
+  return items;
 }
