@@ -7,15 +7,24 @@ import type { PriceBook, PriceItem } from "@/gestao/lib/finance/reservation-pric
 import styles from "@/gestao/components/finance/receipt-distribution.module.css";
 import ledger from "./reservation-ledger.module.css";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import { CONSUMPTION_ROUTE_MESSAGES } from "@/gestao/lib/integrations/fiscal/consumption-note-routing";
 const money = (cents: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
+/** Consumo lançado à mão não tem nota de consumo: a regra de sempre o leva para a nota de hospedagem (a frase é a da regra). */
+const MANUAL_CONSUMPTION_NOTE = CONSUMPTION_ROUTE_MESSAGES.manual_without_items ?? "Consumo lançado à mão: sai na nota de hospedagem";
 
 type Category = "extra" | "consumption" | "";
 type ItemDraft = { id: string; category: ConsumptionChargeItem["category"]; description: string; quantity: string; amount: string };
 const itemDraft = (item: ConsumptionChargeItem): ItemDraft => ({ id: item.id, category: item.category, description: item.description,
   quantity: String(item.quantity), amount: (item.totalCents / 100).toFixed(2) });
-export function ReservationManualConsumption({ reference, charges, book, sourceBook, available, pricingAvailable, embedded = false }: {
+/**
+ * Lançamentos manuais da reserva. only separa os dois lugares da seção "Valores":
+ *  - "extra": só o botão "Adicionar extra" (e o seu diálogo), para o grupo "Hospedagem e extras";
+ *  - "consumption": a lista de consumo e o botão "Adicionar consumo", para o grupo "Consumo".
+ * Sem only, um botão único oferece os dois tipos.
+ */
+export function ReservationManualConsumption({ reference, charges, book, sourceBook, available, pricingAvailable, embedded = false, only }: {
   reference: string; charges: readonly StayCharge[];
-  book?: PriceBook; sourceBook?: PriceBook; available: boolean; pricingAvailable?: boolean; embedded?: boolean;
+  book?: PriceBook; sourceBook?: PriceBook; available: boolean; pricingAvailable?: boolean; embedded?: boolean; only?: "extra" | "consumption";
 }) {
   const router = useRouter();
   const [mode, setMode] = useState<"edit" | "cancel" | "imported" | null>(null);
@@ -33,7 +42,7 @@ export function ReservationManualConsumption({ reference, charges, book, sourceB
     setSelected(charge); setMode(action); setError(null); retry.current = null;
     newItemId.current = `manual-extra-${crypto.randomUUID()}`;
     setDraft(charge ? { category: "consumption", description: charge.description, amount: (charge.amountCents / 100).toFixed(2), competenceDate: charge.competenceDate, reason: "" }
-      : { category: "", description: "", amount: "", competenceDate: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza" }).format(new Date()), reason: "" });
+      : { category: only ?? "", description: "", amount: "", competenceDate: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza" }).format(new Date()), reason: "" });
   }
   async function loadSourceItems(charge: StayCharge): Promise<ConsumptionChargeItem[] | null> {
     if (charge.sourceItems) return charge.sourceItems;
@@ -111,9 +120,37 @@ export function ReservationManualConsumption({ reference, charges, book, sourceB
   const sourceItems = (charge: StayCharge) => charge.sourceItems ?? loadedItems[charge.id] ?? null;
   const totalDraftCents = draftItems.reduce((sum, item) => sum + Math.round(Number(item.amount.replace(",", ".")) * 100 || 0), 0);
   const changingToExtra = !!selected && mode === "edit" && draft.category === "extra";
-  return <section className={embedded ? `${styles.panel} ${ledger.embedded}` : `reservationCaseSection ${styles.panel}`} id="consumos" aria-label="Extras e consumo locais"><header>{!embedded ? <div><h3>Extras e consumo</h3><p>Lançamentos manuais.</p></div> : null}<button type="button" disabled={!available && !pricingAvailable} onClick={() => open("edit")}>Adicionar extra ou consumo</button></header>
-    {!available ? <p role="status">Consumos indisponíveis. Atualize a página para lançar ou consultar cobranças.</p> : !items.length ? <p className={styles.empty}>Nenhum consumo lançado. Extras aparecem nas linhas acima.</p> : items.map(charge => <article className={`${styles.consumption} ${charge.source === "consumption_api" ? ledger.importedConsumption : ""}`} key={charge.id}>
-      <div className={ledger.consumptionMain}><b>{charge.description}</b><small>Consumo · Competência: {charge.competenceDate.split("-").reverse().join("/")} · {charge.source === "manual" ? "Manual" : "App de consumos"}</small><small>Recebido: {money(charge.distributedCents)} · Saldo: {money(charge.amountCents - charge.distributedCents)}</small>
+  const addLabel = only === "extra" ? "Adicionar extra" : only === "consumption" ? "Adicionar consumo" : "Adicionar extra ou consumo";
+  const addDisabled = only === "extra" ? !pricingAvailable : only === "consumption" ? !available : !available && !pricingAvailable;
+  const addButton = <button type="button" disabled={addDisabled} onClick={() => open("edit")}>{addLabel}</button>;
+  // Lançamento novo a partir de um grupo: o tipo já está escolhido pelo botão. Ao editar, a troca de tipo continua.
+  const fixedType = !!only && !selected;
+  const dialog = mode ? <FinanceDialog compact title={mode === "cancel" ? "Excluir consumo" : mode === "imported" ? "Corrigir consumo integrado" : selected ? "Editar consumo" : addLabel} busy={busy} onClose={() => { if (!busy) setMode(null); }}><form className={styles.editor} onSubmit={save}>
+    {mode === "imported" ? <><p className={styles.hint}>Correção somente nesta reserva. Os itens originais permanecem no app de consumos; o total da cobrança é a soma dos itens abaixo.</p>
+      <div className={ledger.importedEditorItems}>{draftItems.map((item, index) => <fieldset key={item.id} disabled={busy}><legend>Item {index + 1}</legend>
+        <label>Descrição<input required maxLength={200} value={item.description} onChange={event => setDraftItems(current => current.map(row => row.id === item.id ? { ...row, description: event.target.value } : row))}/></label>
+        <div><label>Tipo<select value={item.category} onChange={event => setDraftItems(current => current.map(row => row.id === item.id ? { ...row, category: event.target.value as ItemDraft["category"] } : row))}><option value="minibar">Frigobar</option><option value="pool_bar">Bar da piscina</option></select></label>
+        <label>Quantidade<input required type="number" min="1" step="1" value={item.quantity} onChange={event => setDraftItems(current => current.map(row => row.id === item.id ? { ...row, quantity: event.target.value } : row))}/></label>
+        <label>Total do item (R$)<input required type="number" min="0" step="0.01" inputMode="decimal" value={item.amount} onChange={event => setDraftItems(current => current.map(row => row.id === item.id ? { ...row, amount: event.target.value } : row))}/></label></div>
+        <button type="button" disabled={busy || draftItems.length === 1} onClick={() => setDraftItems(current => current.filter(row => row.id !== item.id))}>Retirar item</button>
+      </fieldset>)}</div>
+      <button type="button" disabled={busy || draftItems.length >= 200} onClick={() => setDraftItems(current => [...current, { id: `local:${crypto.randomUUID()}`, category: "minibar", description: "", quantity: "1", amount: "" }])}>Adicionar item local</button>
+      <p className={ledger.importedEditorTotal}>Total corrigido <strong>{money(totalDraftCents)}</strong></p>
+      <label>Data de competência<input required type="date" value={draft.competenceDate} onChange={event => setDraft({ ...draft, competenceDate: event.target.value })}/></label>
+      <label>Motivo da correção<input required minLength={10} maxLength={300} value={draft.reason} onChange={event => setDraft({ ...draft, reason: event.target.value })}/></label>
+      <p className={styles.hint}>O valor corrigido não pode ficar abaixo do já recebido nesta cobrança ({money(selected?.distributedCents ?? 0)}). Nenhuma entrada financeira é criada ou alterada.</p></> : null}
+    {mode === "cancel" ? <p>Excluir a cobrança de consumo? O histórico será preservado. Retire primeiro eventuais distribuições em Transações.</p> : mode === "imported" ? null : <><p className={styles.hint}>{fixedType ? "" : "Escolha o tipo antes de lançar. "}Isto cria uma cobrança, não um recebimento. Não repita um item já cobrado na Stays.</p><fieldset className={styles.fields} disabled={busy}><div className={styles.formGrid}>
+      {fixedType ? null : <label>Tipo de lançamento<select autoFocus={!selected} required value={draft.category} onChange={event => setDraft({ ...draft, category: event.target.value as Category })}><option value="">Selecione</option><option value="extra" disabled={!pricingAvailable}>Extra</option><option value="consumption" disabled={!available}>Consumo</option></select></label>}
+      <p className={styles.hint}>{changingToExtra ? "Ao mudar para Extra, o consumo anterior é encerrado e o valor passa à composição da reserva. Se já houver dinheiro atribuído, ajuste a distribuição antes." : draft.category === "extra" ? "Extra: soma na composição da reserva, entra junto com a hospedagem na nota de hospedagem e fica fora do lote OTA." : draft.category === "consumption" ? "Consumo: cobrança separada da hospedagem, recebida diretamente pela pousada." : "Extra entra junto com a hospedagem; consumo fica separado."}</p>
+      <label>Descrição<input autoFocus={!!selected || fixedType} required maxLength={200} value={draft.description} onChange={event => setDraft({ ...draft, description: event.target.value })}/></label><label>Valor (R$)<input required type="number" min="0.01" step="0.01" inputMode="decimal" value={draft.amount} onChange={event => setDraft({ ...draft, amount: event.target.value })}/></label><label>Data de competência<input required type="date" value={draft.competenceDate} onChange={event => setDraft({ ...draft, competenceDate: event.target.value })}/></label></div></fieldset></>}
+    {changingToExtra ? <label className={styles.reason}>Motivo da mudança de tipo<input required minLength={3} maxLength={300} value={draft.reason} onChange={event => setDraft({ ...draft, reason: event.target.value })}/></label> : null}
+    <footer className={styles.footer}><div aria-live="polite">{error ? <p role="alert">{error}</p> : null}</div><div><button type="button" disabled={busy} onClick={() => setMode(null)}>Voltar</button><button className={styles.primary} type="submit" disabled={busy || (mode !== "cancel" && !draft.category) || (mode === "imported" && (!Number.isSafeInteger(totalDraftCents) || totalDraftCents < 1 || totalDraftCents < (selected?.distributedCents ?? 0)))}>{busy ? "Salvando…" : mode === "cancel" ? "Excluir consumo" : mode === "imported" ? "Salvar correção" : draft.category === "extra" ? "Salvar extra" : "Salvar consumo"}</button></div></footer>
+  </form></FinanceDialog> : null;
+  // Só o botão de extra: fica no cabeçalho do grupo "Hospedagem e extras"; as linhas dos extras são desenhadas lá.
+  if (only === "extra") return <>{addButton}{dialog}</>;
+  return <section className={embedded ? `${styles.panel} ${ledger.embedded}` : `reservationCaseSection ${styles.panel}`} id="consumos" aria-label={only === "consumption" ? "Consumo da reserva" : "Extras e consumo locais"}><header>{!embedded ? <div><h3>{only === "consumption" ? "Consumo" : "Extras e consumo"}</h3><p>Lançamentos manuais.</p></div> : null}{addButton}</header>
+    {!available ? <p role="status">Consumos indisponíveis. Atualize a página para lançar ou consultar cobranças.</p> : !items.length ? <p className={styles.empty}>{only === "consumption" ? "Nenhum consumo lançado." : "Nenhum consumo lançado. Extras aparecem nas linhas acima."}</p> : items.map(charge => <article className={`${styles.consumption} ${charge.source === "consumption_api" ? ledger.importedConsumption : ""}`} key={charge.id}>
+      <div className={ledger.consumptionMain}><b>{charge.description}</b><small>Consumo · Competência: {charge.competenceDate.split("-").reverse().join("/")} · {charge.source === "manual" ? "Manual" : "App de consumos"}</small>{charge.source === "manual" ? <small>{MANUAL_CONSUMPTION_NOTE}.</small> : null}<small>Recebido: {money(charge.distributedCents)} · Saldo: {money(charge.amountCents - charge.distributedCents)}</small>
         {charge.source === "consumption_api" ? <details className={ledger.consumptionDetails} onToggle={event => { if (event.currentTarget.open && !sourceItems(charge)) void loadSourceItems(charge); }}><summary>Ver itens da conta</summary>
           {importedItems(charge)?.length ? <><ul>{importedItems(charge)!.map(item => <li key={item.id}><span>{item.description}<small>{item.category === "pool_bar" ? "Bar da piscina" : "Frigobar"} · {item.quantity} un.</small></span><strong>{money(item.totalCents)}</strong></li>)}</ul>
             {charge.localItems ? <><p>Itens corrigidos localmente. Total original no app: {money(charge.sourceAmountCents ?? sourceItems(charge)?.reduce((sum, item) => sum + item.totalCents, 0) ?? charge.amountCents)}.</p>
@@ -122,26 +159,6 @@ export function ReservationManualConsumption({ reference, charges, book, sourceB
         </details> : null}</div>
       <div><strong>{money(charge.amountCents)}</strong><div className={styles.actions}>{charge.source === "manual" ? <><button type="button" onClick={() => open("edit", charge)}>Editar</button><button type="button" onClick={() => open("cancel", charge)}>Excluir</button></> : <button type="button" disabled={loadingId === charge.id} onClick={() => void openImported(charge)}>{loadingId === charge.id ? "Carregando…" : "Corrigir itens"}</button>}</div></div>
     </article>)}
-    {mode ? <FinanceDialog compact title={mode === "cancel" ? "Excluir consumo" : mode === "imported" ? "Corrigir consumo integrado" : selected ? "Editar consumo" : "Adicionar extra ou consumo"} busy={busy} onClose={() => { if (!busy) setMode(null); }}><form className={styles.editor} onSubmit={save}>
-      {mode === "imported" ? <><p className={styles.hint}>Correção somente nesta reserva. Os itens originais permanecem no app de consumos; o total da cobrança é a soma dos itens abaixo.</p>
-        <div className={ledger.importedEditorItems}>{draftItems.map((item, index) => <fieldset key={item.id} disabled={busy}><legend>Item {index + 1}</legend>
-          <label>Descrição<input required maxLength={200} value={item.description} onChange={event => setDraftItems(current => current.map(row => row.id === item.id ? { ...row, description: event.target.value } : row))}/></label>
-          <div><label>Tipo<select value={item.category} onChange={event => setDraftItems(current => current.map(row => row.id === item.id ? { ...row, category: event.target.value as ItemDraft["category"] } : row))}><option value="minibar">Frigobar</option><option value="pool_bar">Bar da piscina</option></select></label>
-          <label>Quantidade<input required type="number" min="1" step="1" value={item.quantity} onChange={event => setDraftItems(current => current.map(row => row.id === item.id ? { ...row, quantity: event.target.value } : row))}/></label>
-          <label>Total do item (R$)<input required type="number" min="0" step="0.01" inputMode="decimal" value={item.amount} onChange={event => setDraftItems(current => current.map(row => row.id === item.id ? { ...row, amount: event.target.value } : row))}/></label></div>
-          <button type="button" disabled={busy || draftItems.length === 1} onClick={() => setDraftItems(current => current.filter(row => row.id !== item.id))}>Retirar item</button>
-        </fieldset>)}</div>
-        <button type="button" disabled={busy || draftItems.length >= 200} onClick={() => setDraftItems(current => [...current, { id: `local:${crypto.randomUUID()}`, category: "minibar", description: "", quantity: "1", amount: "" }])}>Adicionar item local</button>
-        <p className={ledger.importedEditorTotal}>Total corrigido <strong>{money(totalDraftCents)}</strong></p>
-        <label>Data de competência<input required type="date" value={draft.competenceDate} onChange={event => setDraft({ ...draft, competenceDate: event.target.value })}/></label>
-        <label>Motivo da correção<input required minLength={10} maxLength={300} value={draft.reason} onChange={event => setDraft({ ...draft, reason: event.target.value })}/></label>
-        <p className={styles.hint}>O valor corrigido não pode ficar abaixo do já recebido nesta cobrança ({money(selected?.distributedCents ?? 0)}). Nenhuma entrada financeira é criada ou alterada.</p></> : null}
-      {mode === "cancel" ? <p>Excluir a cobrança de consumo? O histórico será preservado. Retire primeiro eventuais distribuições em Transações.</p> : mode === "imported" ? null : <><p className={styles.hint}>Escolha o tipo antes de lançar. Isto cria uma cobrança, não um recebimento. Não repita um item já cobrado na Stays.</p><fieldset className={styles.fields} disabled={busy}><div className={styles.formGrid}>
-        <label>Tipo de lançamento<select autoFocus={!selected} required value={draft.category} onChange={event => setDraft({ ...draft, category: event.target.value as Category })}><option value="">Selecione</option><option value="extra" disabled={!pricingAvailable}>Extra</option><option value="consumption" disabled={!available}>Consumo</option></select></label>
-        <p className={styles.hint}>{changingToExtra ? "Ao mudar para Extra, o consumo anterior é encerrado e o valor passa à composição da reserva. Se já houver dinheiro atribuído, ajuste a distribuição antes." : draft.category === "extra" ? "Extra: soma na composição da reserva e fica fora do lote OTA." : draft.category === "consumption" ? "Consumo: cobrança separada, recebida diretamente pela pousada." : "Extra e consumo são identificados separadamente no resumo financeiro."}</p>
-        <label>Descrição<input autoFocus={!!selected} required maxLength={200} value={draft.description} onChange={event => setDraft({ ...draft, description: event.target.value })}/></label><label>Valor (R$)<input required type="number" min="0.01" step="0.01" inputMode="decimal" value={draft.amount} onChange={event => setDraft({ ...draft, amount: event.target.value })}/></label><label>Data de competência<input required type="date" value={draft.competenceDate} onChange={event => setDraft({ ...draft, competenceDate: event.target.value })}/></label></div></fieldset></>}
-      {changingToExtra ? <label className={styles.reason}>Motivo da mudança de tipo<input required minLength={3} maxLength={300} value={draft.reason} onChange={event => setDraft({ ...draft, reason: event.target.value })}/></label> : null}
-      <footer className={styles.footer}><div aria-live="polite">{error ? <p role="alert">{error}</p> : null}</div><div><button type="button" disabled={busy} onClick={() => setMode(null)}>Voltar</button><button className={styles.primary} type="submit" disabled={busy || (mode !== "cancel" && !draft.category) || (mode === "imported" && (!Number.isSafeInteger(totalDraftCents) || totalDraftCents < 1 || totalDraftCents < (selected?.distributedCents ?? 0)))}>{busy ? "Salvando…" : mode === "cancel" ? "Excluir consumo" : mode === "imported" ? "Salvar correção" : draft.category === "extra" ? "Salvar extra" : "Salvar consumo"}</button></div></footer>
-    </form></FinanceDialog> : null}
+    {dialog}
   </section>;
 }
