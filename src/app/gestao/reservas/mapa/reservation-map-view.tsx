@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { createPortal } from "react-dom";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { addMapDays, layoutMapBars, mapNoteLines, MAP_VIEWS, type MapReservationWithFinancial, type MapUnit, type MapViewDays } from "@/gestao/lib/reservations/reservation-map";
-import { MapNoteDots, MapNoteLegend, MapNoteLines } from "./map-note-marks";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { addMapDays, layoutMapBars, MAP_VIEWS, type MapReservationWithFinancial, type MapUnit, type MapViewDays } from "@/gestao/lib/reservations/reservation-map";
+import { MapNoteDots, MapNoteLegend, MapNoteLines, mapNoteMarks, tapOpensPreviewFirst } from "./map-note-marks";
 import { clearReservationMapCache, getReservationMapCache, reservationMapCacheKey, saveReservationMapCache,
   subscribeReservationMapCache, type ReservationMapResponse } from "@/gestao/lib/reservations/reservation-map-cache";
 import styles from "./reservation-map.module.css";
@@ -56,7 +56,8 @@ function FinancialPreview({ reservation, position }: { reservation: MapReservati
       <div><dt>Recebido nesta reserva</dt><dd>{money(financial?.receivedCents)}</dd></div>
       <div><dt>Falta receber</dt><dd>{money(financial?.remainingCents, "A definir")}</dd></div>
     </dl>
-    <MapNoteLines notes={reservation.notes} />
+    <MapNoteLines notes={reservation.notes} stage={reservation.stage} />
+    <p className={styles.previewTouchHint}>Toque de novo na reserva para abrir a ficha.</p>
     <footer data-state={financial?.status ?? "pending"}>{financial?.status === "completed" ? "Financeiro quitado" : "Financeiro pendente"}</footer>
   </aside>, document.getElementById("gestao-root") ?? document.body);
 }
@@ -67,6 +68,8 @@ function UnitRow({ unit, reservations, start, days, today, dayWidth, onPreview, 
   onDismiss: () => void; previewId: string | null;
 }) {
   const { bars, lanes } = layoutMapBars(reservations, start, days);
+  // Toque: o que se sabia quando o dedo encostou na barra (o resumo dela já estava aberto?).
+  const tap = useRef<{ id: string; wasOpen: boolean } | null>(null);
   return <tr style={{ height: 16 + lanes * 40 }}>
     <th scope="row" className={styles.unitCell}><strong>{unit.internalName}</strong>
       <small>{unit.status === "active" ? bars.length ? `${bars.length} reserva${bars.length === 1 ? "" : "s"}` : "Sem reservas no período" : "Unidade não ativa"}</small>
@@ -79,7 +82,7 @@ function UnitRow({ unit, reservations, start, days, today, dayWidth, onPreview, 
           const r = bar.reservation;
           const guest = r.stage === "blocked" || r.stage === "maintenance"
             ? stageLabels[r.stage] : r.primaryGuestName?.trim() || "Hóspede não informado pela Stays";
-          const noteLabels = mapNoteLines(r.notes).map(line => line.label);
+          const noteLabels = mapNoteMarks(r.notes, r.stage).map(line => line.label);
           const details = [`${guest} · ${r.reference} · ${stageLabels[r.stage]} · ${shortDate(r.checkInDate)} a ${shortDate(r.checkOutDate)} · ${r.guestCount} hóspede${r.guestCount === 1 ? "" : "s"}`,
             ...noteLabels].join(" · ");
           const geometry = { left: bar.left * dayWidth, width: bar.width * dayWidth, top: 10 + bar.lane * 40 };
@@ -89,9 +92,16 @@ function UnitRow({ unit, reservations, start, days, today, dayWidth, onPreview, 
             data-clipped-end={bar.clippedEnd || undefined} style={geometry} title={hasFinancialPreview ? undefined : details}
             onMouseEnter={hasFinancialPreview ? event => onPreview(r, event.currentTarget) : undefined} onMouseLeave={onDismiss}
             onFocus={hasFinancialPreview ? event => onPreview(r, event.currentTarget) : undefined} onBlur={onDismiss}
+            onPointerDown={hasFinancialPreview ? event => { tap.current = event.pointerType === "touch" ? { id: r.externalId, wasOpen: previewId === r.externalId } : null; } : undefined}
+            onClick={hasFinancialPreview ? event => {
+              // No celular o primeiro toque só mostra o resumo (com as notas por extenso); o segundo abre a reserva.
+              const first = tapOpensPreviewFirst(tap.current, r.externalId);
+              tap.current = null;
+              if (first) { event.preventDefault(); onPreview(r, event.currentTarget); }
+            } : undefined}
             aria-describedby={hasFinancialPreview && previewId === r.externalId ? "reservation-map-financial-tooltip" : undefined}
             aria-label={`Abrir reserva ${r.reference}: ${details}`}>
-            <span>{guest}</span><MapNoteDots notes={r.notes} /><small>{r.reference}</small>
+            <span>{guest}</span><MapNoteDots notes={r.notes} stage={r.stage} /><small>{r.reference}</small>
           </Link>;
         }) : null}
       </td>;
@@ -166,7 +176,7 @@ export function ReservationMapView({ today }: { today: string }) {
     const width = Math.min(320, window.innerWidth - 24);
     const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
     // Altura estimada do resumo, já com as duas linhas das notas fiscais (sem medir o elemento).
-    const estimatedHeight = 480;
+    const estimatedHeight = 500;
     const top = rect.bottom + estimatedHeight + 12 < window.innerHeight
       ? rect.bottom + 8 : Math.max(12, rect.top - estimatedHeight - 8);
     setPreviewPosition({ externalId: reservation.externalId, left, top, width });
@@ -226,7 +236,7 @@ export function ReservationMapView({ today }: { today: string }) {
         <div>{visible.unassigned.map(reservation => <Link key={reservation.externalId}
           href={gestaoPath(`/reservas/${encodeURIComponent(reservation.reference)}`)}>Ver reserva {reservation.reference}</Link>)}</div>
       </section> : null}
-      <p className={styles.note}>Os dois pontinhos em cada reserva mostram a nota de hospedagem (círculo) e a nota de consumo (quadradinho); passe o mouse ou toque na reserva para ler por extenso. “Indisponível” quer dizer que a consulta falhou agora, não que a nota não existe.</p>
+      <p className={styles.note}>Os dois pontinhos em cada reserva mostram a nota de hospedagem (círculo) e a nota de consumo (quadradinho); passe o mouse sobre a reserva para ler por extenso; no celular, o primeiro toque mostra o resumo e o segundo abre a reserva. “Indisponível” quer dizer que a consulta falhou agora, não que a nota não existe. “Teste” é nota emitida no ambiente de teste, sem valor fiscal.</p>
       <p className={styles.note}>As cores indicam a fase da estadia pela data, não confirmam check-in ou check-out. Bloqueios e manutenções aparecem na grade; reservas canceladas não aparecem. O mapa é somente leitura: alterações operacionais continuam na Stays.</p>
     </> : <div className={styles.emptyState} role="status" aria-live="polite">
       {error ? <><strong>Mapa indisponível</strong><p>{error}</p><button type="button" onClick={() => setRefresh(value => value + 1)}>Tentar novamente</button></>
