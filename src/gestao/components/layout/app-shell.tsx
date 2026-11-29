@@ -37,12 +37,14 @@ export function AppShell({ children, pageAccess, readOnly = false }: { children:
   const pathname = usePathname();
   const [groupStates, setGroupStates] = useState<Record<string, boolean>>({});
   const [mobileOpen, setMobileOpen] = useState(false);
-  if (pathname === gestaoPath("/login")) return <div className="loginShell">{children}</div>;
+  // A pagina central (/gestao) usa a moldura do sistema principal: fica FORA de .gestao-root,
+  // porque o CSS da area desfaz (all: revert) os estilos do sistema principal ali dentro.
+  if (pathname === gestaoPath("/")) return <>{children}</>;
   const visiblePages = appPages.filter((page) => pageAccess.includes(page.key));
   const groups = [...new Set(visiblePages.map((page) => page.group))].map((label) => ({ label, links: visiblePages.filter((page) => page.group === label) }));
   const isPageActive = (page: typeof appPages[number]) => (page.key === "reservations" && pathname.startsWith(gestaoPath("/reservas/mapa"))) ? false
     : pathname === gestaoPath(page.href) || (page.href !== "/" && pathname.startsWith(`${gestaoPath(page.href)}/`)) || (page.key === "financial_receipts" && pathname.startsWith(gestaoPath("/financeiro/conciliacao")));
-  return <div className="appShell" data-read-only={readOnly ? "true" : undefined}>
+  return <div className="gestao-root" id="gestao-root"><div className="appShell" data-read-only={readOnly ? "true" : undefined}>
     <a className="skip" href="#main">Ir para o conteúdo</a><button className="mobileMenuButton" aria-controls="main-navigation" aria-expanded={mobileOpen} aria-label="Abrir menu" type="button" onClick={() => setMobileOpen(true)}>{icon("menu")}</button>
     {mobileOpen ? <button className="sidebarScrim" aria-label="Fechar menu" type="button" onClick={() => setMobileOpen(false)}/> : null}
     <aside className={`sidebar ${mobileOpen ? "mobileOpen" : ""}`}>
@@ -53,7 +55,7 @@ export function AppShell({ children, pageAccess, readOnly = false }: { children:
         const id = `nav-group-${group.label.toLowerCase()}`;
         return <section data-group={group.label} key={group.label} className={active || (group.label === "Hospedagem" && pathname.startsWith(gestaoPath("/reservas/mapa"))) ? "navGroup activeGroup" : "navGroup"}><button type="button" className="navGroupToggle" aria-expanded={expanded} aria-controls={id} onClick={() => setGroupStates((current) => ({ ...current, [group.label]: !expanded }))}><span>{group.label}</span><i aria-hidden="true">⌄</i></button><div id={id} className={expanded ? "navGroupLinks expanded" : "navGroupLinks"}>{group.links.map((link) => <Fragment key={link.key}><Link href={gestaoPath(link.href)} aria-label={link.label} className={isPageActive(link) ? "active" : ""} title={link.label} onClick={() => setMobileOpen(false)}><span className="navLinkIcon">{navigationIcon(link.key)}</span><span>{link.label}</span></Link>{link.key === "reservations" ? <Link href={gestaoPath("/reservas/mapa")} aria-label="Mapa de reservas" className={pathname.startsWith(gestaoPath("/reservas/mapa")) ? "active" : ""} title="Mapa de reservas" onClick={() => setMobileOpen(false)}><span className="navLinkIcon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h18M3 12h18M3 17h18M7 4v16M12 7v5M16 12v5"/></svg></span><span>Mapa de reservas</span></Link> : null}</Fragment>)}</div></section>;
       })}</nav>
-      <div className="sidebarMeta"><p className="demoStamp">Dados operacionais protegidos<br />Integrações em modo controlado</p><form action={gestaoPath("/api/auth/logout")} method="post" className="logoutForm"><button type="submit">{icon("logout")}<span>Sair do sistema</span></button></form></div>
+      <div className="sidebarMeta"><p className="demoStamp">Dados operacionais protegidos<br />Integrações em modo controlado</p><form action={gestaoPath("/api/auth/logout")} method="post" className="logoutForm"><button type="submit">{icon("logout")}<span>Voltar ao sistema</span></button></form></div>
     </aside><div className="workspace"><header className="topbar"><span><i /> Ambiente protegido</span><b>{readOnly ? "Acesso somente leitura" : "Dados operacionais"}</b></header><main id="main" className={pathname.startsWith(gestaoPath("/reservas/mapa")) ? "reservationMapMain" : undefined}>{children}</main><footer>Vila Corada · sistema interno · acesso restrito</footer></div>
-  </div>;
+  </div></div>;
 }

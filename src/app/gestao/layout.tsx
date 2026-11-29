@@ -22,9 +22,6 @@ export default async function GestaoLayout({ children }: Readonly<{ children: Re
   if (!gestaoEnabled()) notFound();
   const cookieStore = await cookies();
   const identity = getSessionIdentity(cookieStore.get(SESSION_COOKIE)?.value, process.env.APP_SESSION_SECRET);
-  return (
-    <div className="gestao-root" id="gestao-root">
-      <AppShell pageAccess={identity?.pageAccess ?? []} readOnly={identity?.readOnly === true}>{children}</AppShell>
-    </div>
-  );
+  // O <div class="gestao-root"> agora e colocado pelo AppShell, que o dispensa na pagina central (/gestao).
+  return <AppShell pageAccess={identity?.pageAccess ?? []} readOnly={identity?.readOnly === true}>{children}</AppShell>;
 }
