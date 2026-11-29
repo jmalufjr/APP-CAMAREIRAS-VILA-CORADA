@@ -238,6 +238,46 @@ export async function listUnpaidConsumptionBills(staysReservationIds: readonly s
   }
 }
 
+export type ConsumptionBillPayment = {
+  accountId: string;
+  /** A conta está paga no aplicativo. */
+  paid: boolean;
+  paidAt: string | null;
+  /** Forma de pagamento como está no aplicativo (pix, cartao_credito...); null quando não foi registrada. */
+  paymentMethod: string | null;
+};
+
+/**
+ * Pagamento (situação, data e forma) das contas pedidas, em lote. Serve à regra de "em qual nota o consumo sai":
+ * conta paga antes do início da nota de consumo e conta paga sem forma de pagamento saem na nota de hospedagem.
+ * Somente leitura. Conta que não existe fica fora da lista; erro de leitura nunca vira lista vazia.
+ */
+export async function listConsumptionBillPayments(accountIds: readonly string[]): Promise<{ state: "ready"; payments: ConsumptionBillPayment[] } | { state: "unavailable"; issue: string }> {
+  const ids = [...new Set(accountIds.filter(id => typeof id === "string" && UUID.test(id)).map(id => id.toLowerCase()))];
+  if (!ids.length) return { state: "ready", payments: [] };
+  try {
+    const client = directClient();
+    if (client === "mismatch") return { state: "unavailable", issue: "database_mismatch" };
+    if (!client) return { state: "unavailable", issue: "database_unconfigured" };
+    const payments: ConsumptionBillPayment[] = [];
+    for (let start = 0; start < ids.length; start += UNPAID_CHUNK) {
+      const { data, error, count } = await client.from("room_bills").select("id, status, payment_method, paid_at", { count: "exact" })
+        .in("id", ids.slice(start, start + UNPAID_CHUNK)).order("id", { ascending: true }).limit(UNPAID_CHUNK);
+      if (error || !Array.isArray(data) || typeof count !== "number") throw new ConsumptionReadError("database_error");
+      if (count !== data.length) throw new ConsumptionReadError("accounts_incomplete");
+      for (const row of data as unknown as { id: unknown; status: unknown; payment_method: unknown; paid_at: unknown }[]) {
+        if (typeof row.id !== "string" || typeof row.status !== "string") throw new ConsumptionReadError("bill_shape");
+        payments.push({ accountId: row.id.toLowerCase(), paid: mapStatus(row.status) === "paid",
+          paidAt: typeof row.paid_at === "string" && row.paid_at ? row.paid_at : null,
+          paymentMethod: typeof row.payment_method === "string" && row.payment_method ? row.payment_method : null });
+      }
+    }
+    return { state: "ready", payments };
+  } catch (error) {
+    return { state: "unavailable", issue: issueOf(error) };
+  }
+}
+
 /** Produtos reais do frigobar e do bar da piscina (ativos e inativos), para a tela de vínculos. */
 export async function listConsumptionProducts(): Promise<{ state: "ready"; products: ConsumptionProduct[] } | { state: "unavailable"; issue: string }> {
   try {

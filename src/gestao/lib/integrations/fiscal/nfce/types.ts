@@ -159,6 +159,11 @@ export type NfceAuthorizationResult =
       statusCode: string | null;
       message: string | null;
       responseXml: string | null;
+      /**
+       * true SÓ quando há certeza de que nenhum byte da nota saiu deste servidor (a conexão nem chegou a abrir).
+       * Ausente = pode ter chegado: nunca reenviar.
+       */
+      notSent?: boolean;
     };
 
 export type NfceProtocolQueryResult =

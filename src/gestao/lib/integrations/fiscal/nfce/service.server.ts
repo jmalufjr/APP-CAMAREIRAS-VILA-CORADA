@@ -10,6 +10,7 @@ import { buildQrCodeUrl } from "./qr";
 import { parseAuthorizationResponse, parseCancelResponse, parseProtocolQueryResponseFor, parseServiceStatusResponse } from "./responses";
 import { appendSupplement, signNfeDocument, verifyNfeSignature } from "./signature.server";
 import { NfceTransportError, nfceSoapRequest, nfceTransportMessage, type NfceSoapService } from "./soap.server";
+import { SEFAZ_UNTRUSTED_TLS_CODES } from "../sefaz-trust.server";
 import { NFE_NS } from "./text";
 import { buildNfceXml } from "./xml";
 
@@ -47,7 +48,17 @@ const lotId = (value: string | undefined) => {
   return id;
 };
 
-type Uncertain = { outcome: "unknown"; reason: NfceUncertainReason; statusCode: string | null; message: string | null; responseXml: string | null };
+type Uncertain = { outcome: "unknown"; reason: NfceUncertainReason; statusCode: string | null; message: string | null; responseXml: string | null; notSent?: boolean };
+
+/**
+ * Falhas em que a conexão com a SEFAZ nem chegou a abrir: o endereço não foi encontrado, a porta recusou, ou este
+ * servidor não reconheceu o certificado de segurança da SEFAZ (a conversa segura não se completa e o pedido não é
+ * enviado). Só estas dão certeza de que nada saiu; tempo esgotado e conexão caída podem ter chegado.
+ */
+const NEVER_CONNECTED = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "EXTRA_CA_INVALID"]);
+export function nfceTransportNeverConnected(error: NfceTransportError): boolean {
+  return error.reason === "network" && (NEVER_CONNECTED.has(error.detail) || SEFAZ_UNTRUSTED_TLS_CODES.has(error.detail));
+}
 
 /** Envia e devolve o corpo quando ele pode ser lido como resposta; senão, o resultado incerto pronto. */
 async function exchange(service: NfceSoapService, environment: NfceEnvironment, payloadXml: string, pem: NfcePemCertificate, timeoutMs: number | undefined,
@@ -60,7 +71,8 @@ async function exchange(service: NfceSoapService, environment: NfceEnvironment, 
     }
     return { body: response.body };
   } catch (error) {
-    if (error instanceof NfceTransportError) return { failure: { outcome: "unknown", reason: error.reason, statusCode: null, message: nfceTransportMessage(error), responseXml: null } };
+    if (error instanceof NfceTransportError) return { failure: { outcome: "unknown", reason: error.reason, statusCode: null, message: nfceTransportMessage(error), responseXml: null,
+      ...(nfceTransportNeverConnected(error) ? { notSent: true } : {}) } };
     return { failure: { outcome: "unknown", reason: "network", statusCode: null, message: "Não foi possível falar com a SEFAZ.", responseXml: null } };
   }
 }

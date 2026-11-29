@@ -38,12 +38,14 @@ export function lodgingInvoiceDiffers(invoice: Pick<InvoiceSummary, "status" | "
 }
 /**
  * Uses the guest of the stay, never the optional invoice recipient.
- * scope "total" é o texto das notas antigas (com o consumo dentro); "lodging_only" não fala em consumo.
+ * O texto segue o CONTEÚDO da nota: fala em consumo sempre que a nota leva consumo dentro. scope "total" é o texto
+ * das notas antigas (com o consumo dentro); nota só de hospedagem ("lodging_only") só fala em consumo quando leva
+ * algum (lançado à mão, ajustado à mão, conta sem nota de consumo): includesConsumption = true.
  */
-export function invoiceServiceDescription(stay: InvoiceStay, scope: InvoiceScope = "total") {
+export function invoiceServiceDescription(stay: InvoiceStay, scope: InvoiceScope = "total", includesConsumption: boolean = scope === "total") {
   const text = (value: string | null) => value?.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim() || "Não informado na origem";
   const date = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split("-").reverse().join("/") : "Não informado na origem";
-  const included = scope === "lodging_only" ? "incluindo extras da estadia" : "incluindo extras e consumo da estadia";
+  const included = scope === "lodging_only" && !includesConsumption ? "incluindo extras da estadia" : "incluindo extras e consumo da estadia";
   return `Serviços de hospedagem da reserva ${text(stay.reference)}, ${included}. Hóspede: ${text(stay.primaryGuestName)}; Check-in: ${date(stay.checkInDate)}; Check-out: ${date(stay.checkOutDate)}; Canal da reserva: ${text(stay.originName)}.`;
 }
 /** Missing checkout time is conservative: eligibility starts the next day. */

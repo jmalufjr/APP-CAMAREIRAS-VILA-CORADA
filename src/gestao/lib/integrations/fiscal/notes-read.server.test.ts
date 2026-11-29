@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   listInvoices: vi.fn(),
   unpaid: { state: "ready", bills: [] } as { state: string; bills?: Record<string, unknown>[]; issue?: string },
   unpaidCalls: [] as string[][],
+  payments: { state: "ready", payments: [] } as { state: string; payments?: Record<string, unknown>[]; issue?: string },
 }));
 
 // Banco em memória: respeita os filtros que as leituras usam, para o teste provar o que realmente é pedido.
@@ -72,11 +73,12 @@ vi.mock("@supabase/supabase-js", () => ({ createClient: () => ({ from: (table: s
 vi.mock("./invoice.server", () => ({ listInvoices: (...args: unknown[]) => state.listInvoices(...args) }));
 // Contas ainda sem pagamento vêm do banco do aplicativo de consumo (outra leitura, em lote).
 vi.mock("@/gestao/lib/integrations/consumos/consumption-raw-lines.server", () => ({
-  listUnpaidConsumptionBills: async (ids: string[]) => { state.unpaidCalls.push([...ids]); return state.unpaid; } }));
+  listUnpaidConsumptionBills: async (ids: string[]) => { state.unpaidCalls.push([...ids]); return state.unpaid; },
+  listConsumptionBillPayments: async () => state.payments }));
 
 import { sealNfcePayload } from "./nfce/sealed-payload.server";
 import {
-  getDfeDocument, getDfeDocumentXml, getDfeSourceStatuses, getNfceDocument, getNfceDocumentPayload, listDfeDocuments,
+  getDfeDocument, getDfeDocumentXml, getDfeSourceStatuses, getNfceDocument, getNfceDocumentPayload, listAcceptedTestQrVersions, listDfeDocuments,
   listNfceDocumentEvents, listNfceDocuments, listProductMap, listReservationNotes, nfceReadEnvironment,
 } from "./notes-read.server";
 
@@ -128,6 +130,8 @@ beforeEach(() => {
   state.failing.clear(); state.truncated.clear(); state.reads = [];
   state.listInvoices.mockReset().mockResolvedValue({ available: true, invoices: new Map() });
   state.unpaid = { state: "ready", bills: [] }; state.unpaidCalls = [];
+  state.payments = { state: "ready", payments: [] };
+  vi.stubEnv("FISCAL_NFCE_START_DATE", "");
   vi.stubEnv("SUPABASE_URL", "https://example.supabase.co");
   vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "synthetic");
   vi.stubEnv("FISCAL_ISSUANCE_KEY_BASE64", Buffer.alloc(32, 1).toString("base64"));
@@ -305,6 +309,53 @@ describe("selos por reserva", () => {
     expect(result.notes.get("res-unknown")!.lodging).toEqual({ state: "pending" });
   });
 
+  it("nota de hospedagem viva só de hospedagem com a nota de consumo desligada: o consumo fica pendente, nunca 'incluído'", async () => {
+    vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "homologation");
+    state.tables.stay_charges = [charge("res-only", ACCOUNT_A), charge("res-total", ACCOUNT_B), charge("res-none", ACCOUNT_C)];
+    state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([
+      ["res-only", invoice("res-only", "issued", { scope: "lodging_only", amount_cents: 100000 })],
+      ["res-total", invoice("res-total", "issued", { scope: "total", amount_cents: 102500 })],
+    ]) });
+    const result = await listReservationNotes(["res-only", "res-total", "res-none"], { stayTotalCents: new Map([["res-only", 102500]]) });
+    expect(result.notes.get("res-only")!.consumption).toMatchObject({ state: "pending", pendingCount: 1, includedInLodgingCount: 0,
+      detail: "A nota de hospedagem desta reserva saiu sem este consumo. Falta a nota de consumo" });
+    // A nota emitida confere com o valor dela (saiu mesmo sem o consumo): quem acusa a falta é o consumo.
+    expect(result.notes.get("res-only")!.lodging).toMatchObject({ amountMismatch: false });
+    expect(result.notes.get("res-total")!.consumption.state).toBe("included_in_lodging");
+    expect(result.notes.get("res-none")!.consumption.state).toBe("included_in_lodging");
+  });
+
+  it("conta paga antes do início da nota de consumo, ou sem forma de pagamento, sai na nota de hospedagem; sem ler o pagamento, indisponível", async () => {
+    vi.stubEnv("FISCAL_NFCE_START_DATE", "2026-12-01");
+    state.tables.stay_charges = [charge("res-old", ACCOUNT_A), charge("res-new", ACCOUNT_B), charge("res-nopay", ACCOUNT_C)];
+    state.payments = { state: "ready", payments: [
+      { accountId: ACCOUNT_A, paid: true, paidAt: "2026-09-10T15:00:00Z", paymentMethod: "pix" },
+      { accountId: ACCOUNT_B, paid: true, paidAt: "2026-12-02T15:00:00Z", paymentMethod: "pix" },
+      { accountId: ACCOUNT_C, paid: true, paidAt: "2026-12-02T15:00:00Z", paymentMethod: null },
+    ] };
+    state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([["res-old", invoice("res-old", "issued", { scope: "lodging_only", amount_cents: 102500 })]]) });
+    const result = await listReservationNotes(["res-old", "res-new", "res-nopay"], { stayTotalCents: new Map([["res-old", 102500]]) });
+    expect(result.notes.get("res-old")!.consumption).toMatchObject({ state: "included_in_lodging",
+      detail: "Conta paga antes do início da nota de consumo: sai na nota de hospedagem" });
+    // A nota só de hospedagem leva a conta antiga dentro: 102500 confere.
+    expect(result.notes.get("res-old")!.lodging).toMatchObject({ expectedAmountCents: 102500, amountMismatch: false });
+    expect(result.notes.get("res-new")!.consumption.state).toBe("pending");
+    expect(result.notes.get("res-nopay")!.consumption).toMatchObject({ state: "included_in_lodging",
+      detail: "Conta sem forma de pagamento registrada: sai na nota de hospedagem" });
+
+    state.payments = { state: "unavailable", issue: "database_error" };
+    const blind = await listReservationNotes(["res-old", "res-new"]);
+    expect(blind.notes.get("res-new")!.consumption.state).toBe("unavailable");
+    expect(blind.notes.get("res-old")!.consumption.state).toBe("unavailable");
+  });
+
+  it("nota de consumo é achada pela CONTA: conta movida de reserva continua emitida e não fica pendente na reserva nova", async () => {
+    state.tables.stay_charges = [charge("res-new", ACCOUNT_A)];
+    state.tables.nfce_documents = [nfce({ reservation_external_id: "res-old", account_id: ACCOUNT_A, amount_cents: 2500 })];
+    const result = await listReservationNotes(["res-new"]);
+    expect(result.notes.get("res-new")!.consumption).toMatchObject({ state: "issued", issuedCount: 1, amountCents: 2500, pendingCount: 0 });
+  });
+
   it("hospedagem: avisa quando a nota emitida ficou diferente do valor atual da reserva", async () => {
     state.tables.stay_charges = [charge("res-total", ACCOUNT_A), charge("res-only", ACCOUNT_B)];
     state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([
@@ -436,6 +487,30 @@ describe("NFC-e emitidas pelo sistema", () => {
     expect(state.reads).toHaveLength(0);
     state.failing.add("nfce_documents");
     await expect(getNfceDocument(String(target.id))).rejects.toThrow("FISCAL_UNAVAILABLE");
+  });
+
+  it("versões de QR Code com nota de TESTE aceita pela SEFAZ: só homologação, com protocolo, lidas do XML autorizado", async () => {
+    const KEY = "2".repeat(44);
+    const sealedNote = (environment: "homologation" | "production", qr: string | null, overrides: Row = {}) => {
+      const identity = { property_id: PROPERTY, environment, account_id: ACCOUNT_A, request_id: uuid() };
+      const payload = { version: 1 as const, consumer: { cpf: null }, account: { id: ACCOUNT_A, version: 7, paidAt: null, paymentMethod: "pix", paidCents: 1600 },
+        items: [], payments: [{ tPag: "20", amountCents: 1500 }],
+        ...(qr === null ? {} : { nfeProcXml: `<nfeProc><NFe><infNFeSupl><qrCode><![CDATA[https://example.test/consultarNFCe.aspx?p=${KEY}|${qr}]]></qrCode></infNFeSupl></NFe></nfeProc>` }) };
+      return nfce({ ...identity, sealed_payload: sealNfcePayload(payload, identity), ...overrides });
+    };
+    expect(await listAcceptedTestQrVersions()).toEqual({ available: true, versions: [] });
+    state.tables.nfce_documents = [
+      sealedNote("homologation", "2|2|1|abcdef"),                                    // teste aceito com QR versão 2
+      sealedNote("homologation", "3|2", { status: "cancelled" }),                    // teste aceito com QR versão 3 e depois cancelado: a SEFAZ aceitou
+      sealedNote("production", "4|1"),                                               // nota de verdade não é prova de teste
+      sealedNote("homologation", "5|2", { status: "rejected", protocol: null }),     // recusada não prova nada
+      sealedNote("homologation", "6|2", { status: "unknown", protocol: null }),      // sem resposta não prova nada
+      sealedNote("homologation", null),                                              // sem o XML autorizado guardado
+      { ...sealedNote("homologation", "7|2"), account_id: ACCOUNT_B },               // conteúdo que não abre é ignorado
+    ];
+    expect(await listAcceptedTestQrVersions()).toEqual({ available: true, versions: ["2", "3"] });
+    state.failing.add("nfce_documents");
+    expect(await listAcceptedTestQrVersions()).toEqual({ available: false, versions: [] });
   });
 
   it("abre o conteúdo cifrado só da própria linha", async () => {

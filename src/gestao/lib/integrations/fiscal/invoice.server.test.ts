@@ -7,6 +7,10 @@ const importedConsumption={id:"imported-synthetic",kind:"consumption",source:"co
 vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server",()=>({getStaysHospitalitySnapshot:async()=>({state:state.sourceUnavailable?"unavailable":"connected",complete:true,reservations:[{
   externalId:"synthetic",reference:"QA",checkInDate:"2026-09-27",checkOutDate:state.checkout,checkOutTime:"12:00",grossCents:state.total,
   hostingCents:10000,extrasCents:1000,currency:"BRL",status:state.status,originName:state.channel,primaryGuestName:state.guest,client:state.clientName?{name:state.clientName}:null}]}),getStaysReservationDetail:async(_r:unknown,_e:unknown,fallback:unknown)=>({state:"connected",detail:fallback})}));
+// Pagamento das contas de consumo (lido do aplicativo): data e forma decidem em qual nota a conta sai.
+const bills=vi.hoisted(()=>({facts:new Map<string,{paid:boolean;paidAt:string|null;paymentRecognized:boolean}>() as Map<string,{paid:boolean;paidAt:string|null;paymentRecognized:boolean}>|null,startDate:null as string|null,asked:[] as string[][]}));
+vi.mock("./consumption-bill-facts.server",()=>({readConsumptionBillFacts:async(ids:string[])=>{bills.asked.push([...ids]);return bills.facts;},
+  lodgingAmountFacts:(billFacts:unknown)=>({nfceStartDate:bills.startDate,billFacts})}));
 vi.mock("@/gestao/lib/finance/reservation-pricing.server",()=>({listPriceBooks:async()=>({state:"connected",books:new Map()})}));
 vi.mock("@/gestao/lib/finance/receipt-distributions.server",()=>({listStayCharges:async()=>({state:"connected",charges:structuredClone(state.charges)})}));
 vi.mock("./invoice-transport.server",()=>({dpsId:(n:number)=>`DPS${n}`,fiscalRequest:(...args:unknown[])=>state.post(...args),signDps:(...args:unknown[])=>state.sign(...args),verifyIssuedXml:(...args:unknown[])=>state.verify(...args),verifyCancellation:(...args:unknown[])=>state.cancel(...args)}));
@@ -35,6 +39,7 @@ const recipient={document:"",name:"",email:""};
 /** Nota de consumo ligada em produção: é o que tira o consumo importado da nota de hospedagem. */
 const nfceInProduction=()=>{vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED","true");vi.stubEnv("FISCAL_NFCE_ENVIRONMENT","production");};
 beforeEach(()=>{
+  bills.facts=new Map();bills.startDate=null;bills.asked=[];
   state.liveNfce=[];state.nfceError=false;state.nfceReads=0;state.status="booked";
   vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED","");vi.stubEnv("FISCAL_NFCE_ENVIRONMENT","");
   state.row=null;state.sourceUnavailable=false;state.checkout="2026-09-29";state.total=11000;state.guest="Hóspede Sintético";state.clientName=null;state.channel="Booking.com";state.charges=[manualConsumption];
@@ -191,6 +196,35 @@ describe("em qual nota o consumo sai (regra única), na nota de hospedagem",()=>
     nfceInProduction();state.charges=[manualConsumption,linked];
     expect(await invoiceSource("QA")).toMatchObject({scope:"lodging_only",amountCents:13000,importedConsumptionCents:3500,nfceProduction:true});
   });
+  it("g) conta paga antes do início da nota de consumo fica dentro da nota de hospedagem; paga depois, fica fora",async()=>{
+    nfceInProduction();state.charges=[manualConsumption,linked];
+    const account=String(linked.sourceKey).slice("consumption-account:".length).toLowerCase();
+    bills.startDate="2026-12-01";
+    bills.facts=new Map([[account,{paid:true,paidAt:"2026-09-10T15:00:00Z",paymentRecognized:true}]]);
+    const old=await invoiceSource("QA");
+    expect(old).toMatchObject({scope:"lodging_only",amountCents:16500,importedConsumptionCents:0,includesConsumption:true});
+    expect(old.description).toContain("incluindo extras e consumo da estadia.");
+    expect(bills.asked.at(-1)).toEqual([account]);
+    bills.facts=new Map([[account,{paid:true,paidAt:"2026-12-02T15:00:00Z",paymentRecognized:true}]]);
+    const recent=await invoiceSource("QA");
+    expect(recent).toMatchObject({amountCents:13000,importedConsumptionCents:3500});
+    // Mudou em qual nota a conta sai: o que foi preparado antes não vale mais.
+    expect(recent.hash).not.toBe(old.hash);
+  });
+  it("h) conta paga sem forma de pagamento não fica fora das duas notas: entra na nota de hospedagem",async()=>{
+    nfceInProduction();state.charges=[manualConsumption,linked];
+    const account=String(linked.sourceKey).slice("consumption-account:".length).toLowerCase();
+    bills.facts=new Map([[account,{paid:true,paidAt:"2026-12-02T15:00:00Z",paymentRecognized:false}]]);
+    expect(await invoiceSource("QA")).toMatchObject({scope:"lodging_only",amountCents:16500,importedConsumptionCents:0});
+  });
+  it("sem conseguir ler o pagamento das contas, a nota de hospedagem não é preparada em produção; fora de produção nada muda",async()=>{
+    state.charges=[manualConsumption,linked];bills.facts=null;
+    expect(await invoiceSource("QA")).toMatchObject({scope:"total",amountCents:16500});
+    nfceInProduction();
+    await expect(invoiceSource("QA")).rejects.toThrow("TOTAL_UNAVAILABLE");
+    await expect(prepareInvoice("QA",recipient,0,"synthetic-actor")).rejects.toThrow("TOTAL_UNAVAILABLE");
+    expect(state.row).toBeNull();
+  });
   it("b) ligar a produção depois de preparar: o rascunho antigo, com o consumo dentro, nunca é enviado",async()=>{
     state.charges=[manualConsumption,linked];
     await prepareInvoice("QA",recipient,0,"synthetic-actor");
@@ -287,8 +321,16 @@ describe("lodging invoice without the consumption imported from the app (D4)",()
     expect(state.row).toMatchObject({status:"draft",amount_cents:13000,scope:"lodging_only"});
     const current=await invoiceSource("QA");
     expect(current).toMatchObject({scope:"lodging_only",amountCents:13000,importedConsumptionCents:3500});
-    expect(current.description).toContain("incluindo extras da estadia.");
-    expect(current.description.toLowerCase()).not.toContain("consumo");
+    // A nota leva consumo dentro (o lançado à mão): o texto do serviço diz isso, mesmo sendo "só de hospedagem".
+    expect(current.description).toContain("incluindo extras e consumo da estadia.");
+    expect(current.includesConsumption).toBe(true);
+    // Sem nenhum consumo dentro, o texto não fala em consumo.
+    state.charges=[importedConsumption];
+    const plain=await invoiceSource("QA");
+    expect(plain).toMatchObject({scope:"lodging_only",amountCents:11000,includesConsumption:false});
+    expect(plain.description).toContain("incluindo extras da estadia.");
+    expect(plain.description.toLowerCase()).not.toContain("consumo");
+    state.charges=[manualConsumption,importedConsumption];
     // O total da estadia continua inteiro para as telas; só a nota de hospedagem é que encolhe.
     expect(current.financial.summary.totalCents).toBe(16500);
   });
@@ -302,7 +344,7 @@ describe("lodging invoice without the consumption imported from the app (D4)",()
       .mockResolvedValueOnce({status:200,data:{tipoAmbiente:1,chaveAcesso:"1".repeat(50)}}).mockResolvedValueOnce({status:200,data:{nfseXmlGZipB64:"synthetic"}});
     await authorizeInvoice("QA",1,"synthetic-actor");
     expect(state.row).toMatchObject({status:"issued",amount_cents:13000,scope:"lodging_only"});
-    expect(state.sign).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({amountCents:13000,description:expect.stringContaining("incluindo extras da estadia.")}));
+    expect(state.sign).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({amountCents:13000,description:expect.stringContaining("incluindo extras e consumo da estadia.")}));
   });
   it("still requires a new preparation when manual consumption changes",async()=>{
     await prepareInvoice("QA",recipient,0,"synthetic-actor");

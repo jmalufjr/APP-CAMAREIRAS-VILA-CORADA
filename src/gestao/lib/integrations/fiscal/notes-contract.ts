@@ -190,6 +190,21 @@ export const NFCE_STATUS_LABELS: Record<NfceDocumentStatus, string> = {
 /** Uma NFC-e nestes estados ocupa a conta: não se emite outra enquanto ela existir. */
 export const NFCE_LIVE_STATUSES: readonly NfceDocumentStatus[] = ["submitting", "unknown", "issued"];
 
+/**
+ * Recusas ligadas ao NÚMERO, e não ao conteúdo: o número está ocupado ou inutilizado na SEFAZ e nunca é liberado
+ * aqui (senão a próxima nota, de qualquer conta, pegaria o mesmo número e seria recusada de novo, para sempre).
+ * 204 e 539 = já existe nota com este número; 205 = nota denegada; 206 = número inutilizado; 218 = nota já cancelada.
+ */
+export const NFCE_NUMBER_TAKEN_CODES: readonly string[] = ["204", "205", "206", "218", "539"];
+/**
+ * Nota recusada depois de enviada, com o número ainda preso, em que vale "conferir a recusa na SEFAZ" para o número
+ * voltar a ficar livre. Recusa por causa do próprio número não tem o que liberar: a consulta nunca mudaria nada.
+ */
+export function nfceRejectionCheckPending(document: Pick<NfceDocumentSummary, "status" | "transmissionStartedAt" | "numberReleased" | "rejectionCode">): boolean {
+  return document.status === "rejected" && !!document.transmissionStartedAt && !document.numberReleased
+    && !NFCE_NUMBER_TAKEN_CODES.includes(document.rejectionCode ?? "");
+}
+
 /** Nota emitida em homologação é "test", nunca "issued". Sem o ambiente informado, vale como produção. */
 export function nfceDocumentState(status: NfceDocumentStatus, environment?: NfceEnvironment | null): NoteState {
   if (status === "submitting" || status === "unknown") return "processing";
@@ -421,6 +436,7 @@ export type NfceBlockCode =
   | "TOTAL_MISMATCH"
   | "LOCAL_ADJUSTMENT"
   | "INCLUDED_IN_LODGING"
+  | "BEFORE_NFCE_START"
   | "PAYMENT_METHOD_UNSUPPORTED"
   | "PRODUCT_UNMAPPED"
   | "PRODUCT_PENDING_REVIEW"
@@ -487,6 +503,8 @@ export type NfceIssuePreview = {
   paidAt: string | null;
   /** Itens de valor zero (cortesia) que ficam FORA da nota; a nota sai com os demais. */
   courtesyItems?: { description: string; quantity: number }[];
+  /** A conta foi retirada do controle de consumo de propósito (não entra na reserva nem em nota). */
+  excluded?: boolean;
   /** Bloqueios da conta inteira; os de cada produto ficam em items[].blocks. */
   blocks: NfceBlock[];
   /** true só sem nenhum bloqueio (da conta e dos itens). */
@@ -836,6 +854,7 @@ export const FISCAL_ENV = {
   nfceUrlChave: "FISCAL_NFCE_URL_CHAVE",
   nfceUrlQr: "FISCAL_NFCE_URL_QR",
   nfceServiceFeeMode: "FISCAL_NFCE_SERVICE_FEE_MODE",
+  nfceStartDate: "FISCAL_NFCE_START_DATE",
   adnSyncEnabled: "FISCAL_ADN_SYNC_ENABLED",
   dfeSyncEnabled: "FISCAL_DFE_SYNC_ENABLED",
   nfeAcknowledgementEnabled: "FISCAL_NFE_CIENCIA_ENABLED",
@@ -866,6 +885,7 @@ export type FiscalDbErrorCode =
   | "NFCE_ACCOUNT_BUSY"
   | "NFCE_NUMBERING_EXHAUSTED"
   | "NFCE_NUMBERING_BACKWARDS"
+  | "NFCE_NUMBER_REVIEW"
   | "FISCAL_PRODUCT_MAP_CHANGED"
   | "FISCAL_PRODUCT_MAP_IMMUTABLE"
   | "FISCAL_DFE_INPUT_INVALID"
@@ -878,7 +898,7 @@ export type FiscalDbErrorCode =
 const FISCAL_DB_ERROR_CODES: readonly FiscalDbErrorCode[] = [
   "FISCAL_FORBIDDEN", "FISCAL_ROW_IMMUTABLE", "NFCE_INPUT_INVALID", "NFCE_NOT_FOUND", "NFCE_CHANGED",
   "NFCE_TRANSITION_INVALID", "NFCE_IMMUTABLE", "NFCE_REQUEST_REUSED", "NFCE_ACCOUNT_BUSY", "NFCE_NUMBERING_EXHAUSTED",
-  "NFCE_NUMBERING_BACKWARDS", "FISCAL_PRODUCT_MAP_CHANGED", "FISCAL_PRODUCT_MAP_IMMUTABLE", "FISCAL_DFE_INPUT_INVALID",
+  "NFCE_NUMBERING_BACKWARDS", "NFCE_NUMBER_REVIEW", "FISCAL_PRODUCT_MAP_CHANGED", "FISCAL_PRODUCT_MAP_IMMUTABLE", "FISCAL_DFE_INPUT_INVALID",
   "FISCAL_DFE_LOCK_LOST", "FISCAL_CURSOR_CONFLICT", "FISCAL_BATCH_INVALID", "FISCAL_BATCH_LIMIT", "FISCAL_GAPS_INVALID",
   "FISCAL_ENTRY_INVALID",
 ];

@@ -4,8 +4,9 @@ import { listExistingStayChargesByReference, listStayCharges } from "@/gestao/li
 import { listConsumptionBillIdsForReservation } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
 import { getStaysHospitalitySnapshot } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
 import {
-  consumptionAccountState, consumptionChargeAccountId, isImportedConsumption, nfceProductionActive,
-  type ConsumptionRoute, type ConsumptionRouteReason, type RoutingCharge,
+  LODGING_WITHOUT_CONSUMPTION_HELP, UNCHARGED_PAID_ACCOUNT_MESSAGE, consumptionAccountState, consumptionChargeAccountId, isImportedConsumption,
+  lodgingNoteLive, nfceProductionActive, nfceStartDate, routingBillFacts,
+  type ConsumptionRoute, type ConsumptionRouteReason, type RoutingBillFacts, type RoutingCharge,
 } from "./consumption-note-routing";
 import { invoiceCheckoutPassed, lodgingInvoiceDiffers, type InvoiceScope, type InvoiceState } from "./invoice";
 import { getInvoiceEditor, issuanceConfigured, listInvoices } from "./invoice.server";
@@ -15,6 +16,7 @@ import { nfceErrorMessage } from "./nfce-errors";
 import { nfceIssuanceReadiness, previewNfce } from "./nfce-issuance.server";
 import {
   LODGING_BEFORE_CHECKOUT_DESCRIPTION, LODGING_CANCELLED_DESCRIPTION, NOTE_STATE_LABELS, consumptionNoteState, lodgingNoteState,
+  nfceRejectionCheckPending,
   type NfceBlock, type NfceDocumentSummary, type NfceEnvironment, type NfceIssuePreview, type NoteState,
 } from "./notes-contract";
 import { listNfceDocuments, nfceReadEnvironment } from "./notes-read.server";
@@ -41,6 +43,8 @@ export type LodgingNoteCard = {
   amountCents: number | null;
   /** Consumo do aplicativo que fica FORA desta nota (sai em nota de consumo). */
   consumptionOutsideCents: number | null;
+  /** A nota leva algum consumo DENTRO (lançado à mão, ajustado à mão, conta sem nota de consumo); null quando não foi possível conferir. */
+  includesConsumption: boolean | null;
   /**
    * Tomador informado na preparação; null = sem tomador identificado. O e-mail vai junto porque o painel da
    * reserva prepara a nota de novo antes de autorizar: sem ele, o e-mail já salvo seria regravado em branco.
@@ -75,6 +79,8 @@ export type ConsumptionAccountCard = {
   routeReason: ConsumptionRouteReason | null;
   /** Frase curta da rota (ex.: "Valor ajustado à mão: sai na nota de hospedagem"). */
   routeMessage: string | null;
+  /** Aviso quando o consumo "sai na nota de hospedagem" mas ela já foi emitida com outro valor. */
+  routeWarning: string | null;
   /** Existe nota de TESTE (homologação) emitida para esta conta. */
   hasTestNote: boolean;
   /** Prévia ao vivo; null quando não foi possível ler a conta agora (ver previewError). */
@@ -89,6 +95,8 @@ export type ConsumptionAccountCard = {
   actions: { issue: boolean; query: boolean; cancel: boolean; download: boolean };
   pdfHref: string | null;
   xmlHref: string | null;
+  /** XML do evento de cancelamento, quando a nota está cancelada (só administrador da área fiscal consegue baixar). */
+  cancellationXmlHref: string | null;
 };
 export type ReservationNotesPanel = {
   reference: string;
@@ -178,6 +186,7 @@ async function lodgingCard(reference: string, externalId: string): Promise<Lodgi
       amountCents: sent ? Number(invoice!.amount_cents) : current.amountCents,
       // Nota antiga (scope "total") já levou o consumo junto: para ela não há consumo "de fora".
       consumptionOutsideCents: sent && invoice!.scope === "total" ? 0 : current.importedConsumptionCents,
+      includesConsumption: sent && invoice!.scope === "total" ? true : current.includesConsumption,
       recipient: named ? { name: editor.recipient.name, document: editor.recipient.document, email: editor.recipient.email ?? "" } : null,
       description: editor.description, eligible, configured, amountMismatch,
       currentAmountCents: invoice?.status === "issued" ? editor.expectedCents : null,
@@ -200,7 +209,7 @@ async function lodgingCard(reference: string, externalId: string): Promise<Lodgi
     available: store.available, state, stateLabel: NOTE_STATE_LABELS[state],
     invoice: invoice ? { id: invoice.id, status: invoice.status, revision: invoice.revision, number: invoice.number,
       amountCents: Number(invoice.amount_cents), scope: invoice.scope } : null,
-    amountCents: invoice ? Number(invoice.amount_cents) : null, consumptionOutsideCents: null, recipient: null,
+    amountCents: invoice ? Number(invoice.amount_cents) : null, consumptionOutsideCents: null, includesConsumption: null, recipient: null,
     description: null, eligible: nothingToIssue ? false : null, configured, amountMismatch: false, currentAmountCents: null,
     blocks, manageHref, pdfHref: downloadable ? pdfHref(invoice!.id) : null, xmlHref: downloadable ? xmlHref(invoice!.id) : null,
   };
@@ -233,55 +242,82 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
       if (accountId && charge.status === "active" && isImportedConsumption(charge)) chargeByAccount.set(accountId, charge);
     }
   }
+  // Notas de consumo pela CONTA também (e não só pela reserva gravada na nota): conta movida de reserva continua
+  // com a nota dela, e o consumo nunca ganha uma segunda nota.
+  const moved = chargeByAccount.size ? await listNfceDocuments({ environment: "all", accountIds: [...chargeByAccount.keys()], pageSize: 200 })
+    : { available: true, documents: [] as NfceDocumentSummary[] };
+  const everyDocument = [...new Map([...documents.documents, ...moved.documents].map(document => [document.id, document])).values()];
+  const documentsAvailable = documents.available && moved.available;
   const allByAccount = new Map<string, NfceDocumentSummary[]>();
-  for (const document of documents.documents) allByAccount.set(document.accountId, [...(allByAccount.get(document.accountId) ?? []), document]);
-  const liveNfceAccountIds = new Set(documents.documents.filter(document => document.environment === "production"
+  for (const document of everyDocument) allByAccount.set(document.accountId, [...(allByAccount.get(document.accountId) ?? []), document]);
+  const liveNfceAccountIds = new Set(everyDocument.filter(document => document.environment === "production"
     && (document.status === "issued" || document.status === "submitting" || document.status === "unknown")).map(document => document.accountId));
-  const routing = { nfceProduction, lodgingInvoice: lodging.invoice, liveNfceAccountIds };
   // Sem saber da nota de hospedagem, não dá para dizer se o consumo já saiu nela.
   const lodgingUnknown = nfceProduction && !lodging.available;
   // Ordem: as contas do aplicativo (por abertura), depois as que só a gestão conhece.
   const accountIds = [...new Set([...(bills.state === "ready" ? bills.accountIds : []), ...chargeByAccount.keys(), ...allByAccount.keys()])];
   const shown = accountIds.slice(0, MAX_ACCOUNTS);
-  const evaluated = await Promise.all(shown.map(async accountId => {
+  const previews = await Promise.all(shown.map(async accountId => {
+    try { return { accountId, preview: await previewNfce(accountId), previewError: null as ConsumptionAccountCard["previewError"] }; }
+    catch (error) { return { accountId, preview: null, previewError: nfceErrorMessage(error) as ConsumptionAccountCard["previewError"] }; }
+  }));
+  // Pagamento de cada conta (data e forma), lido na própria prévia: é o que a regra única usa para conta paga antes
+  // do início da nota de consumo e para conta sem forma de pagamento.
+  const billFacts = new Map<string, RoutingBillFacts>(previews.flatMap(({ accountId, preview }) => preview
+    ? [[accountId, routingBillFacts({ paid: preview.accountStatus === "paid", paidAt: preview.paidAt, paymentMethod: preview.payment.method })] as [string, RoutingBillFacts]] : []));
+  const routing = { nfceProduction, lodgingInvoice: lodging.invoice, liveNfceAccountIds, nfceStartDate: nfceStartDate(), billFacts };
+  // A nota de hospedagem já saiu e hoje a reserva soma outro valor para ela: o que "sai na nota de hospedagem" pode ter ficado de fora.
+  const lodgingDiffers = lodging.amountMismatch && lodgingNoteLive(lodging.invoice);
+  const evaluated = previews.map(({ accountId, preview, previewError }) => {
     const every = allByAccount.get(accountId) ?? [];
     const history = every.filter(document => document.environment === environment);
-    let preview: NfceIssuePreview | null = null;
-    let previewError: ConsumptionAccountCard["previewError"] = null;
-    try { preview = await previewNfce(accountId); } catch (error) { previewError = nfceErrorMessage(error); }
     const document = (preview?.existing?.environment === environment ? preview.existing : null) ?? history[0] ?? null;
     const hasConsumption = !!preview && (preview.items.length > 0 || (preview.courtesyItems?.length ?? 0) > 0);
     const real = consumptionAccountState({ charge: chargeByAccount.get(accountId) ?? null, documents: every,
       accountStatus: preview?.accountStatus ?? null, hasConsumption }, routing);
-    // real.state null = a conta não conta para o estado da reserva (igual aos selos). O cartão ainda aparece:
-    // conta paga com consumo e sem cobrança na reserva pede associação ("pendente"); conta vazia não pede nada.
-    const state: NoteState = real.state === null ? (preview ? (hasConsumption ? "pending" : "not_applicable") : "unavailable")
+    // real.state null = a conta não conta para o estado da reserva (igual aos selos). O cartão mostra o MESMO estado
+    // que a reserva tem por causa dela ("não se aplica"), com a frase que explica quando é conta paga com consumo
+    // ainda não lançada na reserva. Conta que não deu para ler fica "indisponível" e deixa o estado da reserva
+    // indisponível também.
+    const unread = real.state === null && !preview;
+    const uncharged = real.state === null && !!preview && preview.accountStatus === "paid" && preview.items.length > 0 && preview.excluded !== true;
+    const state: NoteState = real.state === null ? (preview ? "not_applicable" : "unavailable")
       : lodgingUnknown && real.route !== null ? "unavailable" : real.state;
+    const routeMessage = uncharged ? UNCHARGED_PAID_ACCOUNT_MESSAGE
+      : real.reason === "lodging_note_without_consumption" ? LODGING_WITHOUT_CONSUMPTION_HELP
+      : real.message;
+    // O consumo "sai na nota de hospedagem", mas ela já foi emitida e hoje a reserva soma outro valor para ela.
+    const routeWarning = real.route === "lodging_note" && real.reason !== "lodging_note_total" && real.reason !== "nfce_not_in_production" && lodgingDiffers
+      ? "A nota de hospedagem desta reserva já foi emitida com outro valor: confira a diferença, este consumo pode ter ficado de fora." : null;
     const downloadable = !!document && (document.status === "issued" || document.status === "cancelled");
     // Consultar e cancelar falam com a SEFAZ: só com a chave ligada; cancelar, só no mesmo ambiente da nota.
     const sameEnvironment = !!document && configuredEnvironment === document.environment;
     const card: ConsumptionAccountCard = {
       accountId, suiteLabel: preview?.suiteLabel ?? null, state, stateLabel: NOTE_STATE_LABELS[state],
-      route: real.route, routeReason: real.reason, routeMessage: real.message, hasTestNote: real.hasTestNote,
+      route: real.route, routeReason: real.reason, routeMessage, routeWarning, hasTestNote: real.hasTestNote,
       preview, previewError, document, history,
       serviceFeeNote: preview ? serviceFeeNote(preview) : null,
       actions: {
         issue: preview?.canIssue === true,
-        // Consultar nunca envia: serve para concluir nota sem resposta, liberar número de nota recusada e conferir cancelamento.
+        // Consultar nunca envia: serve para concluir nota sem resposta, liberar número de nota recusada e conferir
+        // cancelamento. Recusa por causa do NÚMERO não tem o que liberar: aí não há consulta a oferecer.
         query: enabled && !!document && (document.status === "submitting" || document.status === "unknown" || document.status === "issued"
-          || (document.status === "rejected" && !document.numberReleased && !!document.transmissionStartedAt)),
+          || nfceRejectionCheckPending(document)),
         cancel: enabled && sameEnvironment && document?.status === "issued", download: downloadable,
       },
       pdfHref: downloadable ? gestaoPath(`/api/fiscal/nfce/${document!.id}/pdf`) : null,
       xmlHref: downloadable ? gestaoPath(`/api/fiscal/nfce/${document!.id}/xml`) : null,
+      cancellationXmlHref: document?.status === "cancelled" ? gestaoPath(`/api/fiscal/nfce/${document.id}/xml?tipo=cancelamento`) : null,
     };
-    return { card, counted: real.state !== null };
-  }));
+    return { card, counted: real.state !== null, unread };
+  });
   const accounts = evaluated.map(item => item.card);
-  const available = bills.state === "ready" && charges.state === "connected" && documents.available;
+  const available = bills.state === "ready" && charges.state === "connected" && documentsAvailable;
   // O estado da reserva só olha as contas que contam, como os selos: é o que a lista, o mapa e o topo mostram.
   const counted = evaluated.filter(item => item.counted).map(item => item.card.state);
-  const state: NoteState = (!available && !counted.length) || counted.includes("unavailable") ? "unavailable" : consumptionNoteState(counted);
+  const decided: NoteState = (!available && !counted.length) || counted.includes("unavailable") ? "unavailable" : consumptionNoteState(counted);
+  // Conta que não deu para ler agora: sem nenhuma outra conta que conte, não se afirma "não se aplica".
+  const state: NoteState = decided === "not_applicable" && evaluated.some(item => item.unread) ? "unavailable" : decided;
   return {
     reference, reservationExternalId: externalId, lodging,
     consumption: { available, environment, testMode: configuredEnvironment === "homologation", nfceProduction,

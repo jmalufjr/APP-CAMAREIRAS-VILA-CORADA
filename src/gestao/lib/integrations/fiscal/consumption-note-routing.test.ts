@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   consumptionAccountState, consumptionChargeAccountId, isHandAdjustedCharge, lodgingNoteAmount, lodgingNoteCoversConsumption,
-  lodgingNoteExpectedCents, nfceProductionActive, routeConsumptionCharge, type RoutingCharge,
+  lodgingNoteExpectedCents, nfceProductionActive, nfceStartDate, pousadaDay, routeConsumptionCharge, type RoutingCharge,
 } from "./consumption-note-routing";
 
 const ACCOUNT = "11111111-1111-4111-8111-111111111111";
@@ -162,5 +162,73 @@ describe("conta ainda sem pagamento", () => {
     expect(consumptionAccountState({ charge: imported(), documents: [], accountStatus: "closed_pending_payment", hasConsumption: true }, { nfceProduction: true }).state).toBe("awaiting_payment");
     expect(consumptionAccountState({ charge: imported(), documents: [], accountStatus: "paid", hasConsumption: true }, { nfceProduction: true }).state).toBe("pending");
     expect(consumptionAccountState({ charge: imported(), documents: [], accountStatus: "closed_pending_payment", hasConsumption: true }, { nfceProduction: false }).state).toBe("included_in_lodging");
+  });
+});
+
+describe("f) nota de hospedagem viva só de hospedagem com a nota de consumo fora de produção", () => {
+  const lodgingOnly = (status: "issued" | "submitting" | "unknown" | "cancelled" | "rejected" | "draft") => ({ status, scope: "lodging_only" as const, number: "15" });
+  it("o consumo importado NUNCA aparece como incluído: fica pendente, com a frase própria", () => {
+    for (const status of ["issued", "submitting", "unknown"] as const) {
+      const context = { nfceProduction: false, lodgingInvoice: lodgingOnly(status) };
+      expect(routeConsumptionCharge(imported(), context)).toEqual({ route: "consumption_note", reason: "lodging_note_without_consumption",
+        message: "A nota de hospedagem desta reserva saiu sem este consumo. Falta a nota de consumo", nfceBlocked: false });
+      expect(consumptionAccountState({ charge: imported(), documents: [], accountStatus: "paid" }, context)).toMatchObject({ state: "pending", route: "consumption_note" });
+      // Nota de teste emitida não resolve nada.
+      expect(consumptionAccountState({ charge: imported(), documents: [document("issued", "homologation")] }, context)).toMatchObject({ state: "pending", hasTestNote: true });
+    }
+    // A conferência do valor da nota emitida não muda (ela saiu mesmo sem o consumo): quem acusa a falta é o estado do consumo.
+    expect(lodgingNoteExpectedCents("lodging_only", STAY_TOTAL, [lodging, imported(), manual])).toBe(10700);
+  });
+  it("nota cancelada, recusada ou rascunho não prendem nada: volta a regra normal (consumo dentro da próxima nota)", () => {
+    for (const status of ["cancelled", "rejected", "draft"] as const)
+      expect(consumptionAccountState({ charge: imported(), documents: [] }, { nfceProduction: false, lodgingInvoice: lodgingOnly(status) }).state).toBe("included_in_lodging");
+  });
+  it("o que já ficava dentro da nota só de hospedagem (ajustado à mão, lançado à mão) continua incluído", () => {
+    const context = { nfceProduction: false, lodgingInvoice: lodgingOnly("issued") };
+    expect(consumptionAccountState({ charge: imported({ amountCents: 2000 }), documents: [] }, context).state).toBe("included_in_lodging");
+    expect(routeConsumptionCharge(manual, context).route).toBe("lodging_note");
+  });
+});
+
+describe("g) data de início da nota de consumo", () => {
+  const facts = (paidAt: string | null, paymentRecognized = true) => new Map([[ACCOUNT, { paid: true, paidAt, paymentRecognized }]]);
+  it("lê só AAAA-MM-DD de um dia que existe; o dia da conta é o da pousada (UTC-3)", () => {
+    expect(nfceStartDate({ FISCAL_NFCE_START_DATE: "2026-12-01" })).toBe("2026-12-01");
+    for (const value of [undefined, "", "01/12/2026", "2026-13-01", "2026-02-30", "2026-12-1"]) expect(nfceStartDate({ FISCAL_NFCE_START_DATE: value })).toBeNull();
+    expect(pousadaDay("2026-12-01T02:30:00Z")).toBe("2026-11-30");
+    expect(pousadaDay("2026-12-01T03:00:00Z")).toBe("2026-12-01");
+    expect(pousadaDay(null)).toBeNull();
+  });
+  it("conta paga antes do início: nota de consumo bloqueada e valor dentro da nota de hospedagem; depois: nota de consumo liberada", () => {
+    const before = { nfceProduction: true, nfceStartDate: "2026-12-01", billFacts: facts("2026-09-10T15:00:00Z") };
+    expect(routeConsumptionCharge(imported(), before)).toEqual({ route: "lodging_note", reason: "before_nfce_start",
+      message: "Conta paga antes do início da nota de consumo: sai na nota de hospedagem", nfceBlocked: true });
+    expect(consumptionAccountState({ charge: imported(), documents: [], accountStatus: "paid" }, before).state).toBe("included_in_lodging");
+    expect(lodgingNoteAmount(STAY_TOTAL, [lodging, imported(), manual], before)).toMatchObject({ scope: "lodging_only", importedConsumptionCents: 0, amountCents: STAY_TOTAL });
+    const after = { ...before, billFacts: facts("2026-12-01T12:00:00Z") };
+    expect(routeConsumptionCharge(imported(), after)).toMatchObject({ route: "consumption_note", reason: "nfce_production", nfceBlocked: false });
+    expect(lodgingNoteAmount(STAY_TOTAL, [lodging, imported(), manual], after)).toMatchObject({ importedConsumptionCents: 2500, amountCents: 10700 });
+    // A conferência da nota já emitida usa a mesma data.
+    expect(lodgingNoteExpectedCents("lodging_only", STAY_TOTAL, [lodging, imported(), manual], undefined, before)).toBe(STAY_TOTAL);
+  });
+  it("sem data de início, ou com nota de consumo viva, a conta antiga não muda de rota", () => {
+    expect(routeConsumptionCharge(imported(), { nfceProduction: true, billFacts: facts("2026-09-10T15:00:00Z") }).route).toBe("consumption_note");
+    expect(routeConsumptionCharge(imported(), { nfceProduction: true, nfceStartDate: "2026-12-01", billFacts: facts("2026-09-10T15:00:00Z"),
+      liveNfceAccountIds: new Set([ACCOUNT]) })).toMatchObject({ route: "consumption_note", reason: "consumption_note_exists" });
+  });
+});
+
+describe("h) conta paga sem forma de pagamento reconhecida", () => {
+  it("não fica fora das duas notas: sai na nota de hospedagem, com a frase", () => {
+    for (const billFacts of [new Map([[ACCOUNT, { paid: true, paidAt: "2026-12-05T12:00:00Z", paymentRecognized: false }]]),
+      new Map([[ACCOUNT, { paid: true, paidAt: null, paymentRecognized: true }]])]) {
+      const context = { nfceProduction: true, billFacts };
+      expect(routeConsumptionCharge(imported(), context)).toEqual({ route: "lodging_note", reason: "payment_method_missing",
+        message: "Conta sem forma de pagamento registrada: sai na nota de hospedagem", nfceBlocked: true });
+      expect(lodgingNoteAmount(STAY_TOTAL, [lodging, imported(), manual], context)).toMatchObject({ importedConsumptionCents: 0, amountCents: STAY_TOTAL });
+    }
+    // Conta ainda sem pagamento não é "sem forma de pagamento": espera o pagamento.
+    const unpaid = { nfceProduction: true, billFacts: new Map([[ACCOUNT, { paid: false, paidAt: null, paymentRecognized: false }]]) };
+    expect(routeConsumptionCharge(imported(), unpaid).route).toBe("consumption_note");
   });
 });

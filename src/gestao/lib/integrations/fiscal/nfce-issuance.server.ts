@@ -5,7 +5,7 @@ import { listImportedConsumptionCharges } from "@/gestao/lib/integrations/consum
 import { readConsumptionBillVersion, readRawConsumptionBill, type RawConsumptionBill } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
 import { listConsumptionExclusions, listConsumptionReviews } from "@/gestao/lib/integrations/consumos/consumption-review.server";
 import { clearReservationMapResponseCache } from "@/gestao/lib/reservations/reservation-map-response-cache.server";
-import { routeConsumptionCharge } from "./consumption-note-routing";
+import { lodgingNoteLive, nfceStartDate, pousadaDay, routeConsumptionCharge, routingBillFacts } from "./consumption-note-routing";
 import { validTaxDocument } from "./invoice";
 import { listInvoices } from "./invoice.server";
 import { loadNfceCertificate, nfceIssuanceEnabled, nfceIssuanceEnvironment, nfceIssuanceProblems, readNfceConfiguration } from "./nfce-config.server";
@@ -20,12 +20,12 @@ import type {
   NfceAuthorizationResult, NfceCertificate, NfceCore, NfceProtocolQueryResult, NfceQrConfig, NfceSealedPayload, NfceServiceStatusResult,
 } from "./nfce/types";
 import {
-  FISCAL_ENV, NFCE_DEFAULTS, NFCE_DOCUMENT_COLUMNS, fiscalDbErrorCode, nfceDocumentFromRow, productMapKey,
+  FISCAL_ENV, NFCE_DEFAULTS, NFCE_DOCUMENT_COLUMNS, NFCE_NUMBER_TAKEN_CODES, fiscalDbErrorCode, nfceDocumentFromRow, productMapKey,
   type NfceBlock, type NfceDocumentRow, type NfceDocumentRowWithPayload, type NfceDocumentStatus, type NfceDocumentSummary,
   type NfceEnvironment, type NfceIssuePreview, type NfceReserveSnapshot, type NfceServiceFeeMode, type NfceTransitionChanges,
   type ProductMapEntry, type ReserveNfceDocumentArgs, type TransitionNfceDocumentArgs,
 } from "./notes-contract";
-import { getNfceDocumentPayload, listNfceDocuments, listProductMap, nfceReadEnvironment } from "./notes-read.server";
+import { getNfceDocumentPayload, listAcceptedTestQrVersions, listNfceDocuments, listProductMap, nfceReadEnvironment } from "./notes-read.server";
 
 /**
  * Nota de consumo (NFC-e): prévia, emissão, consulta, cancelamento, PDF e XML. Uma nota por CONTA de consumo.
@@ -53,14 +53,17 @@ const ORPHAN_MS = 2 * 60 * 1000;
 /** Depois de um envio sem resposta, "não consta" só é aceito como definitivo passado este tempo. */
 const ABSENT_GRACE_MS = 5 * 60 * 1000;
 const STATUS_CACHE_MS = 2 * 60 * 1000;
-/**
- * Recusas ligadas ao NÚMERO, e não ao conteúdo: o número está ocupado ou inutilizado na SEFAZ e nunca é liberado
- * aqui (senão a próxima nota, de qualquer conta, pegaria o mesmo número e seria recusada de novo, para sempre).
- * 204 e 539 = já existe nota com este número; 205 = nota denegada; 206 = número inutilizado; 218 = nota já cancelada.
- */
-const NUMBER_TAKEN_CODES = new Set(["204", "205", "206", "218", "539"]);
+/** Recusas ligadas ao NÚMERO (lista única do contrato): o número nunca é liberado aqui. */
+const NUMBER_TAKEN_CODES = new Set(NFCE_NUMBER_TAKEN_CODES);
 /** Antes de reservar número novo, quantas notas recusadas com número ainda preso são reconferidas na SEFAZ. */
 const STUCK_NUMBER_CHECKS = 2;
+/** Quantas recusadas com número preso são lidas para escolher as que serão reconferidas (rodízio, para nenhuma ficar para trás). */
+const STUCK_NUMBER_CANDIDATES = 20;
+/** Recusa gravada quando há CERTEZA de que nada saiu para a SEFAZ. O banco não conta esta recusa no limite do número. */
+const NOT_SENT_CODE = "NOT_SENT";
+const NOT_SENT_MESSAGE = "O servidor não conseguiu falar com a SEFAZ, então nada foi enviado. Veja em Fiscal > Situação se a conexão com a SEFAZ está funcionando e emita de novo.";
+/** Recusas transmitidas que fazem a série parar para uma pessoa decidir (igual ao banco). */
+const NUMBER_REVIEW_LIMIT = 3;
 const STUCK_NUMBER_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 const NUMBER_TAKEN_MESSAGE = "A SEFAZ informou que já existe outra nota com este número. Nada foi emitido; a próxima tentativa usa outro número.";
 
@@ -80,7 +83,12 @@ async function rpcDocument(db: Db, name: "reserve_nfce_document" | "transition_n
   args: ReserveNfceDocumentArgs | TransitionNfceDocumentArgs): Promise<NfceDocumentRowWithPayload> {
   const { data, error } = await db.rpc(name, args);
   // Só o código conhecido do banco segue adiante; texto cru de erro nunca chega à tela.
-  if (error) throw new DbCodeError(fiscalDbErrorCode(error) ?? "FISCAL_UNAVAILABLE");
+  if (error) {
+    const code = fiscalDbErrorCode(error) ?? "FISCAL_UNAVAILABLE";
+    // A revisão do número vem com o número junto ("NFCE_NUMBER_REVIEW:12"): só os dígitos seguem adiante.
+    const reviewed = code === "NFCE_NUMBER_REVIEW" ? /^NFCE_NUMBER_REVIEW:(\d{1,9})$/.exec(error.message ?? "")?.[1] : null;
+    throw new DbCodeError(reviewed ? `${code}:${reviewed}` : code);
+  }
   const row = (Array.isArray(data) ? data[0] : data) as NfceDocumentRowWithPayload | null;
   if (!row || typeof row.id !== "string" || typeof row.status !== "string") throw new DbCodeError("FISCAL_UNAVAILABLE");
   return row;
@@ -147,10 +155,12 @@ async function computePreview(accountInput: string): Promise<PreviewContext> {
     blocks.push({ code: "ACCOUNT_NOT_PAID", message: bill.status === "open" ? "A conta ainda está aberta. A nota só sai depois do pagamento."
       : "A conta está fechada, mas ainda não foi paga. A nota só sai depois do pagamento.", href: consumoHref });
   const payment = nfcePayment(bill.paymentMethod);
+  // Sem a forma de pagamento não há nota de consumo: pela regra única, este consumo sai na nota de hospedagem.
   if (bill.status === "paid" && (!payment.tPag || !bill.paidAt))
-    blocks.push({ code: "PAYMENT_METHOD_UNSUPPORTED", message: !bill.paymentMethod || !bill.paidAt
-      ? "A conta foi paga sem a forma de pagamento registrada. A nota precisa dessa informação."
-      : "A forma de pagamento desta conta não é reconhecida para a nota de consumo." });
+    blocks.push({ code: "PAYMENT_METHOD_UNSUPPORTED", message: (!bill.paymentMethod || !bill.paidAt
+      ? "A conta foi paga sem a forma de pagamento registrada, e a nota de consumo precisa dessa informação."
+      : "A forma de pagamento desta conta não é reconhecida para a nota de consumo.")
+      + " Por isso este consumo sai na nota de hospedagem da reserva e não tem nota de consumo." });
 
   // 3. Associação à reserva (o que vale é o registro da gestão, conferido contra o sistema principal)
   const charge = charges.charges.find(item => item.accountId.toLowerCase() === accountId && item.status === "active");
@@ -179,7 +189,12 @@ async function computePreview(accountInput: string): Promise<PreviewContext> {
     const route = routeConsumptionCharge({ kind: "consumption", source: "consumption_api", status: "active",
       amountCents: charge?.amountCents ?? 0, sourceAmountCents: charge?.sourceAmountCents ?? null,
       localItems: charge?.locallyAdjusted ? [] : null, sourceKey: `consumption-account:${accountId}` },
-    { nfceProduction: true, lodgingInvoice: lodging });
+    { nfceProduction: true, lodgingInvoice: lodging, nfceStartDate: nfceStartDate(),
+      billFacts: new Map([[accountId, routingBillFacts({ paid: bill.status === "paid", paidAt: bill.paidAt, paymentMethod: bill.paymentMethod })]]) });
+    // A nota de hospedagem desta reserva já saiu só de hospedagem: o que "entra na nota de hospedagem" pode ter ficado de fora dela.
+    const lodgingAlreadyOut = lodgingNoteLive(lodging) && lodging!.scope === "lodging_only"
+      ? ` A nota de hospedagem desta reserva${lodging!.number ? ` (nº ${lodging!.number})` : ""} já foi emitida: confira no cartão da hospedagem se o valor dela inclui este consumo.` : "";
+    const brDay = (day: string | null) => day ? day.split("-").reverse().join("/") : "data não informada";
     if (route.reason === "lodging_note_total")
       blocks.push({ code: "INCLUDED_IN_LODGING", href: reservationHref, message: lodging!.status === "issued"
         ? `${route.message}${lodging!.number ? ` nº ${lodging!.number}` : ""}. A nota de consumo fica bloqueada para o imposto não ser cobrado duas vezes. `
@@ -190,7 +205,12 @@ async function computePreview(accountInput: string): Promise<PreviewContext> {
         + (charge.amountCents !== charge.sourceAmountCents
           ? `O consumo desta conta foi corrigido na reserva (${formatBrl(charge.amountCents)} no lugar de ${formatBrl(charge.sourceAmountCents)}), `
           : "Os itens desta conta foram corrigidos na reserva, ")
-        + "por isso ele entra na nota de hospedagem e não tem nota de consumo." });
+        + `por isso ele entra na nota de hospedagem e não tem nota de consumo.${lodgingAlreadyOut}` });
+    else if (route.reason === "before_nfce_start")
+      blocks.push({ code: "BEFORE_NFCE_START", href: reservationHref, message: `${route.message}. `
+        + `Esta conta foi paga em ${brDay(pousadaDay(bill.paidAt))}, antes de ${brDay(nfceStartDate())}, o dia em que a nota de consumo começou a valer.${lodgingAlreadyOut}` });
+    else if (route.reason === "payment_method_missing" && lodgingAlreadyOut)
+      blocks.push({ code: "PAYMENT_METHOD_UNSUPPORTED", href: reservationHref, message: lodgingAlreadyOut.trim() });
   }
 
   // 4. Valores: as linhas têm de fechar com o que o hóspede pagou e com o que a reserva registra
@@ -244,6 +264,7 @@ async function computePreview(accountInput: string): Promise<PreviewContext> {
     productsCents, serviceFeeCents, serviceFeeMode, amountCents, paidCents: bill.totals.totalCents,
     payment: { method: payment.method, label: payment.label, tPag: payment.tPag }, paidAt: bill.paidAt,
     ...(courtesy.length ? { courtesyItems: courtesy } : {}),
+    ...(excluded ? { excluded: true } : {}),
     blocks, canIssue: blocks.length === 0 && items.every(item => item.blocks.length === 0), existing,
   };
   return { preview, bill };
@@ -262,6 +283,25 @@ export async function previewNfce(accountId: string): Promise<NfceIssuePreview> 
 // Emissão
 // ---------------------------------------------------------------------------------------------------------------
 
+/** Versões de QR Code que já tiveram nota de teste aceita pela SEFAZ neste sistema (só o "sim" fica em memória). */
+const acceptedTestQrVersions = new Set<string>();
+/** Só para teste. */
+export function clearAcceptedTestNotes() { acceptedTestQrVersions.clear(); }
+/**
+ * Antes de qualquer nota de VERDADE: tem de existir, guardada neste sistema, uma nota de teste que a SEFAZ aceitou
+ * com a MESMA versão de QR Code configurada agora. A primeira nota de produção nunca é o primeiro teste de um
+ * formato de QR Code que a SEFAZ ainda não aceitou daqui. Falha fechada: sem a prova (ou sem conseguir ler), nada
+ * é reservado nem enviado.
+ */
+async function requireAcceptedTestNote(qrVersion: string) {
+  if (acceptedTestQrVersions.has(qrVersion)) return;
+  const proof = await listAcceptedTestQrVersions();
+  if (!proof.available) throw new NfceError("FISCAL_UNAVAILABLE");
+  if (proof.versions.includes(qrVersion)) { acceptedTestQrVersions.add(qrVersion); return; }
+  throw new NfceError("TEST_NOTE_REQUIRED", { text: `Antes da primeira nota de verdade, emita uma nota de teste com esta mesma configuração (QR Code versão ${qrVersion}) `
+    + "e confirme que a SEFAZ aceitou. Nada foi enviado. Para isso, quem cuida do sistema coloca a nota de consumo no ambiente de teste, emite uma nota e volta para produção." });
+}
+
 export type NfceActionResult = {
   outcome: "issued" | "rejected" | "unknown" | "processing" | "cancelled";
   document: NfceDocumentSummary;
@@ -270,9 +310,13 @@ export type NfceActionResult = {
 };
 
 function outcomeOf(document: NfceDocumentSummary): NfceActionResult {
+  // Nota do ambiente de teste nunca é anunciada como "emitida": ela não tem valor fiscal.
+  const test = document.environment === "homologation";
   switch (document.status) {
-    case "issued": return { outcome: "issued", document, message: `Nota de consumo nº ${document.number} emitida.` };
-    case "cancelled": return { outcome: "cancelled", document, message: `Nota de consumo nº ${document.number} cancelada.` };
+    case "issued": return { outcome: "issued", document, message: test
+      ? `Nota de teste nº ${document.number} registrada no ambiente de teste. Sem valor fiscal.` : `Nota de consumo nº ${document.number} emitida.` };
+    case "cancelled": return { outcome: "cancelled", document, message: test
+      ? `Nota de teste nº ${document.number} cancelada no ambiente de teste.` : `Nota de consumo nº ${document.number} cancelada.` };
     case "rejected": return { outcome: "rejected", document, message: rejectionText(document) };
     case "unknown": return { outcome: "unknown", document, message: NFCE_ERROR_MESSAGES.NFCE_UNCERTAIN };
     default: return { outcome: document.transmissionStartedAt ? "unknown" : "processing", document,
@@ -308,7 +352,7 @@ async function resolveByQuery(db: Db, property: string, core: NfceCore, certific
   let result: NfceProtocolQueryResult;
   try { result = await core.queryNfceProtocol(document.accessKey, certificate, document.environment); }
   catch { throw new NfceError("QUERY_UNAVAILABLE", { document }); }
-  if (result.outcome === "unknown") throw new NfceError(document.status === "issued" || document.status === "rejected" ? "QUERY_UNAVAILABLE" : "QUERY_PENDING", { document });
+  if (result.outcome === "unknown") throw new NfceError(document.status === "issued" || document.status === "rejected" || document.status === "cancelled" ? "QUERY_UNAVAILABLE" : "QUERY_PENDING", { document });
   const next: NfceSealedPayload = { ...payload, queryResponseXml: result.responseXml };
   const seal = (value: NfceSealedPayload) => sealNfcePayload(value, identityOf(property, document));
   const apply = async (current: NfceDocumentSummary, status: NfceDocumentStatus, changes: NfceTransitionChanges) => {
@@ -322,6 +366,15 @@ async function resolveByQuery(db: Db, property: string, core: NfceCore, certific
     try { return core.buildNfeProc(signedXml, protNFeXml); } catch { throw new NfceError("NFCE_INCONSISTENT", { document }); }
   };
 
+  if (document.status === "cancelled") {
+    // Cancelamento já registrado aqui, mas sem o documento de guarda do evento: completa só o conteúdo guardado.
+    if (result.outcome !== "cancelled" || !sameKey(result.accessKey)) throw new NfceError("NFCE_INCONSISTENT", { document });
+    if (!result.cancellation.procEventoXml) return document;
+    next.cancellation = { ...(payload.cancellation ?? { reason: document.cancellationReason }), reason: payload.cancellation?.reason ?? document.cancellationReason,
+      procEventoXml: result.cancellation.procEventoXml, protocol: payload.cancellation?.protocol ?? result.cancellation.protocol,
+      registeredAt: payload.cancellation?.registeredAt ?? result.cancellation.registeredAt };
+    return apply(document, "cancelled", { sealed_payload: seal(next) });
+  }
   if (document.status === "rejected") {
     if (result.outcome === "absent") return document.numberReleased || NUMBER_TAKEN_CODES.has(document.rejectionCode ?? "") ? document
       : apply(document, "rejected", { release_number: true });
@@ -381,10 +434,14 @@ async function releaseStuckNumbers(db: Db, property: string, environment: NfceEn
     const { data, error } = await db.from("nfce_documents").select("*").eq("property_id", property).eq("environment", environment).eq("series", series)
       .eq("status", "rejected").is("number_released_at", null).not("transmission_started_at", "is", null)
       .not("rejection_code", "in", `(${[...NUMBER_TAKEN_CODES].join(",")})`).gte("created_at", since)
-      .order("created_at", { ascending: true }).limit(STUCK_NUMBER_CHECKS);
+      .order("created_at", { ascending: true }).limit(STUCK_NUMBER_CANDIDATES);
     if (error || !Array.isArray(data) || !data.length) return;
+    // Rodízio: uma recusada que a SEFAZ não deixa liberar não pode ficar na frente das outras para sempre.
+    const rows = data as NfceDocumentRowWithPayload[];
+    const start = rows.length > STUCK_NUMBER_CHECKS ? Math.floor(Date.now() / 60_000) % rows.length : 0;
+    const chosen = Array.from({ length: Math.min(STUCK_NUMBER_CHECKS, rows.length) }, (_, index) => rows[(start + index) % rows.length]);
     const core = await loadNfceCore();
-    for (const row of data as NfceDocumentRowWithPayload[]) {
+    for (const row of chosen) {
       if (row.property_id !== property || row.status !== "rejected" || row.number_released_at !== null || NUMBER_TAKEN_CODES.has(row.rejection_code ?? "")) continue;
       await resolveByQuery(db, property, core, certificate, nfceDocumentFromRow(row), unsealNfcePayload(row), actor, true).catch(() => null);
     }
@@ -462,6 +519,7 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
   if ((input.expectedAccountVersion !== undefined && input.expectedAccountVersion !== preview.accountVersion)
     || (input.expectedItemsHash !== undefined && input.expectedItemsHash !== preview.itemsHash)) throw new NfceError("ACCOUNT_CHANGED", { confirmation });
   if (preview.environment !== configuration.environment || !preview.reservationExternalId || !preview.reservationReference) throw new NfceError("ISSUE_BLOCKED");
+  if (configuration.environment === "production") await requireAcceptedTestNote(configuration.qr.version);
 
   const items = sealedNfceItems(preview.items, preview.serviceFeeMode, preview.serviceFeeCents);
   const payment = nfcePayment(preview.payment.method);
@@ -495,6 +553,11 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
         const current = await listNfceDocuments({ environment: configuration.environment, accountId, statuses: ["issued", "submitting", "unknown"], pageSize: 5 });
         const live = current.documents[0];
         throw new NfceError(live?.status === "issued" ? "ALREADY_ISSUED" : "IN_PROGRESS", live ? { document: live } : {});
+      }
+      if (code.startsWith("NFCE_NUMBER_REVIEW")) {
+        const reviewed = code.split(":")[1];
+        throw new NfceError("NUMBER_REVIEW", { text: `${reviewed ? `O número ${reviewed}` : "Um número"} desta série foi recusado ${NUMBER_REVIEW_LIMIT} vezes pela SEFAZ. `
+          + "Nada foi enviado. Confira o motivo das recusas antes de continuar e, em Fiscal > Situação, escolha tentar de novo com o mesmo número ou pular o número." });
       }
       throw new NfceError(code === "NFCE_REQUEST_REUSED" ? "REQUEST_REUSED" : "FISCAL_UNAVAILABLE");
     }
@@ -545,9 +608,20 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
     // Envio único. Qualquer falha a partir daqui é tratada como "pode ter chegado": nunca reenviar.
     let result: NfceAuthorizationResult;
     try { result = await core.authorizeNfce(signedXml, certificate, configuration.environment, { lotId: String(Date.now()) }); }
-    catch { result = { outcome: "unknown", reason: "network", statusCode: null, message: null, responseXml: null }; }
+    catch (error) {
+      // O núcleo só lança ANTES de qualquer byte sair (conferência local do XML, da chave ou do certificado).
+      result = { outcome: "unknown", reason: "network", statusCode: null, message: null, responseXml: null,
+        ...(error instanceof Error && error.name === "NfceNotTransmittedError" ? { notSent: true } : {}) };
+    }
 
     try {
+      // Certeza de que nada saiu (conexão que nem abriu, certificado da SEFAZ não reconhecido, conferência local):
+      // a nota é encerrada como "não enviada" e o número volta para a fila. Na dúvida, segue como "sem resposta".
+      if (result.outcome === "unknown" && result.notSent === true) {
+        const closed = await transition(db, property, claimed, "rejected",
+          { rejection_code: NOT_SENT_CODE, rejection_message: NOT_SENT_MESSAGE, release_number: true }, input.actor).then(nfceDocumentFromRow).catch(() => null);
+        if (closed) return outcomeOf(closed);
+      }
       if (result.outcome === "authorized" && result.accessKey === accessKey && /^\d{15}$/.test(result.protocol) && result.nfeProcXml.includes(accessKey)) {
         payload.authorizationResponseXml = result.responseXml;
         payload.nfeProcXml = result.nfeProcXml;
@@ -612,8 +686,11 @@ async function loadDocument(id: string) {
  */
 export async function queryNfce(id: string, actor: string): Promise<NfceActionResult> {
   const { document, payload } = await loadDocument(id);
-  if (document.status === "cancelled") return outcomeOf(document);
+  // Cancelada com o documento de guarda do cancelamento em mãos: nada a conferir. Sem ele, a consulta tenta completar.
+  if (document.status === "cancelled" && (payload.cancellation?.procEventoXml || !document.accessKey)) return outcomeOf(document);
   if (document.status === "rejected" && (document.numberReleased || !document.transmissionStartedAt)) return outcomeOf(document);
+  // Recusa por causa do próprio número: o número nunca é liberado, então não há o que conferir na SEFAZ.
+  if (document.status === "rejected" && NUMBER_TAKEN_CODES.has(document.rejectionCode ?? "")) return outcomeOf(document);
   // Com a chave desligada nada fala com a SEFAZ nem muda a nota, nem mesmo uma consulta.
   if (!nfceIssuanceEnabled()) throw new NfceError("ISSUANCE_DISABLED", { document,
     text: "A emissão de notas de consumo está desligada no servidor. Nenhuma consulta foi feita e a nota não foi alterada." });
@@ -634,6 +711,11 @@ export async function queryNfce(id: string, actor: string): Promise<NfceActionRe
   try {
     const core = await loadNfceCore();
     const resolved = await resolveByQuery(db, property, core, certificate, document, payload, actor, document.status === "rejected");
+    if (document.status === "cancelled") {
+      const completed = resolved.revision !== document.revision;
+      return { ...outcomeOf(resolved), message: completed ? `Nota nº ${resolved.number} cancelada. O arquivo do cancelamento foi guardado.`
+        : `Nota nº ${resolved.number} cancelada. A SEFAZ ainda não devolveu o arquivo do cancelamento; consulte de novo mais tarde.` };
+    }
     return outcomeOf(resolved);
   } finally {
     certificate.pfx.fill(0);
@@ -717,6 +799,89 @@ export async function cancelNfce(id: string, reasonInput: string, actor: string)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Número recusado várias vezes: a série para e uma pessoa decide
+// ---------------------------------------------------------------------------------------------------------------
+
+export type NfceNumberReview = {
+  environment: NfceEnvironment;
+  series: number;
+  number: number;
+  /** Recusas transmitidas deste número (as que contam para o limite). */
+  attempts: number;
+  /** As recusas, da mais recente para a mais antiga, para a pessoa conferir o motivo. */
+  rejections: { code: string | null; message: string | null; at: string }[];
+};
+
+/**
+ * O número que está parando a série configurada (recusado 3 vezes depois de transmitido), se houver. É a mesma
+ * conta que gestao.reserve_nfce_document faz; aqui só para a tela de Situação mostrar e pedir a decisão.
+ * available=false = não foi possível conferir agora (nunca vira "nenhum número em revisão").
+ */
+export async function getNfceNumberReview(): Promise<{ available: boolean; review: NfceNumberReview | null }> {
+  const environment = nfceIssuanceEnvironment();
+  if (!environment) return { available: true, review: null };
+  const seriesText = process.env[FISCAL_ENV.nfceSeries]?.trim() || String(NFCE_DEFAULTS.series);
+  if (!/^\d{1,3}$/.test(seriesText)) return { available: true, review: null };
+  const series = Number(seriesText);
+  try {
+    const { db, property } = await context();
+    const [numbering, documents] = await Promise.all([
+      db.from("nfce_numbering").select("retired_numbers,retry_grants").eq("property_id", property).eq("environment", environment).eq("series", series).maybeSingle(),
+      db.from("nfce_documents").select("number,status,number_released_at,transmission_started_at,rejection_code,rejection_message,updated_at", { count: "exact" })
+        .eq("property_id", property).eq("environment", environment).eq("series", series).eq("status", "rejected").order("updated_at", { ascending: false }).limit(1000),
+    ]);
+    if (numbering.error || documents.error || !Array.isArray(documents.data) || documents.count !== documents.data.length) throw new Error("FISCAL_UNAVAILABLE");
+    if (!numbering.data) return { available: true, review: null };
+    const retired = new Set((Array.isArray(numbering.data.retired_numbers) ? numbering.data.retired_numbers : []).map(Number));
+    const grants = (numbering.data.retry_grants && typeof numbering.data.retry_grants === "object" ? numbering.data.retry_grants : {}) as Record<string, unknown>;
+    type Row = { number: number | string; number_released_at: string | null; transmission_started_at: string | null; rejection_code: string | null; rejection_message: string | null; updated_at: string };
+    const rows = documents.data as unknown as Row[];
+    // Número com alguma recusa ainda presa não está na fila; o menor número livre é o que a reserva vai tentar.
+    const held = new Set(rows.filter(row => row.number_released_at === null).map(row => Number(row.number)));
+    const free = [...new Set(rows.filter(row => row.number_released_at !== null).map(row => Number(row.number)))]
+      .filter(number => !held.has(number) && !retired.has(number)).sort((a, b) => a - b);
+    const number = free[0];
+    if (number === undefined) return { available: true, review: null };
+    // O mesmo número pode estar com nota viva (enviando, sem resposta ou emitida): aí não está na fila.
+    const live = await db.from("nfce_documents").select("id", { count: "exact", head: true }).eq("property_id", property).eq("environment", environment)
+      .eq("series", series).eq("number", number).is("number_released_at", null);
+    if (live.error || typeof live.count !== "number") throw new Error("FISCAL_UNAVAILABLE");
+    if (live.count > 0) return { available: true, review: null };
+    const counted = rows.filter(row => Number(row.number) === number && row.number_released_at !== null && row.transmission_started_at !== null && row.rejection_code !== NOT_SENT_CODE);
+    const granted = Number(grants[String(number)]);
+    if (counted.length < NUMBER_REVIEW_LIMIT + (Number.isSafeInteger(granted) && granted > 0 ? granted : 0)) return { available: true, review: null };
+    return { available: true, review: { environment, series, number, attempts: counted.length,
+      rejections: counted.slice(0, 6).map(row => ({ code: row.rejection_code, message: row.rejection_message, at: row.updated_at })) } };
+  } catch {
+    return { available: false, review: null };
+  }
+}
+
+/**
+ * Decisão de pessoa sobre o número que parou a série: "retry" libera mais 3 tentativas com o mesmo número; "retire"
+ * pula o número (ele fica sem nota: quebra de sequência a regularizar com a contabilidade). O banco confere de novo
+ * se o número está mesmo em revisão; a decisão vale para o ambiente e a série configurados agora.
+ */
+export async function reviewNfceNumber(input: { number: number; decision: "retry" | "retire"; actor: string }): Promise<{ decision: "retry" | "retire"; number: number; message: string }> {
+  if (!Number.isSafeInteger(input.number) || input.number < 1 || input.number > 999999999 || (input.decision !== "retry" && input.decision !== "retire")
+    || typeof input.actor !== "string" || !input.actor.trim() || input.actor.length > 120) throw new NfceError("INVALID_INPUT");
+  if (!nfceIssuanceEnabled()) throw new NfceError("ISSUANCE_DISABLED");
+  const environment = nfceIssuanceEnvironment();
+  const seriesText = process.env[FISCAL_ENV.nfceSeries]?.trim() || String(NFCE_DEFAULTS.series);
+  if (!environment || !/^\d{1,3}$/.test(seriesText)) throw new NfceError("CONFIGURATION_MISSING");
+  const { db, property } = await context();
+  const { error } = await db.rpc("review_nfce_number", { target_property: property, target_environment: environment, target_series: Number(seriesText),
+    target_number: input.number, decision: input.decision, actor_name: input.actor.trim() });
+  if (error) {
+    const code = fiscalDbErrorCode(error);
+    throw new NfceError(code === "NFCE_TRANSITION_INVALID" || code === "NFCE_NOT_FOUND" ? "NUMBER_REVIEW_CHANGED" : "FISCAL_UNAVAILABLE");
+  }
+  return { decision: input.decision, number: input.number, message: input.decision === "retry"
+    ? `A próxima nota vai tentar de novo o número ${input.number}.`
+    : `O número ${input.number} foi pulado e fica sem nota. Avise a contabilidade para regularizar esse número na SEFAZ.` };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // PDF, XML e situação do serviço
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -737,7 +902,8 @@ export async function getNfceXml(id: string, kind: "note" | "cancellation" = "no
   const { document, payload } = await loadDocument(id);
   if ((document.status !== "issued" && document.status !== "cancelled") || !payload.nfeProcXml || !document.accessKey) throw new NfceError("NOT_ISSUED", { document });
   if (kind === "cancellation") {
-    if (document.status !== "cancelled" || !payload.cancellation?.procEventoXml) throw new NfceError("DOCUMENT_UNAVAILABLE", { document });
+    if (document.status !== "cancelled" || !payload.cancellation?.procEventoXml) throw new NfceError("DOCUMENT_UNAVAILABLE", { document,
+      ...(document.status === "cancelled" ? { text: "O arquivo do cancelamento desta nota ainda não está guardado. Use \"Consultar resultado\" na nota para buscá-lo na SEFAZ." } : {}) });
     return { xml: payload.cancellation.procEventoXml, filename: `nfce-${document.accessKey}-cancelamento.xml` };
   }
   return { xml: payload.nfeProcXml, filename: `nfce-${document.accessKey}.xml` };

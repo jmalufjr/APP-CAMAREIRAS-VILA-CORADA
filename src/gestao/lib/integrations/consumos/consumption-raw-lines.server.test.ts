@@ -48,7 +48,8 @@ vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({ from: (tabl
 import type { MinibarRow, PoolbarRow } from "@/lib/room-bills";
 import type { BillRow } from "./consumos-direct-reader.server";
 import {
-  buildRawBill, listConsumptionBillIdsForReservation, listConsumptionProducts, listUnpaidConsumptionBills, readConsumptionBillVersion, readRawConsumptionBill,
+  buildRawBill, listConsumptionBillIdsForReservation, listConsumptionBillPayments, listConsumptionProducts, listUnpaidConsumptionBills, readConsumptionBillVersion,
+  readRawConsumptionBill,
 } from "./consumption-raw-lines.server";
 
 const BILL = "11111111-1111-4111-8111-111111111111";
@@ -187,6 +188,26 @@ describe("raw consumption lines for the NFC-e", () => {
     ] });
     expect(await listUnpaidConsumptionBills([])).toEqual({ state: "ready", bills: [] });
     expect(state.writes).toBe(0);
+  });
+
+  it("pagamento das contas em lote: situação, data e forma, só das contas pedidas e sem gravar nada", async () => {
+    state.bills = [
+      bill(),
+      bill({ id: OTHER_BILL, status: "paga", payment_method: null, paid_at: "2026-09-10T15:00:00Z" }),
+      bill({ id: "33333333-3333-4333-8333-333333333333", status: "fechada", payment_method: null, paid_at: null }),
+      bill({ id: "44444444-4444-4444-8444-444444444444" }),
+    ];
+    const result = await listConsumptionBillPayments([BILL.toUpperCase(), OTHER_BILL, "33333333-3333-4333-8333-333333333333", "99999999-9999-4999-8999-999999999999", "not-an-id", BILL]);
+    expect(result).toEqual({ state: "ready", payments: [
+      { accountId: BILL, paid: true, paidAt: "2026-11-20T15:00:00Z", paymentMethod: "pix" },
+      { accountId: OTHER_BILL, paid: true, paidAt: "2026-09-10T15:00:00Z", paymentMethod: null },
+      { accountId: "33333333-3333-4333-8333-333333333333", paid: false, paidAt: null, paymentMethod: null },
+    ] });
+    expect(await listConsumptionBillPayments([])).toEqual({ state: "ready", payments: [] });
+    expect(state.writes).toBe(0);
+    // falha de leitura nunca vira lista vazia
+    state.failing.add("room_bills");
+    expect(await listConsumptionBillPayments([BILL])).toEqual({ state: "unavailable", issue: "database_error" });
   });
 
   it("falha de leitura das contas sem pagamento nunca vira 'nenhuma conta'", async () => {

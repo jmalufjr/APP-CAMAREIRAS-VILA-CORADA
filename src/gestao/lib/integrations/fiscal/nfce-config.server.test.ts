@@ -16,7 +16,26 @@ const base = {
   FISCAL_NFSE_PFX_PASSPHRASE: "synthetic-passphrase", FISCAL_ISSUANCE_KEY_BASE64: Buffer.alloc(32, 1).toString("base64"),
 };
 
+// Em produção, a data de início e o tratamento da taxa de serviço são obrigatórios (decisões da contabilidade).
+const production = { FISCAL_NFCE_ENVIRONMENT: "production", FISCAL_NFCE_START_DATE: "2026-12-01", FISCAL_NFCE_SERVICE_FEE_MODE: "excluded" };
+
 describe("NFC-e configuration fails closed", () => {
+  it("em produção exige a data de início e a decisão sobre a taxa de serviço; em teste valem os padrões", () => {
+    expect(readNfceConfiguration(base)).toMatchObject({ ok: true, configuration: { environment: "homologation", serviceFeeMode: "excluded" } });
+    expect(readNfceConfiguration({ ...base, ...production })).toMatchObject({ ok: true, configuration: { environment: "production", serviceFeeMode: "excluded" } });
+    expect(readNfceConfiguration({ ...base, ...production, FISCAL_NFCE_SERVICE_FEE_MODE: "voutro" })).toMatchObject({ ok: true, configuration: { serviceFeeMode: "voutro" } });
+    const withoutFee = readNfceConfiguration({ ...base, ...production, FISCAL_NFCE_SERVICE_FEE_MODE: "" });
+    expect(withoutFee).toMatchObject({ ok: false });
+    expect(!withoutFee.ok && withoutFee.problems).toEqual([expect.stringContaining("FISCAL_NFCE_SERVICE_FEE_MODE")]);
+    expect(!withoutFee.ok && withoutFee.problems[0]).toContain("contabilidade");
+    for (const value of ["", "01/12/2026", "2026-02-30"]) {
+      const withoutDate = readNfceConfiguration({ ...base, ...production, FISCAL_NFCE_START_DATE: value });
+      expect(!withoutDate.ok && withoutDate.problems).toEqual([expect.stringContaining("FISCAL_NFCE_START_DATE")]);
+    }
+    expect(nfceIssuanceProblems({ ...base, ...production })).toEqual([]);
+    expect(nfceIssuanceProblems({ ...base, FISCAL_NFCE_ENVIRONMENT: "production" })).toHaveLength(2);
+  });
+
   it("is off unless the switch is exactly true and the environment is one of the two accepted values", () => {
     expect(nfceIssuanceEnabled({})).toBe(false);
     expect(nfceIssuanceEnabled({ FISCAL_NFCE_ISSUANCE_ENABLED: "TRUE" })).toBe(false);
@@ -94,7 +113,7 @@ describe("NFC-e configuration fails closed", () => {
     expect(readNfceConfiguration({ ...v2, FISCAL_NFCE_ENVIRONMENT: "production", NFCE_HOMOLOGATION_CSC: csc, NFCE_HOMOLOGATION_CSC_ID: "1" })).toMatchObject({ ok: false });
     // o código de teste nunca serve para produção, e o de produção tem o seu próprio nome
     expect(readNfceConfiguration({ ...v2, FISCAL_NFCE_ENVIRONMENT: "production", FISCAL_NFCE_CSC_HOMOLOGATION: csc, FISCAL_NFCE_CSC_ID_HOMOLOGATION: "1" })).toMatchObject({ ok: false });
-    expect(readNfceConfiguration({ ...v2, FISCAL_NFCE_ENVIRONMENT: "production", FISCAL_NFCE_CSC_PRODUCTION: csc, FISCAL_NFCE_CSC_ID_PRODUCTION: "2" }))
+    expect(readNfceConfiguration({ ...v2, ...production, FISCAL_NFCE_CSC_PRODUCTION: csc, FISCAL_NFCE_CSC_ID_PRODUCTION: "2" }))
       .toMatchObject({ ok: true, configuration: { environment: "production", qr: { cscId: "2" } } });
     // par incompleto ou malformado não é aproveitado
     expect(readNfceConfiguration({ ...v2, FISCAL_NFCE_CSC_HOMOLOGATION: csc })).toMatchObject({ ok: false });

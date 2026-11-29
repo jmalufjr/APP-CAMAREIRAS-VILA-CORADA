@@ -7,7 +7,8 @@ import { listStayCharges } from "@/gestao/lib/finance/receipt-distributions.serv
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
 import type { InvoiceSummary, Recipient } from "./invoice";
 import { invoiceCheckoutPassed, invoiceServiceDescription, isImportedConsumptionCharge } from "./invoice";
-import { lodgingNoteAmount, lodgingNoteExpectedCents, nfceProductionActive } from "./consumption-note-routing";
+import { consumptionChargeAccountId, lodgingNoteAmount, lodgingNoteExpectedCents, nfceProductionActive } from "./consumption-note-routing";
+import { lodgingAmountFacts, readConsumptionBillFacts } from "./consumption-bill-facts.server";
 import { parseInvoiceParticipants, type InvoiceParticipants } from "./invoice-participants";
 import type { DpsInput } from "./invoice-transport.server";
 import type { SessionIdentity } from "@/gestao/lib/auth/session-auth.server";
@@ -75,10 +76,12 @@ export async function listInvoices(ids?: readonly string[]) {
  * Contas da reserva que já têm nota de consumo de PRODUÇÃO viva (enviando, aguardando ou emitida): o consumo delas
  * nunca volta para a nota de hospedagem. Falha de leitura nunca vira "nenhuma": a preparação é recusada.
  */
-async function liveProductionNfceAccounts(externalId: string): Promise<Set<string>> {
+async function liveProductionNfceAccounts(accountIds: readonly string[]): Promise<Set<string>> {
+  if (!accountIds.length) return new Set();
   const {db,property} = await context();
+  // Pela CONTA, e não pela reserva gravada na nota: conta movida de reserva continua com a nota de consumo dela.
   const {data,error} = await db.from("nfce_documents").select("account_id").eq("property_id",property).eq("environment","production")
-    .eq("reservation_external_id",externalId).in("status",["submitting","unknown","issued"]);
+    .in("account_id",[...accountIds]).in("status",["submitting","unknown","issued"]);
   if (error || !Array.isArray(data)) throw new Error("FISCAL_UNAVAILABLE");
   return new Set((data as {account_id:string}[]).map(row => String(row.account_id).toLowerCase()));
 }
@@ -100,19 +103,26 @@ export async function invoiceSource(reference: string) {
   // sai em nota de consumo (conta por conta) e esta nota é só de hospedagem; fora disso, a nota leva tudo, como sempre.
   // O consumo corrigido à mão e o lançado à mão ficam sempre nesta nota.
   const nfceProduction = nfceProductionActive();
-  const hasImported = stayCharges.some(c => c.status === "active" && isImportedConsumptionCharge(c));
-  const liveNfceAccountIds = hasImported ? await liveProductionNfceAccounts(reservation.externalId) : new Set<string>();
-  const {scope,amountCents,importedConsumptionCents,includedConsumption} = lodgingNoteAmount(financial.summary.totalCents,stayCharges,{nfceProduction,liveNfceAccountIds});
+  const importedAccounts = [...new Set(stayCharges.filter(c => c.status === "active" && isImportedConsumptionCharge(c))
+    .flatMap(c => { const id = consumptionChargeAccountId(c); return id ? [id] : []; }))];
+  const [liveNfceAccountIds,billFacts] = await Promise.all([liveProductionNfceAccounts(importedAccounts),readConsumptionBillFacts(importedAccounts)]);
+  // Com a nota de consumo valendo de verdade, o pagamento de cada conta decide em qual nota ela sai (data de início,
+  // forma de pagamento). Sem conseguir ler isso, nada é preparado. Fora de produção a nota nova leva tudo, com ou sem a leitura.
+  if (!billFacts && nfceProduction) throw new Error("TOTAL_UNAVAILABLE");
+  const amountFacts = lodgingAmountFacts(billFacts ?? new Map());
+  const {scope,amountCents,importedConsumptionCents,includedConsumption} = lodgingNoteAmount(financial.summary.totalCents,stayCharges,{nfceProduction,liveNfceAccountIds,...amountFacts});
   if (amountCents < 1) throw new Error("INVOICE_NO_AMOUNT");
+  // A nota leva consumo dentro (lançado à mão, ajustado à mão, conta antiga...): o texto do serviço diz isso, seja qual for o scope.
+  const includesConsumption = includedConsumption.length > 0;
   // Match the reservation header, including the already-loaded Stays client fallback.
   // The optional fiscal recipient must never replace the guest of the stay.
   const description = invoiceServiceDescription({...reservation, primaryGuestName:
-    reservation.client?.name ?? reservation.primaryGuestName ?? reservation.guestsList?.find(guest=>guest.primary)?.name ?? null},scope);
+    reservation.client?.name ?? reservation.primaryGuestName ?? reservation.guestsList?.find(guest=>guest.primary)?.name ?? null},scope,includesConsumption);
   // No hash entra todo consumo que vai DENTRO desta nota: mudou qualquer um deles, a preparação tem de ser refeita.
   const payload = {reservation:reservation.externalId,description,checkIn:reservation.checkInDate,checkout:reservation.checkOutDate,checkoutTime:reservation.checkOutTime,
     book:financial.book,charges:includedConsumption.map(c => ({id:c.id,revision:c.revision,amount:c.amountCents})).sort((a,b)=>a.id.localeCompare(b.id)),total:amountCents,scope};
   const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
-  return {reservation,financial,hash,description,scope,amountCents,importedConsumptionCents,nfceProduction,liveNfceAccountIds,charges:stayCharges};
+  return {reservation,financial,hash,description,scope,amountCents,importedConsumptionCents,includesConsumption,nfceProduction,liveNfceAccountIds,amountFacts,charges:stayCharges};
 }
 async function getRow(reference: string) {
   const current = await invoiceSource(reference); const {db,property} = await context();
@@ -129,7 +139,7 @@ export async function getInvoiceEditor(reference: string) {
     // Texto do serviço: o da nota já gravada ou, antes disso, o que seria emitido agora.
     description:payload?.description ?? current.description,
     // Valor que a nota JÁ GRAVADA deveria ter hoje, conforme o scope dela (para o aviso de diferença).
-    expectedCents:row ? lodgingNoteExpectedCents(row.scope,current.financial.summary.totalCents,current.charges,current.liveNfceAccountIds) : current.amountCents};
+    expectedCents:row ? lodgingNoteExpectedCents(row.scope,current.financial.summary.totalCents,current.charges,current.liveNfceAccountIds,current.amountFacts) : current.amountCents};
 }
 /** O valor que a pessoa confirmou na tela não é mais o valor da nota. amountCents é o valor de agora. */
 export class InvoiceAmountChangedError extends Error {

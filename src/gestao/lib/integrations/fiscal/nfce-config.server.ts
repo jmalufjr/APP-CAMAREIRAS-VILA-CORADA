@@ -2,6 +2,7 @@ import "server-only";
 import { isValidCnpj } from "./fiscal-company.server";
 import type { NfceCertificate, NfceConfiguration, NfceEmitter, NfceQrConfig } from "./nfce/types";
 import { nfceEmitterProblems } from "./nfce/xml";
+import { nfceStartDate } from "./consumption-note-routing";
 import { FISCAL_ENV, NFCE_DEFAULTS, type NfceEnvironment, type NfceServiceFeeMode } from "./notes-contract";
 
 /**
@@ -123,6 +124,13 @@ export function readNfceConfiguration(env: Env = process.env): NfceConfiguration
   const serviceFeeMode = (feeText || NFCE_DEFAULTS.serviceFeeMode) as NfceServiceFeeMode;
   if (serviceFeeMode !== "excluded" && serviceFeeMode !== "voutro")
     problems.push(`O tratamento da taxa de serviço precisa ser "excluded" ou "voutro" (${FISCAL_ENV.nfceServiceFeeMode}).`);
+  // Em produção não há padrão silencioso: como a taxa de serviço sai na nota é decisão da contabilidade, escrita no servidor.
+  else if (environment === "production" && !feeText)
+    problems.push(`Falta decidir com a contabilidade como a taxa de serviço sai na nota de consumo: fora da nota ("excluded") ou dentro dela ("voutro") (${FISCAL_ENV.nfceServiceFeeMode}).`);
+
+  // Em produção a data de início é obrigatória: conta paga antes dela não ganha nota de consumo (sai na nota de hospedagem).
+  if (environment === "production" && !nfceStartDate(env))
+    problems.push(`Falta a data de início da nota de consumo, no formato AAAA-MM-DD. Conta paga antes desse dia continua saindo na nota de hospedagem (${FISCAL_ENV.nfceStartDate}).`);
 
   const urlChave = (env[FISCAL_ENV.nfceUrlChave]?.trim() || NFCE_DEFAULTS.urlChave).replace(/^https?:\/\//i, "");
   if (!/^[A-Za-z0-9.-]+(\/[A-Za-z0-9._~/-]*)?$/.test(urlChave) || urlChave.length > 85)

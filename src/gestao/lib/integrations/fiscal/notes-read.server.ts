@@ -1,7 +1,10 @@
 import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { listUnpaidConsumptionBills } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
-import { consumptionAccountState, lodgingNoteExpectedCents, nfceProductionActive, type RoutingCharge } from "./consumption-note-routing";
+import { readConsumptionBillFacts } from "./consumption-bill-facts.server";
+import {
+  consumptionAccountState, lodgingNoteExpectedCents, nfceProductionActive, nfceStartDate, type RoutingBillFacts, type RoutingCharge,
+} from "./consumption-note-routing";
 import { lodgingInvoiceDiffers, type InvoiceSummary } from "./invoice";
 import { listInvoices } from "./invoice.server";
 import { decryptAdnOriginal } from "./adn-payload.server";
@@ -88,6 +91,8 @@ type ConsumptionRead = {
   unpaidAvailable: boolean;
   /** reserva -> conta */
   accounts: Map<string, Map<string, ConsumptionAccountRead>>;
+  /** Pagamento (data e forma) das contas com cobrança na reserva; null = não foi possível ler agora. */
+  billFacts: Map<string, RoutingBillFacts> | null;
 };
 type ChargeRow = { reservation_external_id: string; source_key: string; kind: string; source: string; status: string;
   amount_cents: number | string; source_amount_cents: number | string | null; local_items: unknown[] | null };
@@ -103,19 +108,19 @@ async function readConsumption(ids: readonly string[]): Promise<ConsumptionRead>
   };
   const stored = (async () => {
     const { db, property } = await context();
-    return Promise.all(chunks(ids, CHUNK).map(part => Promise.all([
+    return { db, property, pages: await Promise.all(chunks(ids, CHUNK).map(part => Promise.all([
       db.from("stay_charges").select("reservation_external_id,source_key,kind,source,status,amount_cents,source_amount_cents,local_items", { count: "exact" })
         .eq("property_id", property).eq("status", "active").eq("kind", "consumption").eq("source", "consumption_api")
         .in("reservation_external_id", part),
       // Todos os ambientes: só produção define o estado; nota de teste só acende hasTestNote.
       db.from("nfce_documents").select(NFCE_DOCUMENT_COLUMNS, { count: "exact" })
         .eq("property_id", property).in("reservation_external_id", part),
-    ])));
+    ]))) };
   })().catch(() => null);
-  const [pages, unpaid] = await Promise.all([stored, listUnpaidConsumptionBills(ids).catch(() => ({ state: "unavailable" as const, issue: "database_error" }))]);
+  const [read, unpaid] = await Promise.all([stored, listUnpaidConsumptionBills(ids).catch(() => ({ state: "unavailable" as const, issue: "database_error" }))]);
   try {
-    if (!pages) throw new Error("FISCAL_UNAVAILABLE");
-    for (const [charges, documents] of pages) {
+    if (!read) throw new Error("FISCAL_UNAVAILABLE");
+    for (const [charges, documents] of read.pages) {
       // Página cortada pelo limite do servidor não pode virar "sem consumo": a leitura inteira fica indisponível.
       if (charges.error || documents.error || !charges.data || !documents.data
         || charges.count !== charges.data.length || documents.count !== documents.data.length) throw new Error("FISCAL_UNAVAILABLE");
@@ -129,6 +134,28 @@ async function readConsumption(ids: readonly string[]): Promise<ConsumptionRead>
         account(row.reservation_external_id, row.account_id.toLowerCase()).documents.push(nfceDocumentFromRow(row));
       }
     }
+    // Notas de consumo também pela CONTA das cobranças (e não só pela reserva gravada na nota): conta movida de
+    // reserva continua com a nota dela. Na mesma passada, o pagamento de cada conta (data e forma), para a regra única.
+    const chargeAccounts = new Map<string, string[]>();
+    for (const [reservation, byAccount] of accounts)
+      for (const [accountId, entry] of byAccount) if (entry.charge) chargeAccounts.set(accountId, [...(chargeAccounts.get(accountId) ?? []), reservation]);
+    const chargeAccountIds = [...chargeAccounts.keys()];
+    const [byAccountPages, billFacts] = await Promise.all([
+      Promise.all(chunks(chargeAccountIds, CHUNK).map(part => read.db.from("nfce_documents").select(NFCE_DOCUMENT_COLUMNS, { count: "exact" })
+        .eq("property_id", read.property).in("account_id", part))),
+      readConsumptionBillFacts(chargeAccountIds),
+    ]);
+    for (const page of byAccountPages) {
+      if (page.error || !page.data || page.count !== page.data.length) throw new Error("FISCAL_UNAVAILABLE");
+      for (const row of page.data as unknown as NfceDocumentRow[]) {
+        // Uma conta só tem cobrança ativa em UMA reserva. Se aparecer em mais de uma, vale só a reserva gravada na nota.
+        const owners = chargeAccounts.get(row.account_id.toLowerCase()) ?? [];
+        for (const reservation of owners.length === 1 ? owners : []) {
+          const entry = account(reservation, row.account_id.toLowerCase());
+          if (!entry.documents.some(document => document.id === row.id)) entry.documents.push(nfceDocumentFromRow(row));
+        }
+      }
+    }
     if (unpaid.state === "ready") {
       for (const bill of unpaid.bills) {
         // Conta aberta e vazia (toda suíte tem uma) não é consumo: só entra se tiver item ou se a gestão já a conhece.
@@ -138,9 +165,9 @@ async function readConsumption(ids: readonly string[]): Promise<ConsumptionRead>
         entry.hasConsumption = bill.hasConsumption;
       }
     }
-    return { available: true, unpaidAvailable: unpaid.state === "ready", accounts };
+    return { available: true, unpaidAvailable: unpaid.state === "ready", accounts, billFacts };
   } catch {
-    return { available: false, unpaidAvailable: false, accounts: new Map() };
+    return { available: false, unpaidAvailable: false, accounts: new Map(), billFacts: null };
   }
 }
 
@@ -168,6 +195,7 @@ export type ReservationNotesOptions = {
 export async function listReservationNotes(externalIds: readonly string[], options: ReservationNotesOptions = {}): Promise<ReservationNotesResult> {
   const ids = [...new Set(externalIds.filter(id => typeof id === "string" && id.length > 0 && id.length <= 120))];
   const nfceProduction = nfceProductionActive();
+  const startDate = nfceStartDate();
   const mode = { environment: "production" as const, nfceProduction, testMode: nfceIssuanceEnvironment() === "homologation" };
   const notes = new Map<string, ReservationNotesSummary>();
   if (!ids.length) return { available: true, lodgingAvailable: true, consumptionAvailable: true, ...mode, notes };
@@ -187,7 +215,8 @@ export async function listReservationNotes(externalIds: readonly string[], optio
       const shown = lodgingNoteStateForStay(lodgingNoteState(invoice.status), options.stays?.get(id));
       const stayTotal = options.stayTotalCents?.get(id);
       const expected = typeof stayTotal === "number" && consumption.available
-        ? lodgingNoteExpectedCents(invoice.scope, stayTotal, accounts.flatMap(([, entry]) => entry.charge ? [entry.charge] : []), liveNfceAccountIds) : undefined;
+        ? lodgingNoteExpectedCents(invoice.scope, stayTotal, accounts.flatMap(([, entry]) => entry.charge ? [entry.charge] : []), liveNfceAccountIds,
+          { nfceStartDate: startDate, billFacts: consumption.billFacts ?? undefined }) : undefined;
       lodging = { ...shown, status: invoice.status, amountCents: Number(invoice.amount_cents), invoiceId: invoice.id, scope: invoice.scope,
         ...(invoice.number ? { number: invoice.number } : {}),
         ...(expected !== undefined ? { expectedAmountCents: expected, amountMismatch: lodgingInvoiceDiffers(invoice, expected) } : {}) };
@@ -197,7 +226,7 @@ export async function listReservationNotes(externalIds: readonly string[], optio
     if (consumption.available) {
       const evaluated = accounts.map(([, entry]) => ({ entry, result: consumptionAccountState(
         { charge: entry.charge, documents: entry.documents, accountStatus: entry.accountStatus, hasConsumption: entry.hasConsumption },
-        { nfceProduction, lodgingInvoice: invoice, liveNfceAccountIds }) }));
+        { nfceProduction, lodgingInvoice: invoice, liveNfceAccountIds, nfceStartDate: startDate, billFacts: consumption.billFacts ?? undefined }) }));
       const counted = evaluated.filter(item => item.result.state !== null);
       const states = counted.map(item => item.result.state as NoteState);
       const issuedCents = counted.filter(item => item.result.state === "issued")
@@ -206,8 +235,10 @@ export async function listReservationNotes(externalIds: readonly string[], optio
       const issuedCount = states.filter(state => state === "issued").length;
       // Sem saber da nota de hospedagem não dá para dizer se o consumo já saiu nela; sem ler o aplicativo não dá para
       // dizer que não há conta aguardando pagamento. Na dúvida, "indisponível", nunca "pendente" ou "não se aplica".
+      // Sem o pagamento das contas (data e forma) não dá para dizer se a conta tem nota de consumo ou sai na hospedagem.
       const undecided = (nfceProduction && !invoiceStore.available && counted.some(item => item.result.route !== null))
-        || (!consumption.unpaidAvailable && !states.length);
+        || (!consumption.unpaidAvailable && !states.length)
+        || (!consumption.billFacts && counted.some(item => item.result.reason === "nfce_production" || item.result.reason === "lodging_note_without_consumption"));
       const state = undecided ? "unavailable" : consumptionNoteState(states);
       const detail = undecided ? undefined : counted.find(item => item.result.state === state && item.result.message)?.result.message ?? undefined;
       consumptionNote = {
@@ -236,6 +267,8 @@ export type NfceDocumentFilters = {
   statuses?: readonly NfceDocumentStatus[];
   reservationExternalId?: string;
   accountId?: string;
+  /** Várias contas de uma vez (public.room_bills.id). Id fora do formato é ignorado; lista vazia = nenhuma nota. */
+  accountIds?: readonly string[];
   /** Número da nota, trecho da chave ou código da reserva. */
   search?: string;
   /** Dias (AAAA-MM-DD) da gravação da nota, no fuso da pousada. */
@@ -258,6 +291,11 @@ export async function listNfceDocuments(filters: NfceDocumentFilters = {}): Prom
     if (filters.accountId) {
       if (!UUID.test(filters.accountId)) return { available: true, documents: [], total: 0, page: window.page, pageSize: window.pageSize };
       query = query.eq("account_id", filters.accountId.toLowerCase());
+    }
+    if (filters.accountIds) {
+      const accountIds = [...new Set(filters.accountIds.filter(id => UUID.test(id)).map(id => id.toLowerCase()))];
+      if (!accountIds.length) return { available: true, documents: [], total: 0, page: window.page, pageSize: window.pageSize };
+      query = query.in("account_id", accountIds);
     }
     const from = isoDay(filters.from); const to = isoDay(filters.to);
     if (from) query = query.gte("created_at", `${from}T00:00:00-03:00`);
@@ -299,6 +337,36 @@ export async function getNfceDocumentPayload(id: string): Promise<{ document: Nf
   const row = data as NfceDocumentRowWithPayload;
   if (row.property_id !== property) throw new Error("FISCAL_SCOPE_INVALID");
   return { document: nfceDocumentFromRow(row), payload: unsealNfcePayload(row) };
+}
+
+/** Quantas notas de teste aceitas são abertas para ler a versão do QR Code. */
+const TEST_PROOF_CANDIDATES = 10;
+/**
+ * Versões de QR Code das notas de TESTE que a SEFAZ aceitou (emitidas ou canceladas depois, sempre com protocolo),
+ * lidas do XML autorizado guardado cifrado. Serve à emissão: a primeira nota de verdade só sai se já houve nota de
+ * teste aceita com a mesma versão. Abre o conteúdo cifrado só para ler esse número; nada do conteúdo sai daqui.
+ * available=false = não foi possível ler agora (nunca vira "nenhuma").
+ */
+export async function listAcceptedTestQrVersions(): Promise<{ available: boolean; versions: string[] }> {
+  try {
+    const { db, property } = await context();
+    const { data, error } = await db.from("nfce_documents").select("*").eq("property_id", property).eq("environment", "homologation")
+      .in("status", ["issued", "cancelled"]).order("created_at", { ascending: false }).limit(TEST_PROOF_CANDIDATES);
+    if (error || !data) throw new Error("FISCAL_UNAVAILABLE");
+    const versions = new Set<string>();
+    for (const row of data as NfceDocumentRowWithPayload[]) {
+      if (row.property_id !== property || !row.protocol) continue;
+      let xml: string | undefined;
+      try { xml = unsealNfcePayload(row).nfeProcXml; } catch { continue; }
+      // qrCode: ...?p=<chave>|<versão>|<ambiente>[|...]. O que interessa é a versão com que a SEFAZ autorizou.
+      const qrCode = /<qrCode>(?:<!\[CDATA\[)?\s*([^<\]]+)/.exec(xml ?? "")?.[1] ?? "";
+      const version = /[?&]p=\d{44}\|/.test(qrCode) ? qrCode.split("|")[1] : undefined;
+      if (version && /^\d{1,2}$/.test(version)) versions.add(version);
+    }
+    return { available: true, versions: [...versions].sort() };
+  } catch {
+    return { available: false, versions: [] };
+  }
 }
 
 /** Histórico de uma NFC-e (sem conteúdo cifrado), do mais recente para o mais antigo. */
