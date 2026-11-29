@@ -2,6 +2,7 @@ import { after, NextRequest, NextResponse } from "next/server";
 import { requestHasDirectorSession } from "@/gestao/lib/auth/manual-transaction-request-auth.server";
 import { getStaysHospitalitySnapshotForPage, getVisiblePrimaryGuestNames } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
 import { businessDate } from "@/gestao/lib/integrations/stays/stays.server";
+import { staysConnectionCacheScope } from "@/gestao/lib/integrations/stays/stays-connection.server";
 import { listReservationCardReadModels } from "@/gestao/lib/finance/manual-reservation-transactions.server";
 import { loadReservationMapFinancials } from "@/gestao/lib/reservations/reservation-map-financial.server";
 import { addMapDays, buildReservationMap, mapDate, MAP_VIEWS, type MapViewDays } from "@/gestao/lib/reservations/reservation-map";
@@ -46,7 +47,7 @@ export async function GET(request: NextRequest) {
   if (mapDate(start) === null || !MAP_VIEWS.includes(days as MapViewDays))
     return NextResponse.json({ error: "Período inválido. Escolha 7, 15 ou 30 dias." }, { status: 400, headers });
   const today = businessDate(new Date());
-  const key = `${process.env.STAYS_INTEGRATION_ENABLED}:${process.env.STAYS_ACCOUNT_URL}:${today}:${start}:${days}`;
+  const key = `${staysConnectionCacheScope()}:${today}:${start}:${days}`;
   const load = () => loadMap(start, days as MapViewDays, today);
   const respond = (entry: { data: ReservationMapResponse; savedAt: number }, state: "fresh" | "stale") =>
     NextResponse.json({ ...entry.data, cacheState: state, mapCalculatedAt: new Date(entry.savedAt).toISOString() }, { headers });

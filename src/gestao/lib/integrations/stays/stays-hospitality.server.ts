@@ -5,6 +5,7 @@ import { StaysApiError, StaysReadOnlyClient } from "./stays-client.server";
 import { StaysContractError, type StaysListingCore, type StaysReservationCore, type StaysReservationDetail } from "./stays-contract";
 import { mapReservationReceivables, receivableTotals, type StaysReceivable } from "./stays-receivables";
 import { businessDate, collectionWindow } from "./stays.server";
+import { resolveStaysConnection, type StaysConnection } from "./stays-connection.server";
 import { operationalSnapshotConfigured, readOperationalSnapshot, saveOperationalSnapshot } from "../operational-snapshot.server";
 
 export type HospitalityMetrics = {
@@ -97,8 +98,11 @@ export function calculateHospitalityMetrics(
   };
 }
 
+type ReadyStaysConnection = Extract<StaysConnection, { state: "ready" }>;
+
 async function refreshStaysHospitalitySnapshot(
   environment: Readonly<Record<string, string | undefined>>,
+  connection: ReadyStaysConnection,
   now: Date,
   window: { from: string; to: string },
   cacheKey: string,
@@ -108,9 +112,9 @@ async function refreshStaysHospitalitySnapshot(
   const request = (async (): Promise<StaysHospitalitySnapshot> => {
     try {
       const coverage = await new StaysReadOnlyClient({
-        baseUrl: environment.STAYS_ACCOUNT_URL!,
-        login: environment.STAYS_LOGIN!,
-        password: environment.STAYS_PASSWORD!,
+        baseUrl: connection.baseUrl,
+        login: connection.login,
+        password: connection.password,
         maxRecords: 2_000,
         paginationConcurrency: 4,
       }).getCoverage(window);
@@ -129,7 +133,7 @@ async function refreshStaysHospitalitySnapshot(
       });
       while (snapshotCache.size > 12) snapshotCache.delete(snapshotCache.keys().next().value!);
       if (operationalSnapshotConfigured(environment)) {
-        await saveOperationalSnapshot("stays", `${environment.STAYS_ACCOUNT_URL}:${environment.STAYS_LOGIN}`, value,
+        await saveOperationalSnapshot("stays", connection.accountKey, value,
           value.reservations.length, new Date().toISOString(), environment);
       }
       return value;
@@ -147,12 +151,13 @@ export async function getStaysHospitalitySnapshot(
   now = new Date(),
 ): Promise<StaysHospitalitySnapshot> {
   const window = collectionWindow(now);
-  if (environment.STAYS_INTEGRATION_ENABLED !== "true") return { state: "disabled", reason: "Integração Stays desabilitada.", window };
-  if (!environment.STAYS_ACCOUNT_URL || !environment.STAYS_LOGIN || !environment.STAYS_PASSWORD) return { state: "unavailable", reason: "Configuração Stays incompleta.", window };
-  const cacheKey = `${environment.STAYS_ACCOUNT_URL}:${environment.STAYS_LOGIN}:${window.from}:${window.to}`;
+  const connection = resolveStaysConnection(environment);
+  if (connection.state === "disabled") return { state: "disabled", reason: connection.reason, window };
+  if (connection.state !== "ready") return { state: "unavailable", reason: connection.reason, window };
+  const cacheKey = `${connection.accountKey}:${window.from}:${window.to}`;
   const cached = snapshotCache.get(cacheKey);
   if (cached && cached.expiresAt > now.getTime()) return cached.value;
-  return refreshStaysHospitalitySnapshot(environment, now, window, cacheKey);
+  return refreshStaysHospitalitySnapshot(environment, connection, now, window, cacheKey);
 }
 
 /**
@@ -165,21 +170,22 @@ export async function getStaysHospitalitySnapshotForPage(
   now = new Date(),
 ): Promise<StaysHospitalitySnapshot> {
   const window = collectionWindow(now);
-  if (environment.STAYS_INTEGRATION_ENABLED !== "true") return { state: "disabled", reason: "Integração Stays desabilitada.", window };
-  if (!environment.STAYS_ACCOUNT_URL || !environment.STAYS_LOGIN || !environment.STAYS_PASSWORD) return { state: "unavailable", reason: "Configuração Stays incompleta.", window };
-  const cacheKey = `${environment.STAYS_ACCOUNT_URL}:${environment.STAYS_LOGIN}:${window.from}:${window.to}`;
+  const connection = resolveStaysConnection(environment);
+  if (connection.state === "disabled") return { state: "disabled", reason: connection.reason, window };
+  if (connection.state !== "ready") return { state: "unavailable", reason: connection.reason, window };
+  const cacheKey = `${connection.accountKey}:${window.from}:${window.to}`;
   const cached = snapshotCache.get(cacheKey);
   if (cached && cached.staleUntil > now.getTime()) {
     if (cached.expiresAt <= now.getTime()) {
       after(async () => {
-        await refreshStaysHospitalitySnapshot(environment, new Date(), window, cacheKey);
+        await refreshStaysHospitalitySnapshot(environment, connection, new Date(), window, cacheKey);
       });
     }
     return cached.value;
   }
   if (operationalSnapshotConfigured(environment)) {
     const stored = await readOperationalSnapshot<Extract<StaysHospitalitySnapshot, { state: "connected" }>>(
-      "stays", `${environment.STAYS_ACCOUNT_URL}:${environment.STAYS_LOGIN}`, environment);
+      "stays", connection.accountKey, environment);
     const observed = stored ? Date.parse(stored.observedAt) : NaN;
     if (stored?.data.state === "connected" && stored.data.complete && stored.data.window.from === window.from
       && stored.data.window.to === window.to && Number.isFinite(observed)
@@ -191,24 +197,25 @@ export async function getStaysHospitalitySnapshotForPage(
       snapshotCache.set(cacheKey, { value, expiresAt: observed + SNAPSHOT_CACHE_MS,
         staleUntil: Math.max(observed + SNAPSHOT_STALE_MS, now.getTime() + SNAPSHOT_CACHE_MS) });
       if (now.getTime() - observed >= DURABLE_REFRESH_MS) {
-        after(async () => { await refreshStaysHospitalitySnapshot(environment, new Date(), window, cacheKey); });
+        after(async () => { await refreshStaysHospitalitySnapshot(environment, connection, new Date(), window, cacheKey); });
       }
       return value;
     }
   }
-  return refreshStaysHospitalitySnapshot(environment, now, window, cacheKey);
+  return refreshStaysHospitalitySnapshot(environment, connection, now, window, cacheKey);
 }
 
 export async function getStaysListings(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<readonly StaysListingCore[]> {
-  if (environment.STAYS_INTEGRATION_ENABLED !== "true" || !environment.STAYS_ACCOUNT_URL || !environment.STAYS_LOGIN || !environment.STAYS_PASSWORD) return [];
-  const cacheKey = `${environment.STAYS_ACCOUNT_URL}:${environment.STAYS_LOGIN}`;
+  const connection = resolveStaysConnection(environment);
+  if (connection.state !== "ready") return [];
+  const cacheKey = connection.accountKey;
   const cached = listingsCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
   const active = listingsInflight.get(cacheKey);
   if (active) return active;
-  const request = new StaysReadOnlyClient({ baseUrl: environment.STAYS_ACCOUNT_URL, login: environment.STAYS_LOGIN, password: environment.STAYS_PASSWORD, maxRecords: 2_000 })
+  const request = new StaysReadOnlyClient({ baseUrl: connection.baseUrl, login: connection.login, password: connection.password, maxRecords: 2_000 })
     .getListings()
     .then((result) => {
       if (result.truncated) return [];
@@ -227,15 +234,13 @@ export async function getStaysReservationDetail(
   environment: Readonly<Record<string, string | undefined>> = process.env,
   fallbackReservation?: StaysReservationCore,
 ): Promise<{ state: "connected"; detail: StaysReservationDetail; syncedAt: string } | { state: "unavailable"; reason: string }> {
-  if (environment.STAYS_INTEGRATION_ENABLED !== "true") return { state: "unavailable", reason: "Integração Stays desabilitada." };
-  if (!environment.STAYS_ACCOUNT_URL || !environment.STAYS_LOGIN || !environment.STAYS_PASSWORD) {
-    return { state: "unavailable", reason: "Configuração Stays incompleta." };
-  }
+  const connection = resolveStaysConnection(environment);
+  if (connection.state !== "ready") return { state: "unavailable", reason: connection.reason };
   try {
     const detail = await new StaysReadOnlyClient({
-      baseUrl: environment.STAYS_ACCOUNT_URL,
-      login: environment.STAYS_LOGIN,
-      password: environment.STAYS_PASSWORD,
+      baseUrl: connection.baseUrl,
+      login: connection.login,
+      password: connection.password,
     }).getReservationDetail(reference, fallbackReservation);
     return { state: "connected", detail, syncedAt: new Date().toISOString() };
   } catch (error) {
@@ -255,16 +260,16 @@ export async function getVisiblePrimaryGuestNames(
   environment: Readonly<Record<string, string | undefined>> = process.env,
   now = Date.now(),
 ): Promise<ReadonlyMap<string, string>> {
-  if (environment.STAYS_INTEGRATION_ENABLED !== "true"
-      || !environment.STAYS_ACCOUNT_URL || !environment.STAYS_LOGIN || !environment.STAYS_PASSWORD) return new Map();
+  const connection = resolveStaysConnection(environment);
+  if (connection.state !== "ready") return new Map();
   for (const [key, value] of guestNameCache) {
     if (value.expiresAt <= now) guestNameCache.delete(key);
   }
-  const accountScope = new URL(environment.STAYS_ACCOUNT_URL).hostname;
+  const accountScope = connection.accountScope;
   const client = new StaysReadOnlyClient({
-    baseUrl: environment.STAYS_ACCOUNT_URL,
-    login: environment.STAYS_LOGIN,
-    password: environment.STAYS_PASSWORD,
+    baseUrl: connection.baseUrl,
+    login: connection.login,
+    password: connection.password,
     maxAttempts: 2,
   });
   const names = new Map<string, string>();
@@ -432,7 +437,9 @@ export async function getStaysRevenueReadModel(
 ): Promise<StaysRevenueReadModel> {
   const snapshot = await getStaysHospitalitySnapshot(environment, now);
   if (snapshot.state !== "connected") return snapshot;
-  const accountScope = new URL(environment.STAYS_ACCOUNT_URL!).hostname;
+  const connection = resolveStaysConnection(environment);
+  if (connection.state !== "ready") return { state: "unavailable", reason: connection.reason, window: snapshot.window };
+  const accountScope = connection.accountScope;
   const cacheKey = `${accountScope}:${snapshot.window.from}:${snapshot.window.to}`;
   const cached = revenueCache.get(cacheKey);
   if (cached && cached.expiresAt > now.getTime()) return cached.value;
@@ -440,9 +447,9 @@ export async function getStaysRevenueReadModel(
   if (active) return active;
   const request = (async (): Promise<StaysRevenueReadModel> => {
     const client = new StaysReadOnlyClient({
-      baseUrl: environment.STAYS_ACCOUNT_URL!,
-      login: environment.STAYS_LOGIN!,
-      password: environment.STAYS_PASSWORD!,
+      baseUrl: connection.baseUrl,
+      login: connection.login,
+      password: connection.password,
       maxAttempts: 2,
     });
     const collected = await collectStaysRevenueReceivables(

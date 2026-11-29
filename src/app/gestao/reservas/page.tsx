@@ -12,6 +12,7 @@ import {
   reservationStayStage,
   reservationStayDateLabel,
 } from "@/gestao/lib/reservations/reservation-display";
+import { describeStaysReason } from "@/gestao/lib/integrations/stays/stays-connection.server";
 import { getStaysHospitalitySnapshotForPage, getVisiblePrimaryGuestNames } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
 import { listReservationCardReadModels } from "@/gestao/lib/finance/manual-reservation-transactions.server";
 import { listVisibleStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
@@ -55,7 +56,7 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
       <p className="reservationKicker">Fonte operacional</p>
       <h2 id="reservation-source-title">A Stays não está disponível agora.</h2>
       <dl>
-        <div><dt>Estado</dt><dd>{snapshot.reason}</dd></div>
+        <div><dt>Estado</dt><dd>{describeStaysReason(snapshot.reason)}</dd></div>
         <div><dt>Janela solicitada</dt><dd>{snapshot.window.from} em diante</dd></div>
         <div><dt>Dados exibidos</dt><dd>Nenhum registro sintético</dd></div>
       </dl>

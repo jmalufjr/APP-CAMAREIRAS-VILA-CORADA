@@ -6,6 +6,7 @@ import {
   REAL_DATA_AUTHORIZED_HEADER,
 } from "../auth/real-data-access.server";
 import { StaysReadOnlyClient, type StaysCoverage } from "../integrations/stays/stays-client.server";
+import { resolveStaysConnection } from "../integrations/stays/stays-connection.server";
 import { collectionWindow } from "../integrations/stays/stays.server";
 
 type RealReservationsDependencies = {
@@ -15,10 +16,10 @@ type RealReservationsDependencies = {
   getCoverage?: (window: { from: string; to: string }) => Promise<StaysCoverage>;
 };
 
-function requiredEnvironment(environment: Readonly<Record<string, string | undefined>>, name: string) {
-  const value = environment[name];
-  if (!value) throw new Error("Configuração restrita indisponível.");
-  return value;
+function requiredStaysConnection(environment: Readonly<Record<string, string | undefined>>) {
+  const connection = resolveStaysConnection(environment);
+  if (connection.state !== "ready") throw new Error("Configuração restrita indisponível.");
+  return connection;
 }
 
 export async function loadAuthorizedRealReservations({
@@ -34,12 +35,15 @@ export async function loadAuthorizedRealReservations({
   ) return null;
 
   const window = collectionWindow(now);
-  const load = getCoverage ?? ((targetWindow: { from: string; to: string }) => new StaysReadOnlyClient({
-    baseUrl: requiredEnvironment(environment, "STAYS_ACCOUNT_URL"),
-    login: requiredEnvironment(environment, "STAYS_LOGIN"),
-    password: requiredEnvironment(environment, "STAYS_PASSWORD"),
-    maxRecords: 2_000,
-  }).getCoverage(targetWindow));
+  const load = getCoverage ?? ((targetWindow: { from: string; to: string }) => {
+    const connection = requiredStaysConnection(environment);
+    return new StaysReadOnlyClient({
+      baseUrl: connection.baseUrl,
+      login: connection.login,
+      password: connection.password,
+      maxRecords: 2_000,
+    }).getCoverage(targetWindow);
+  });
 
   const coverage = await load(window);
   auditRealDataAccess("loaded", {

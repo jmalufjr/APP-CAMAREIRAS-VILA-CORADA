@@ -9,8 +9,8 @@ vi.mock("./stays-client.server", () => ({ StaysApiError: class StaysApiError ext
   StaysReadOnlyClient: class { getCoverage = mock.coverage; } }));
 import { getStaysHospitalitySnapshotForPage } from "./stays-hospitality.server";
 
-const env = { STAYS_INTEGRATION_ENABLED: "true", STAYS_ACCOUNT_URL: "https://synthetic-a.invalid",
-  STAYS_LOGIN: "synthetic", STAYS_PASSWORD: "synthetic" };
+const env = { STAYS_BASE_URL: "https://synthetic-a.stays.net",
+  STAYS_CLIENT_ID: "synthetic", STAYS_CLIENT_SECRET: "synthetic" };
 const now = new Date("2026-10-03T12:00:00Z");
 const stored = { state: "connected", complete: true, window: { from: "2026-01-01", to: "2099-12-31" },
   syncedAt: "2026-10-03T11:00:00Z", listings: [], reservations: [],

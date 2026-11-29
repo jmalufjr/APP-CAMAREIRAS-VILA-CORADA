@@ -1,6 +1,7 @@
 import "server-only";
 
 import { StaysApiError, StaysReadOnlyClient } from "./stays-client.server";
+import { resolveStaysConnection } from "./stays-connection.server";
 
 export type StaysConnectionStatus =
   | { state: "disabled"; source: "synthetic" }
@@ -25,16 +26,15 @@ export async function getStaysConnectionStatus(
   environment: NodeJS.ProcessEnv = process.env,
   now = new Date(),
 ): Promise<StaysConnectionStatus> {
-  if (environment.STAYS_INTEGRATION_ENABLED !== "true") return { state: "disabled", source: "synthetic" };
-  if (!environment.STAYS_ACCOUNT_URL || !environment.STAYS_LOGIN || !environment.STAYS_PASSWORD) {
-    return { state: "unavailable", source: "synthetic", reason: "STAYS_CONFIG_MISSING" };
-  }
+  const connection = resolveStaysConnection(environment);
+  if (connection.state === "disabled") return { state: "disabled", source: "synthetic" };
+  if (connection.state !== "ready") return { state: "unavailable", source: "synthetic", reason: connection.code };
 
   try {
     const coverage = await new StaysReadOnlyClient({
-      baseUrl: environment.STAYS_ACCOUNT_URL,
-      login: environment.STAYS_LOGIN,
-      password: environment.STAYS_PASSWORD,
+      baseUrl: connection.baseUrl,
+      login: connection.login,
+      password: connection.password,
     }).getCoverage(collectionWindow(now));
     return {
       state: "connected",
