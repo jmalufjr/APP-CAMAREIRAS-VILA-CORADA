@@ -216,12 +216,13 @@ describe("selos por reserva", () => {
     expect(consumption("res-dead")).toEqual({ state: "not_applicable", ...NO_CONSUMPTION });
   });
 
-  it("nota de teste (homologação) nunca conta como emitida: só acende hasTestNote", async () => {
+  it("nota de teste (homologação) nunca conta como emitida: só acende hasTestNote, e só fora de produção", async () => {
     state.tables.stay_charges = [charge("res-1", ACCOUNT_A)];
     state.tables.nfce_documents = [nfce({ environment: "homologation" })];
     let result = await listReservationNotes(["res-1"]);
     expect(result).toMatchObject({ environment: "production", nfceProduction: true, testMode: false });
-    expect(result.notes.get("res-1")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 1, pendingCount: 1, hasTestNote: true });
+    // Nota de consumo ligada em produção: a nota de teste antiga não conta e também não acende marca nenhuma.
+    expect(result.notes.get("res-1")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 1, pendingCount: 1, hasTestNote: false });
     // Com o servidor no ambiente de teste, a nota de teste continua sem valer como emitida: o consumo segue na
     // nota de hospedagem, como sempre foi, e o selo diz isso.
     vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "homologation");
@@ -232,8 +233,32 @@ describe("selos por reserva", () => {
     // Nota de produção e nota de teste na mesma conta: vale a de produção, e só o valor dela é somado.
     vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "production");
     state.tables.nfce_documents = [nfce({ environment: "homologation", amount_cents: 9999 }), nfce({ amount_cents: 2500 })];
+    // É o caso que confundiu: nota de verdade emitida numa conta que também tem nota de teste. Em produção, nenhum sinal de teste.
     expect((await listReservationNotes(["res-1"])).notes.get("res-1")!.consumption).toEqual({ state: "issued", ...NO_CONSUMPTION, count: 1, issuedCount: 1,
-      amountCents: 2500, hasTestNote: true });
+      amountCents: 2500, hasTestNote: false });
+    // A mesma conta com a nota de consumo desligada (chave apagada): a marca de teste volta, como sempre foi.
+    vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "");
+    const off = await listReservationNotes(["res-1"]);
+    expect(off).toMatchObject({ nfceProduction: false, testMode: false });
+    expect(off.notes.get("res-1")!.consumption).toMatchObject({ state: "issued", hasTestNote: true });
+  });
+
+  it("em produção nenhuma reserva recebe a marca de nota de teste, e a leitura da aba 'Notas de teste' continua igual", async () => {
+    state.tables.stay_charges = [charge("res-1", ACCOUNT_A), charge("res-2", ACCOUNT_B)];
+    state.tables.nfce_documents = [
+      nfce({ environment: "homologation", number: 1 }),
+      nfce({ environment: "homologation", number: 2, account_id: ACCOUNT_B, reservation_external_id: "res-2" }),
+      nfce({ number: 3 }),
+    ];
+    const result = await listReservationNotes(["res-1", "res-2"]);
+    expect(result.nfceProduction).toBe(true);
+    expect([...result.notes.values()].map(note => note.consumption.hasTestNote)).toEqual([false, false]);
+    expect(result.notes.get("res-1")!.consumption.state).toBe("issued");
+    expect(result.notes.get("res-2")!.consumption.state).toBe("pending");
+    // As notas de teste continuam guardadas: a aba "Notas de teste" lê as notas direto, sem passar pelos selos.
+    const tests = await listNfceDocuments({ environment: "homologation" });
+    expect(tests.documents.map(document => document.number).sort()).toEqual([1, 2]);
+    expect(tests.documents.every(document => document.environment === "homologation" && document.state === "test")).toBe(true);
   });
 
   it("a) nota de consumo desligada: o consumo aparece como incluído na nota de hospedagem, não como pendente", async () => {

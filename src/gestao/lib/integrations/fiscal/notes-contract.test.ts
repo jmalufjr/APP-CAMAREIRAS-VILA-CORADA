@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   LODGING_BEFORE_CHECKOUT_DESCRIPTION, LODGING_CANCELLED_DESCRIPTION,
   NOTE_STATE_DESCRIPTIONS, NOTE_STATE_LABELS, NOTE_STATE_TONES, consumptionAccountNoteState, consumptionNoteState, dfeDocumentFromRow, dfeNsu,
-  fiscalDbErrorCode, lodgingNoteState, lodgingNoteStateForStay, nfceDocumentFromRow, nfceDocumentState, noteIndicatorLabel, productMapKey,
+  fiscalDbErrorCode, lodgingNoteState, lodgingNoteStateForStay, nfceDocumentFromRow, nfceDocumentState, noteIndicatorLabel, productMapKey, testNoteSignal,
   type DfeDocumentRow, type NfceDocumentRow, type NoteState,
 } from "./notes-contract";
 
@@ -148,6 +148,15 @@ describe("conversão das linhas do banco", () => {
     expect(dfeDocumentFromRow(row)).toMatchObject({ number: 45, amountCents: 9900, hasFullXml: false, current: true, fullFetchAttempts: 2, companyRoles: ["taker"] });
     expect(dfeDocumentFromRow({ ...row, kind: "full", amount_cents: null, number: null }).hasFullXml).toBe(true);
     expect(dfeDocumentFromRow({ ...row, amount_cents: null, number: null })).toMatchObject({ amountCents: null, number: null });
+  });
+});
+
+describe("marca de nota de teste nas telas de reserva", () => {
+  it("nunca acende com a nota de consumo ligada em produção; fora de produção vale o que foi lido", () => {
+    expect(testNoteSignal(true, true)).toBe(false);
+    expect(testNoteSignal(false, true)).toBe(false);
+    expect(testNoteSignal(true, false)).toBe(true);
+    expect(testNoteSignal(false, false)).toBe(false);
   });
 });
 

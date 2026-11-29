@@ -48,6 +48,28 @@ describe("notas fiscais no mapa de reservas", () => {
     expect((html.match(/data-state=/g) ?? [])).toHaveLength(14);
   });
 
+  it("com a nota de consumo em produção, o mapa não mostra nenhum sinal de nota de teste: nem pontinho, nem resumo, nem legenda", () => {
+    // Resposta guardada de antes (ainda com as marcas de teste): o mapa as ignora.
+    const stale = marked("pending", "issued", { checkoutPassed: true, hasTestNote: true, testEnvironment: true });
+    const dots = renderToStaticMarkup(<MapNoteDots notes={stale} stage="finalized" testNotes={false} />);
+    expect(dots).toContain('data-kind="consumption" data-state="issued" title="Nota de consumo emitida"');
+    expect(dots).not.toContain("data-attention");
+    const lines = renderToStaticMarkup(<MapNoteLines notes={stale} stage="finalized" testNotes={false} />);
+    for (const html of [dots, lines]) expect(html).not.toMatch(/teste/i);
+    expect(mapNoteMarks(stale, "finalized", false)[1]).toMatchObject({ state: "issued", label: "Consumo: Emitida", testMark: false, tone: "success" });
+    // A marca de "valor diferente" não tem nada a ver com teste e continua.
+    expect(mapNoteMarks(marked("issued", "issued", { lodgingDiffers: true, hasTestNote: true }), "finalized", false)[0].differs).toBe(true);
+    const legend = renderToStaticMarkup(<MapNoteLegend testNotes={false} />);
+    expect(legend).not.toMatch(/teste/i);
+    expect(legend).toContain("Com contorno: conferir (valor diferente)");
+    for (const text of ["Emitida", "Pendente", "Incluído na hospedagem", "Aguardando pagamento da conta", "Após o check-out", "Indisponível"]) expect(legend).toContain(text);
+    // 2 formas + 10 estados (sem "Teste") + o contorno de "conferir".
+    expect((legend.match(/data-state=/g) ?? [])).toHaveLength(13);
+    // Fora de produção (ou sem informar), tudo continua como era.
+    expect(renderToStaticMarkup(<MapNoteDots notes={stale} stage="finalized" />)).toContain('data-kind="consumption" data-state="test"');
+    expect(renderToStaticMarkup(<MapNoteLegend testNotes />)).toContain("nota de teste");
+  });
+
   it("REPRODUZ O ACHADO 2: nota de consumo de teste nunca é desenhada como emitida", () => {
     const old = renderToStaticMarkup(<MapNoteDots notes={marked("pending", "issued", { checkoutPassed: true, testEnvironment: true })} stage="finalized" />);
     expect(old).toContain('data-kind="consumption" data-state="test"');

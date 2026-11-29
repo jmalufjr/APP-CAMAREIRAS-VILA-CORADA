@@ -26,6 +26,13 @@ describe("o que o mapa recebe sobre as notas de cada reserva", () => {
     expect(mapNotesDetail(summary({ state: "pending" }, { state: "test", hasTestNote: false }), { environment: "homologation" }).testEnvironment).toBeUndefined();
   });
 
+  it("em produção a leitura não traz marca de teste e o mapa não recebe nenhuma", () => {
+    // É o que listReservationNotes devolve com a nota de consumo ligada em produção: estado real e hasTestNote=false.
+    const detail = mapNotesDetail(summary({ state: "pending" }, { state: "issued", count: 1, issuedCount: 1, hasTestNote: false }), { environment: "production", checkoutPassed: true });
+    expect(detail).toEqual({ lodging: "pending", consumption: "issued", checkoutPassed: true });
+    expect(JSON.stringify(detail)).not.toMatch(/test/i);
+  });
+
   it("só pede as cobranças para nota emitida só de hospedagem e com valor", () => {
     expect(needsChargesForDifference(summary({ state: "issued", amountCents: 100000, scope: "lodging_only" }))).toBe(true);
     expect(needsChargesForDifference(summary({ state: "issued", amountCents: 100000, scope: "total" }))).toBe(false);

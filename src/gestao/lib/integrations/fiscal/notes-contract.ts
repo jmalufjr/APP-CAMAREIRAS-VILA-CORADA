@@ -114,7 +114,10 @@ export type ReservationConsumptionNote = {
   pendingCount: number;
   /** Soma das NFC-e emitidas; ausente quando não há nenhuma. */
   amountCents?: number;
-  /** Há nota de TESTE (homologação) emitida para alguma conta. Não muda o estado: teste nunca conta como emitida. */
+  /**
+   * Há nota de TESTE (homologação) emitida para alguma conta. Não muda o estado: teste nunca conta como emitida.
+   * Com a nota de consumo ligada em produção vem sempre false (ver testNoteSignal).
+   */
   hasTestNote: boolean;
   /** Contas cujo consumo sai dentro da nota de hospedagem. */
   includedInLodgingCount?: number;
@@ -124,6 +127,16 @@ export type ReservationConsumptionNote = {
   detail?: string;
 };
 export type ReservationNotesSummary = { lodging: ReservationLodgingNote; consumption: ReservationConsumptionNote };
+/**
+ * A marca "há nota de teste" que as telas de RESERVA recebem (lista, mapa, selos do topo e painel da reserva).
+ * Com a nota de consumo ligada em produção ela nunca acende: nota de teste antiga não pode aparecer ao lado de uma
+ * nota de verdade, como se a nota de verdade fosse de teste. As notas de teste continuam guardadas e aparecem só em
+ * Fiscal > Notas emitidas > "Notas de teste", que lê as notas direto (listNfceDocuments) e não passa por aqui.
+ * Fora de produção (nota de consumo em teste ou desligada) nada muda.
+ */
+export function testNoteSignal(hasTestNote: boolean, nfceProduction: boolean): boolean {
+  return hasTestNote && !nfceProduction;
+}
 export type ReservationNotesResult = {
   /** true só quando as duas leituras (hospedagem e consumo) deram certo. */
   available: boolean;

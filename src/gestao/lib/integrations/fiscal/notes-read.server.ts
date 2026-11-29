@@ -14,7 +14,7 @@ import type { NfceSealedPayload } from "./nfce/types";
 import {
   DFE_DOCUMENT_COLUMNS, DFE_MIN_INTERVAL_MS, DFE_RUN_STALE_MS, FISCAL_COLLECTION_SOURCES, FISCAL_SOURCE_LABELS,
   NFCE_DOCUMENT_COLUMNS, consumptionNoteState, dfeDocumentFromRow, lodgingNoteState, lodgingNoteStateForStay,
-  nfceDocumentFromRow,
+  nfceDocumentFromRow, testNoteSignal,
   type ConsumptionCategory, type DfeDocumentKind, type DfeDocumentRow, type DfeDocumentSummary, type DfeRunStatus,
   type DfeSituation, type DfeSource, type DfeSourceStatus, type FiscalCollectionSource, type LodgingStayFacts, type NfceDocumentEvent,
   type NfceDocumentRow, type NfceDocumentRowWithPayload, type NfceDocumentStatus, type NfceDocumentSummary,
@@ -190,7 +190,8 @@ export type ReservationNotesOptions = {
  * Os dois selos (hospedagem e consumo) de cada reserva, em lote: a leitura de notas de hospedagem que já existia,
  * as cobranças de consumo importado, as notas de consumo e as contas ainda sem pagamento no aplicativo.
  * O estado do consumo vem de consumptionAccountState (consumption-note-routing.ts), a MESMA regra do painel da
- * reserva: só nota de produção conta; nota de teste só acende hasTestNote.
+ * reserva: só nota de produção conta; nota de teste só acende hasTestNote, e só enquanto a nota de consumo não está
+ * ligada em produção (testNoteSignal).
  */
 export async function listReservationNotes(externalIds: readonly string[], options: ReservationNotesOptions = {}): Promise<ReservationNotesResult> {
   const ids = [...new Set(externalIds.filter(id => typeof id === "string" && id.length > 0 && id.length <= 120))];
@@ -245,7 +246,8 @@ export async function listReservationNotes(externalIds: readonly string[], optio
         state, count: states.length, issuedCount,
         pendingCount: states.filter(item => item === "pending" || item === "rejected" || item === "cancelled").length,
         ...(issuedCount ? { amountCents: issuedCents } : {}),
-        hasTestNote: evaluated.some(item => item.result.hasTestNote),
+        // Em produção a marca de nota de teste não chega às telas de reserva (regra única: testNoteSignal).
+        hasTestNote: testNoteSignal(evaluated.some(item => item.result.hasTestNote), nfceProduction),
         includedInLodgingCount: states.filter(item => item === "included_in_lodging").length,
         awaitingPaymentCount: states.filter(item => item === "awaiting_payment").length,
         ...(detail ? { detail } : {}),

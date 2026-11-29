@@ -31,7 +31,7 @@ const syncTime = (value: string) => new Intl.DateTimeFormat("pt-BR", { dateStyle
 const money = (cents: number | null | undefined, fallback = "A conferir") => cents === null || cents === undefined
   ? fallback : new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
 
-function FinancialPreview({ reservation, position }: { reservation: MapReservationWithFinancial; position: PreviewPosition }) {
+function FinancialPreview({ reservation, position, testNotes }: { reservation: MapReservationWithFinancial; position: PreviewPosition; testNotes: boolean }) {
   const financial = reservation.financial;
   const guest = reservation.primaryGuestName?.trim() || "Hóspede não informado pela Stays";
   return createPortal(<aside id="reservation-map-financial-tooltip" role="tooltip" className={styles.financialPreview}
@@ -56,16 +56,16 @@ function FinancialPreview({ reservation, position }: { reservation: MapReservati
       <div><dt>Recebido nesta reserva</dt><dd>{money(financial?.receivedCents)}</dd></div>
       <div><dt>Falta receber</dt><dd>{money(financial?.remainingCents, "A definir")}</dd></div>
     </dl>
-    <MapNoteLines notes={reservation.notes} stage={reservation.stage} />
+    <MapNoteLines notes={reservation.notes} stage={reservation.stage} testNotes={testNotes} />
     <p className={styles.previewTouchHint}>Toque de novo na reserva para abrir a ficha.</p>
     <footer data-state={financial?.status ?? "pending"}>{financial?.status === "completed" ? "Financeiro quitado" : "Financeiro pendente"}</footer>
   </aside>, document.getElementById("gestao-root") ?? document.body);
 }
 
-function UnitRow({ unit, reservations, start, days, today, dayWidth, onPreview, onDismiss, previewId }: {
+function UnitRow({ unit, reservations, start, days, today, dayWidth, onPreview, onDismiss, previewId, testNotes }: {
   unit: MapUnit; reservations: readonly MapReservationWithFinancial[]; start: string; days: MapViewDays; today: string;
   dayWidth: number; onPreview: (reservation: MapReservationWithFinancial, element: HTMLElement) => void;
-  onDismiss: () => void; previewId: string | null;
+  onDismiss: () => void; previewId: string | null; testNotes: boolean;
 }) {
   const { bars, lanes } = layoutMapBars(reservations, start, days);
   // Toque: o que se sabia quando o dedo encostou na barra (o resumo dela já estava aberto?).
@@ -82,7 +82,7 @@ function UnitRow({ unit, reservations, start, days, today, dayWidth, onPreview, 
           const r = bar.reservation;
           const guest = r.stage === "blocked" || r.stage === "maintenance"
             ? stageLabels[r.stage] : r.primaryGuestName?.trim() || "Hóspede não informado pela Stays";
-          const noteLabels = mapNoteMarks(r.notes, r.stage).map(line => line.label);
+          const noteLabels = mapNoteMarks(r.notes, r.stage, testNotes).map(line => line.label);
           const details = [`${guest} · ${r.reference} · ${stageLabels[r.stage]} · ${shortDate(r.checkInDate)} a ${shortDate(r.checkOutDate)} · ${r.guestCount} hóspede${r.guestCount === 1 ? "" : "s"}`,
             ...noteLabels].join(" · ");
           const geometry = { left: bar.left * dayWidth, width: bar.width * dayWidth, top: 10 + bar.lane * 40 };
@@ -101,7 +101,7 @@ function UnitRow({ unit, reservations, start, days, today, dayWidth, onPreview, 
             } : undefined}
             aria-describedby={hasFinancialPreview && previewId === r.externalId ? "reservation-map-financial-tooltip" : undefined}
             aria-label={`Abrir reserva ${r.reference}: ${details}`}>
-            <span>{guest}</span><MapNoteDots notes={r.notes} stage={r.stage} /><small>{r.reference}</small>
+            <span>{guest}</span><MapNoteDots notes={r.notes} stage={r.stage} testNotes={testNotes} /><small>{r.reference}</small>
           </Link>;
         }) : null}
       </td>;
@@ -109,7 +109,8 @@ function UnitRow({ unit, reservations, start, days, today, dayWidth, onPreview, 
   </tr>;
 }
 
-export function ReservationMapView({ today }: { today: string }) {
+export function ReservationMapView({ today, testNotes = true }: { today: string;
+  /** false = nota de consumo ligada em produção: o mapa não mostra nenhum sinal de nota de teste. */ testNotes?: boolean }) {
   const minStart = `${today.slice(0, 4)}-01-01`;
   const initial = addMapDays(today, -2);
   const [start, setStart] = useState(initial < minStart ? minStart : initial);
@@ -221,22 +222,22 @@ export function ReservationMapView({ today }: { today: string }) {
             })}</tr></thead>
           <tbody>{visible.units.map(unit => <UnitRow key={unit.externalId} unit={unit}
             reservations={byUnit.get(unit.externalId) ?? []} start={start} days={days} today={today} dayWidth={dayWidth}
-            onPreview={showPreview} onDismiss={() => setPreviewPosition(null)} previewId={previewPosition?.externalId ?? null} />)}</tbody>
+            onPreview={showPreview} onDismiss={() => setPreviewPosition(null)} previewId={previewPosition?.externalId ?? null} testNotes={testNotes} />)}</tbody>
         </table>
         {!visible.units.length ? <p className={styles.empty}>Nenhuma unidade foi retornada pela Stays para esta propriedade.</p> : null}
       </div>
-      {preview && previewPosition ? <FinancialPreview reservation={preview} position={previewPosition} /> : null}
+      {preview && previewPosition ? <FinancialPreview reservation={preview} position={previewPosition} testNotes={testNotes} /> : null}
       <div className={styles.legend} aria-label="Legenda das reservas">
         {(["reserved", "hosted", "finalized", "blocked", "maintenance"] as const).map(stage => <span key={stage}><i data-stage={stage}/>{stageLabels[stage]}</span>)}
       </div>
-      <MapNoteLegend />
+      <MapNoteLegend testNotes={testNotes} />
       {visible.unassigned.length ? <section className={styles.unassigned} aria-label="Reservas sem suíte identificada">
         <strong>{visible.unassigned.length} reserva{visible.unassigned.length === 1 ? "" : "s"} sem suíte encontrada no inventário</strong>
         <p>Estas reservas vieram da Stays, mas a suíte informada não consta entre as unidades retornadas. Elas não foram posicionadas na grade.</p>
         <div>{visible.unassigned.map(reservation => <Link key={reservation.externalId}
           href={gestaoPath(`/reservas/${encodeURIComponent(reservation.reference)}`)}>Ver reserva {reservation.reference}</Link>)}</div>
       </section> : null}
-      <p className={styles.note}>Os dois pontinhos em cada reserva mostram a nota de hospedagem (círculo) e a nota de consumo (quadradinho); passe o mouse sobre a reserva para ler por extenso; no celular, o primeiro toque mostra o resumo e o segundo abre a reserva. “Indisponível” quer dizer que a consulta falhou agora, não que a nota não existe. “Teste” é nota emitida no ambiente de teste, sem valor fiscal.</p>
+      <p className={styles.note}>Os dois pontinhos em cada reserva mostram a nota de hospedagem (círculo) e a nota de consumo (quadradinho); passe o mouse sobre a reserva para ler por extenso; no celular, o primeiro toque mostra o resumo e o segundo abre a reserva. “Indisponível” quer dizer que a consulta falhou agora, não que a nota não existe.{testNotes ? " “Teste” é nota emitida no ambiente de teste, sem valor fiscal." : ""}</p>
       <p className={styles.note}>As cores indicam a fase da estadia pela data, não confirmam check-in ou check-out. Bloqueios e manutenções aparecem na grade; reservas canceladas não aparecem. O mapa é somente leitura: alterações operacionais continuam na Stays.</p>
     </> : <div className={styles.emptyState} role="status" aria-live="polite">
       {error ? <><strong>Mapa indisponível</strong><p>{error}</p><button type="button" onClick={() => setRefresh(value => value + 1)}>Tentar novamente</button></>
