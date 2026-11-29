@@ -7,6 +7,8 @@
 -- Tambem serve para saber se um banco PRECISA do 05: rodada antes do ajuste, num banco com a primeira versao do 04,
 -- ela mostra ok = false nas linhas das colunas, da constraint e das funcoes. Num banco que nasceu do 04 revisado
 -- ela ja passa inteira, com ou sem o 05.
+-- ANTES do ajuste, ler tambem a linha 38: ela ja mostra as series que vao parar com NFCE_NUMBER_REVIEW assim que o
+-- 05 for aplicado, e a linha 36 da a quantidade de linhas para comparar depois (ver README.md, "Como aplicar o 05").
 begin transaction read only;
 with trocadas(nome) as (
   values ('guard_nfce_document'), ('reserve_nfce_document'), ('transition_nfce_document')
@@ -70,7 +72,7 @@ conferencias(ordem, item, obtido, esperado) as (
     (33, 'reserve_nfce_document para a serie com NFCE_NUMBER_REVIEW e le as decisoes de pessoa', (select (position('raise exception ''NFCE_NUMBER_REVIEW:%'', reusable;' in p.prosrc) > 0 and position('not (d.number = any(retired))' in p.prosrc) > 0 and position('coalesce((grants->>(reusable::text))::integer, 0)' in p.prosrc) > 0)::text from pg_proc p where p.pronamespace = 'gestao'::regnamespace and p.proname = 'reserve_nfce_document'), 'true'),
     (34, 'reserve_nfce_document ainda pula sozinha o numero recusado 3 vezes (regra da primeira versao)', (select (position('r.transmission_started_at is not null) < 3;' in p.prosrc) > 0)::text from pg_proc p where p.pronamespace = 'gestao'::regnamespace and p.proname = 'reserve_nfce_document'), 'false'),
     (35, 'transition_nfce_document aceita so sealed_payload em nota ja cancelada', (select (position('elsif current_row.status = ''cancelled'' then' in p.prosrc) > 0 and position('when current_row.status = ''cancelled'' then current_row.cancelled_at' in p.prosrc) > 0)::text from pg_proc p where p.pronamespace = 'gestao'::regnamespace and p.proname = 'transition_nfce_document'), 'true'),
-    (36, 'linhas em nfce_numbering / nfce_documents / nfce_document_events (o 05 nao le nem escreve linha)', (select (select count(*) from gestao.nfce_numbering)::text || ' / ' || (select count(*) from gestao.nfce_documents)::text || ' / ' || (select count(*) from gestao.nfce_document_events)::text), '(igual ao que havia antes de aplicar)'),
+    (36, 'linhas em nfce_numbering / nfce_documents / nfce_document_events (o 05 nao escreve linha)', (select (select count(*) from gestao.nfce_numbering)::text || ' / ' || (select count(*) from gestao.nfce_documents)::text || ' / ' || (select count(*) from gestao.nfce_document_events)::text), '(igual ao que havia antes de aplicar)'),
     (37, 'series com decisao de pessoa gravada (numero pulado ou tentativa liberada)', (select count(*)::text from gestao.nfce_numbering n where coalesce(to_jsonb(n)->'retired_numbers', '[]'::jsonb) <> '[]'::jsonb or coalesce(to_jsonb(n)->'retry_grants', '{}'::jsonb) <> '{}'::jsonb), '(0 logo depois de aplicar)'),
     (38, 'series que param com NFCE_NUMBER_REVIEW na proxima emissao, como ambiente/serie/numero', (select coalesce(string_agg(x.environment || '/' || x.series::text || '/' || x.number::text, ' ' order by x.environment, x.series, x.number), '') from proximo_reaproveitado x where (select count(*) from gestao.nfce_documents r where r.property_id = x.property_id and r.environment = x.environment and r.series = x.series and r.number = x.number and r.number_released_at is not null and r.transmission_started_at is not null and r.rejection_code is distinct from 'NOT_SENT') >= 3 + x.concedidas), '(vazio = nenhuma; cada item pede decisao de pessoa em Fiscal > Situacao)')
 )

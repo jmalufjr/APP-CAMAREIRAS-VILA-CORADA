@@ -13,11 +13,16 @@
 --   4. cria a funcao gestao.review_nfce_number (a decisao de pessoa sobre o numero recusado 3 vezes);
 --   5. repete os revoke/grant do 04 para essas 4 funcoes (funcao nova nasce aberta para PUBLIC: o revoke fecha);
 --   6. confere o resultado e desfaz tudo se algo nao bater.
--- O que NAO faz: nao toca em public, auth nem storage; nao le, nao altera e nao apaga linha de nenhuma tabela; nao
---   cria tabela, indice nem gatilho; nao usa SQL montado em texto; nao muda "Exposed schemas".
--- Diferenca que sobra para um banco que nasceu do 04 revisado: so a POSICAO das 2 colunas novas, que aqui ficam no
---   fim de gestao.nfce_numbering (la ficam antes de revision). Nada depende da posicao: as funcoes e a aplicacao
---   usam as colunas pelo nome.
+-- O que NAO faz: nao toca em public, auth nem storage; nao altera e nao apaga linha de nenhuma tabela; nao cria
+--   tabela, indice nem gatilho; nao usa SQL montado em texto; nao muda "Exposed schemas".
+-- Unica leitura de linha: ao criar a constraint (item 2), o Postgres confere as linhas que ja existem em
+--   gestao.nfce_numbering, numa passada pela tabela (uma linha por serie), sob a trava do "alter table". Isso so
+--   acontece na primeira aplicacao. As guardas leem so o catalogo; nenhuma outra tabela e lida.
+-- Diferenca que sobra para um banco que nasceu do 04 revisado: so nas 2 colunas novas, e so duas coisas.
+--   (a) a POSICAO: aqui elas ficam no fim de gestao.nfce_numbering (la ficam antes de revision);
+--   (b) a marca interna do Postgres de que o valor padrao vale para as linhas que ja existiam
+--       (pg_attribute.atthasmissing = true, com '{}' em attmissingval). E ela que dispensa regravar as linhas.
+--   Nada depende disso: as funcoes e a aplicacao usam as colunas pelo nome, e as linhas antigas leem '{}' nas duas.
 -- Travas: os "alter table" pedem uma trava exclusiva curta em gestao.nfce_numbering (poucas linhas). O
 --   "lock_timeout" abaixo faz o ajuste DESISTIR em vez de ficar na fila se uma emissao estiver segurando a tabela.
 --
@@ -26,6 +31,9 @@
 --
 -- COMO APLICAR: o arquivo ja abre e fecha a propria transacao (begin; ... commit;). Aplicar o conteudo que esta no
 -- git (fim de linha LF), nunca a copia de trabalho de um clone do Windows. Ver README.md, secao "Ajuste 05".
+-- ANTES de aplicar, rodar 05-gestao-notas-fiscais-ajuste-verificacao.sql e ler a linha 38: serie listada ali para
+-- com NFCE_NUMBER_REVIEW assim que este arquivo confirmar, e o codigo publicado antes da revisao nao sabe resolver
+-- (mostra erro generico); nesse caso publicar o codigo novo logo em seguida.
 -- Depois de aplicar, rodar 05-gestao-notas-fiscais-ajuste-verificacao.sql e 04-gestao-notas-fiscais-verificacao.sql.
 begin;
 set local client_encoding = 'UTF8';

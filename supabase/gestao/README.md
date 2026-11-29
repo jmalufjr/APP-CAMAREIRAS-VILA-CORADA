@@ -399,8 +399,9 @@ depois do `04`.
 
 O `04` foi revisado depois de já ter sido aplicado em homologação e em produção, e não pode ser reaplicado (para em
 `GESTAO_04_JA_APLICADA`). O `05-gestao-notas-fiscais-ajuste.sql` leva um banco que recebeu a **primeira versão** do
-`04` ao estado do `04` revisado. Também foi escrito à mão, e roda com dados nas tabelas: não lê, não altera e não
-apaga nenhuma linha.
+`04` ao estado do `04` revisado. Também foi escrito à mão, e roda com dados nas tabelas: não altera e não apaga
+nenhuma linha. A única leitura de linha é a conferência da constraint nova, que percorre uma vez as linhas de
+`nfce_numbering` (uma por série); nenhuma outra tabela é lida.
 
 **Quando aplicar:** só em banco que recebeu o `04` antes de 29/11/2026 às 18:28 (a versão do commit `4915cdd`; a
 revisão é o commit `da08485`). Banco novo aplica o `04` revisado e **não precisa** do `05`; aplicado nele, o `05` não
@@ -417,7 +418,8 @@ O que o `05` faz, numa transação só:
 1. **Colunas.** `nfce_numbering.retired_numbers` (`bigint[]`) e `nfce_numbering.retry_grants` (`jsonb`), as duas
    `not null default '{}'`. O valor padrão é constante: o Postgres não reescreve a tabela, e as linhas que já existem
    passam a mostrar `'{}'` sem serem regravadas.
-2. **Constraint.** `nfce_numbering_retry_grants_check` (`retry_grants` é um objeto json), só se ainda não existir.
+2. **Constraint.** `nfce_numbering_retry_grants_check` (`retry_grants` é um objeto json), só se ainda não existir. Ao
+   criá-la, o Postgres confere as linhas que já existem em `nfce_numbering` (uma leitura da tabela, sem gravar nada).
 3. **Funções trocadas** (mesmo nome, parâmetros, retorno, dono, `security definer` e `search_path`; o corpo é o do
    `04` revisado, byte a byte): `guard_nfce_document` e `transition_nfce_document` (nota já cancelada aceita completar
    o conteúdo cifrado) e `reserve_nfce_document` (número recusado 3 vezes para a série com `NFCE_NUMBER_REVIEW`).
@@ -427,14 +429,22 @@ O que o `05` faz, numa transação só:
 6. **Conferência final.** Se as colunas, a constraint ou o texto das 4 funções não ficarem como no `04` revisado, a
    transação inteira é desfeita.
 
-É idempotente: pode rodar de novo sem erro e sem efeito. A única diferença que sobra para um banco novo é a posição
-das 2 colunas, que aqui ficam no fim de `nfce_numbering`; nada depende disso (funções e aplicação usam as colunas pelo
-nome).
+É idempotente: pode rodar de novo sem erro e sem efeito. O que sobra de diferença para um banco novo fica nas 2
+colunas, e são só duas coisas: a posição (aqui elas ficam no fim de `nfce_numbering`) e a marca interna do Postgres de
+que o valor padrão vale para as linhas que já existiam (`pg_attribute.atthasmissing`), que é o que dispensa regravar
+as linhas. Nada depende disso: funções e aplicação usam as colunas pelo nome, e as linhas antigas leem `'{}'` nas duas.
 
 **O que muda para quem já tem notas.** Pela primeira versão do `04`, um número transmitido, recusado e liberado 3
 vezes era pulado em silêncio. Depois do `05` esse número volta a ser o próximo da fila e **a série para** com
 `NFCE_NUMBER_REVIEW` até uma pessoa decidir em Fiscal > Situação (tentar de novo ou pular). A linha 38 da verificação
 do `05` lista as séries nessa situação; vazia quer dizer que nenhuma série para.
+
+**Entre aplicar o `05` e publicar o código novo.** A parada vale a partir do momento em que o `05` confirma, também
+para o código antigo. O código publicado antes da revisão não conhece `NFCE_NUMBER_REVIEW`: numa série listada na
+linha 38, toda emissão passa a falhar com o aviso genérico de que não foi possível concluir, sem tela para decidir.
+Nada é emitido nem gravado errado, mas a série só volta a emitir depois de publicar o código novo e de uma pessoa
+decidir em Fiscal > Situação. As outras séries seguem emitindo normalmente. Por isso a linha 38 é lida **antes** de
+aplicar (passo 2 abaixo).
 
 ### Como aplicar o 05
 
@@ -443,14 +453,21 @@ do `05` lista as séries nessa situação; vazia quer dizer que nenhuma série p
 
    | Arquivo | SHA-256 (conteúdo com LF) |
    |---|---|
-   | `05-gestao-notas-fiscais-ajuste.sql` | `09cd87d5139c30595ddcb087ecc01f9da6b4aff60cc98f1e528ae32db508d1d4` |
-   | `05-gestao-notas-fiscais-ajuste-verificacao.sql` | `610b7caab3dcb3e48d80a90c1eed93aa8a7858a443b71f239b4b4f3b0b3bed13` |
+   | `05-gestao-notas-fiscais-ajuste.sql` | `234c75cfd5fbcc223837672ab4a1158731dfeb2cef694d16ea9f8fd7cf68132d` |
+   | `05-gestao-notas-fiscais-ajuste-verificacao.sql` | `41cadb4b979bd27f45064cb3bb4578c0f69c1ebe61978b9e8f9f63f16cdc9ca8` |
 
-2. Aplicar o `05-gestao-notas-fiscais-ajuste.sql` **como está** (ele abre e fecha a própria transação), **antes** de
+2. **Antes de aplicar**, rodar o `05-gestao-notas-fiscais-ajuste-verificacao.sql` (ele é somente leitura e roda em
+   banco ainda sem o `05`; nessa hora as linhas das colunas, da constraint e das funções vêm com `ok = false`, e é o
+   esperado). Guardar a linha 36 (quantidade de linhas) e ler a linha 38:
+   - **vazia**: nenhuma série para, e o intervalo até publicar o código novo não muda nada para o código antigo;
+   - **lista alguma série** (`ambiente/série/número`): aplicar o `05` e publicar o código novo em seguida, sem
+     intervalo, sabendo que aquela série fica parada até uma pessoa decidir em Fiscal > Situação. Série de
+     `homologation` só segura nota de teste; série de `production` segura a emissão de verdade.
+3. Aplicar o `05-gestao-notas-fiscais-ajuste.sql` **como está** (ele abre e fecha a própria transação), **antes** de
    publicar o código que usa `review_nfce_number`.
-3. Rodar o `05-gestao-notas-fiscais-ajuste-verificacao.sql` e, em seguida, o `04-gestao-notas-fiscais-verificacao.sql`
-   (a versão revisada). Toda linha com `ok = false` é motivo para parar. No `05`, as linhas 36 a 38 são só registro; a
-   36 (quantidade de linhas) tem de bater com a de antes.
+4. Rodar de novo o `05-gestao-notas-fiscais-ajuste-verificacao.sql` e, em seguida, o
+   `04-gestao-notas-fiscais-verificacao.sql` (a versão revisada). Toda linha com `ok = false` é motivo para parar. No
+   `05`, as linhas 36 a 38 são só registro; a 36 (quantidade de linhas) tem de bater com a do passo 2.
 
 Guardas dentro do arquivo: `GESTAO_BANCO_ERRADO (05)` (as mesmas sentinelas do `04`), `GESTAO_05_FORA_DE_TRANSACAO`,
 `GESTAO_05_SEM_04` (as 8 tabelas do `04` não existem), `GESTAO_05_PAPEL_ERRADO` (a sessão não está como `postgres`),
