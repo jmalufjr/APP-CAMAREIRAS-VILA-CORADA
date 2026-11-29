@@ -3,6 +3,8 @@
  * Os campos de texto da NF-e 4.00 só aceitam Latin-1 imprimível, sem espaço nas pontas e sem quebra de linha.
  */
 
+import { isValidCnpj, isValidCpf, onlyDigits } from "../tax-id";
+
 export const NFE_NS = "http://www.portalfiscal.inf.br/nfe";
 export const DSIG_NS = "http://www.w3.org/2000/09/xmldsig#";
 
@@ -72,29 +74,6 @@ export function brasiliaIso(instant: Date): string {
   return `${new Date(instant.getTime() - 3 * 3_600_000).toISOString().slice(0, 19)}-03:00`;
 }
 
-export function onlyDigits(value: string | null | undefined): string {
-  return (value ?? "").replace(/\D/g, "");
-}
-
-export function isValidCpf(value: string): boolean {
-  if (!/^\d{11}$/.test(value) || /^(\d)\1{10}$/.test(value)) return false;
-  const digit = (length: number) => {
-    let sum = 0;
-    for (let index = 0; index < length; index += 1) sum += Number(value[index]) * (length + 1 - index);
-    const rest = (sum * 10) % 11;
-    return rest === 10 ? 0 : rest;
-  };
-  return digit(9) === Number(value[9]) && digit(10) === Number(value[10]);
-}
-
-/** Mesma conta de fiscal-company.server.ts, repetida aqui para o núcleo puro não depender de módulo de servidor. */
-export function isValidCnpjDigits(value: string): boolean {
-  if (!/^\d{14}$/.test(value) || /^(\d)\1{13}$/.test(value)) return false;
-  const digit = (length: number) => {
-    let sum = 0;
-    for (let index = 0; index < length; index += 1) sum += Number(value[index]) * (((length - 1 - index) % 8) + 2);
-    const rest = sum % 11;
-    return rest < 2 ? 0 : 11 - rest;
-  };
-  return digit(12) === Number(value[12]) && digit(13) === Number(value[13]);
-}
+/** As contas de CPF e CNPJ ficam em ../tax-id (puro, sem servidor): aqui só os nomes que o núcleo já usava. */
+export { isValidCpf, onlyDigits };
+export const isValidCnpjDigits = isValidCnpj;
