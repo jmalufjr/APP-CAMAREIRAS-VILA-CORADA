@@ -3,7 +3,8 @@ import { createClient } from "@supabase/supabase-js";
 import { listUnpaidConsumptionBills } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
 import { readConsumptionBillFacts } from "./consumption-bill-facts.server";
 import {
-  consumptionAccountState, lodgingNoteExpectedCents, nfceProductionActive, nfceStartDate, type RoutingBillFacts, type RoutingCharge,
+  consumptionAccountState, consumptionNoteKey, consumptionReasonSentence, consumptionSeparateSince, isImportedConsumption, lodgingNoteExpectedCents,
+  lodgingNoteLive, nfceMode, nfceProductionActive, nfceStartDate, type RoutingBillFacts, type RoutingCharge,
 } from "./consumption-note-routing";
 import { lodgingInvoiceDiffers, type InvoiceSummary } from "./invoice";
 import { listInvoices } from "./invoice.server";
@@ -30,7 +31,6 @@ import {
 
 const PROPERTY_NAME = "Vila Corada";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const CHARGE_ACCOUNT = /^consumption-account:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const CHUNK = 100;
 
 async function context() {
@@ -94,8 +94,8 @@ type ConsumptionRead = {
   /** Pagamento (data e forma) das contas com cobrança na reserva; null = não foi possível ler agora. */
   billFacts: Map<string, RoutingBillFacts> | null;
 };
-type ChargeRow = { reservation_external_id: string; source_key: string; kind: string; source: string; status: string;
-  amount_cents: number | string; source_amount_cents: number | string | null; local_items: unknown[] | null };
+type ChargeRow = { id: string; reservation_external_id: string; source_key: string; kind: string; source: string; status: string;
+  amount_cents: number | string; source_amount_cents: number | string | null; local_items: unknown[] | null; source_items?: unknown[] | null };
 
 async function readConsumption(ids: readonly string[]): Promise<ConsumptionRead> {
   const accounts: ConsumptionRead["accounts"] = new Map();
@@ -109,8 +109,9 @@ async function readConsumption(ids: readonly string[]): Promise<ConsumptionRead>
   const stored = (async () => {
     const { db, property } = await context();
     return { db, property, pages: await Promise.all(chunks(ids, CHUNK).map(part => Promise.all([
-      db.from("stay_charges").select("reservation_external_id,source_key,kind,source,status,amount_cents,source_amount_cents,local_items", { count: "exact" })
-        .eq("property_id", property).eq("status", "active").eq("kind", "consumption").eq("source", "consumption_api")
+      // Todo consumo ativo da reserva conta: o do aplicativo (pela conta) e o lançado à mão (pela própria cobrança).
+      db.from("stay_charges").select("id,reservation_external_id,source_key,kind,source,status,amount_cents,source_amount_cents,local_items,source_items", { count: "exact" })
+        .eq("property_id", property).eq("status", "active").eq("kind", "consumption").in("source", ["consumption_api", "manual"])
         .in("reservation_external_id", part),
       // Todos os ambientes: só produção define o estado; nota de teste só acende hasTestNote.
       db.from("nfce_documents").select(NFCE_DOCUMENT_COLUMNS, { count: "exact" })
@@ -125,10 +126,12 @@ async function readConsumption(ids: readonly string[]): Promise<ConsumptionRead>
       if (charges.error || documents.error || !charges.data || !documents.data
         || charges.count !== charges.data.length || documents.count !== documents.data.length) throw new Error("FISCAL_UNAVAILABLE");
       for (const row of charges.data as unknown as ChargeRow[]) {
-        const match = CHARGE_ACCOUNT.exec(row.source_key);
-        if (match) account(row.reservation_external_id, match[1].toLowerCase()).charge = { kind: row.kind, source: row.source, status: row.status,
+        const charge: RoutingCharge = { id: row.id, kind: row.kind, source: row.source, status: row.status,
           amountCents: Number(row.amount_cents), sourceAmountCents: row.source_amount_cents === null || row.source_amount_cents === undefined ? null : Number(row.source_amount_cents),
-          localItems: row.local_items ?? null, sourceKey: row.source_key };
+          localItems: row.local_items ?? null, sourceItems: row.source_items ?? null, sourceKey: row.source_key };
+        // Chave da nota: a conta do aplicativo ou, no consumo lançado à mão, a própria cobrança.
+        const key = consumptionNoteKey(charge);
+        if (key) account(row.reservation_external_id, key).charge = charge;
       }
       for (const row of documents.data as unknown as NfceDocumentRow[]) {
         account(row.reservation_external_id, row.account_id.toLowerCase()).documents.push(nfceDocumentFromRow(row));
@@ -140,10 +143,13 @@ async function readConsumption(ids: readonly string[]): Promise<ConsumptionRead>
     for (const [reservation, byAccount] of accounts)
       for (const [accountId, entry] of byAccount) if (entry.charge) chargeAccounts.set(accountId, [...(chargeAccounts.get(accountId) ?? []), reservation]);
     const chargeAccountIds = [...chargeAccounts.keys()];
+    // Pagamento só existe para conta do aplicativo; consumo lançado à mão não tem conta lá.
+    const importedAccountIds = chargeAccountIds.filter(id => chargeAccounts.get(id)!.some(reservation => {
+      const charge = accounts.get(reservation)?.get(id)?.charge; return !!charge && isImportedConsumption(charge); }));
     const [byAccountPages, billFacts] = await Promise.all([
       Promise.all(chunks(chargeAccountIds, CHUNK).map(part => read.db.from("nfce_documents").select(NFCE_DOCUMENT_COLUMNS, { count: "exact" })
         .eq("property_id", read.property).in("account_id", part))),
-      readConsumptionBillFacts(chargeAccountIds),
+      readConsumptionBillFacts(importedAccountIds),
     ]);
     for (const page of byAccountPages) {
       if (page.error || !page.data || page.count !== page.data.length) throw new Error("FISCAL_UNAVAILABLE");
@@ -197,6 +203,8 @@ export async function listReservationNotes(externalIds: readonly string[], optio
   const ids = [...new Set(externalIds.filter(id => typeof id === "string" && id.length > 0 && id.length <= 120))];
   const nfceProduction = nfceProductionActive();
   const startDate = nfceStartDate();
+  // Regra única: desligada ou em teste, o consumo fica pendente (com a frase própria); nunca vai para a hospedagem.
+  const routingMode = { nfceProduction, nfceMode: nfceMode(), nfceStartDate: startDate, separateSince: consumptionSeparateSince() };
   const mode = { environment: "production" as const, nfceProduction, testMode: nfceIssuanceEnvironment() === "homologation" };
   const notes = new Map<string, ReservationNotesSummary>();
   if (!ids.length) return { available: true, lodgingAvailable: true, consumptionAvailable: true, ...mode, notes };
@@ -217,7 +225,7 @@ export async function listReservationNotes(externalIds: readonly string[], optio
       const stayTotal = options.stayTotalCents?.get(id);
       const expected = typeof stayTotal === "number" && consumption.available
         ? lodgingNoteExpectedCents(invoice.scope, stayTotal, accounts.flatMap(([, entry]) => entry.charge ? [entry.charge] : []), liveNfceAccountIds,
-          { nfceStartDate: startDate, billFacts: consumption.billFacts ?? undefined }) : undefined;
+          { nfceStartDate: startDate, billFacts: consumption.billFacts ?? undefined, invoiceCents: invoice.status === "issued" ? Number(invoice.amount_cents) : null }) : undefined;
       lodging = { ...shown, status: invoice.status, amountCents: Number(invoice.amount_cents), invoiceId: invoice.id, scope: invoice.scope,
         ...(invoice.number ? { number: invoice.number } : {}),
         ...(expected !== undefined ? { expectedAmountCents: expected, amountMismatch: lodgingInvoiceDiffers(invoice, expected) } : {}) };
@@ -225,23 +233,34 @@ export async function listReservationNotes(externalIds: readonly string[], optio
     const empty = { count: 0, issuedCount: 0, pendingCount: 0, hasTestNote: false, includedInLodgingCount: 0, awaitingPaymentCount: 0 };
     let consumptionNote: ReservationNotesSummary["consumption"] = { state: "unavailable", ...empty };
     if (consumption.available) {
+      // Com o total da estadia em mãos, o valor de uma nota só de hospedagem hoje é a prova de nota antiga com
+      // consumo dentro; sem ele, vale a data da nota (consumptionSeparateSince).
+      const stayTotalToday = options.stayTotalCents?.get(id);
+      const lodgingOnlyTodayCents = typeof stayTotalToday === "number"
+        ? lodgingNoteExpectedCents("lodging_only", stayTotalToday, accounts.flatMap(([, entry]) => entry.charge ? [entry.charge] : [])) : null;
       const evaluated = accounts.map(([, entry]) => ({ entry, result: consumptionAccountState(
         { charge: entry.charge, documents: entry.documents, accountStatus: entry.accountStatus, hasConsumption: entry.hasConsumption },
-        { nfceProduction, lodgingInvoice: invoice, liveNfceAccountIds, nfceStartDate: startDate, billFacts: consumption.billFacts ?? undefined }) }));
+        { ...routingMode, lodgingInvoice: invoice, liveNfceAccountIds, billFacts: consumption.billFacts ?? undefined, lodgingOnlyTodayCents }) }));
       const counted = evaluated.filter(item => item.result.state !== null);
       const states = counted.map(item => item.result.state as NoteState);
       const issuedCents = counted.filter(item => item.result.state === "issued")
         .reduce((sum, item) => sum + item.entry.documents.filter(document => document.environment === "production" && document.status === "issued")
           .reduce((total, document) => total + document.amountCents, 0), 0);
       const issuedCount = states.filter(state => state === "issued").length;
-      // Sem saber da nota de hospedagem não dá para dizer se o consumo já saiu nela; sem ler o aplicativo não dá para
-      // dizer que não há conta aguardando pagamento. Na dúvida, "indisponível", nunca "pendente" ou "não se aplica".
-      // Sem o pagamento das contas (data e forma) não dá para dizer se a conta tem nota de consumo ou sai na hospedagem.
-      const undecided = (nfceProduction && !invoiceStore.available && counted.some(item => item.result.route !== null))
+      // Sem saber da nota de hospedagem não dá para dizer se uma nota antiga já levou o consumo; sem ler o aplicativo
+      // não dá para dizer que não há conta aguardando pagamento. Na dúvida, "indisponível", nunca "pendente" ou
+      // "não se aplica". O pagamento das contas (data e forma) não decide mais nada aqui: sem ele o consumo continua
+      // pendente, que é o que ele é.
+      const undecided = (!invoiceStore.available && counted.some(item => item.result.route !== null))
         || (!consumption.unpaidAvailable && !states.length)
-        || (!consumption.billFacts && counted.some(item => item.result.reason === "nfce_production" || item.result.reason === "lodging_note_without_consumption"));
+        // Nota só de hospedagem viva pode ser nota antiga com consumo dentro: sem o pagamento das contas não dá para
+        // reconhecer o consumo que ela levou (conta antiga, conta sem forma de pagamento).
+        || (!consumption.billFacts && lodgingNoteLive(invoice) && invoice!.scope === "lodging_only"
+          && counted.some(item => item.result.state === "pending" && !!item.entry.charge && isImportedConsumption(item.entry.charge)));
       const state = undecided ? "unavailable" : consumptionNoteState(states);
-      const detail = undecided ? undefined : counted.find(item => item.result.state === state && item.result.message)?.result.message ?? undefined;
+      // "Aguardando pagamento" já é o nome do estado: não precisa de frase. Os demais levam o motivo da pendência.
+      const explained = undecided || state === "awaiting_payment" ? undefined : counted.find(item => item.result.state === state && item.result.message)?.result;
+      const detail = explained ? consumptionReasonSentence(explained.reason) ?? explained.message ?? undefined : undefined;
       consumptionNote = {
         state, count: states.length, issuedCount,
         pendingCount: states.filter(item => item === "pending" || item === "rejected" || item === "cancelled").length,

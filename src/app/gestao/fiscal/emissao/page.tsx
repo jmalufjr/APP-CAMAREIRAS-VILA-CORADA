@@ -48,7 +48,7 @@ async function SelectedInvoice({ reference }: { reference: string }) {
   const identity = getBoundSessionIdentity((await cookies()).getAll());
   const canWrite = await canStartFiscalSync(identity);
   const difference = invoice ? issuedInvoiceDifferenceCents({ status: invoice.status, amountCents: Number(invoice.amount_cents), scope: invoice.scope },
-    { scope: current.scope, amountCents: current.amountCents, stayTotalCents: current.financial.summary.totalCents }) : null;
+    { scope: current.scope, amountCents: current.amountCents, stayTotalCents: current.financial.summary.totalCents, expectedCents: editor.expectedCents }) : null;
   return <section className={styles.panel} id="preparacao">
     <div className={styles.panelHeader}>
       <div><span className={styles.kicker}>Nota de hospedagem</span><h2>Reserva {reference}</h2>
@@ -58,13 +58,12 @@ async function SelectedInvoice({ reference }: { reference: string }) {
     <dl className={styles.composition}>
       <div><dt>Hospedagem</dt><dd>{money(current.financial.split.lodgingCents)}</dd></div>
       <div><dt>Extras</dt><dd>{money(current.financial.summary.extrasCents)}</dd></div>
-      <div><dt>Consumo que sai nesta nota</dt><dd>{money(Math.max(0, current.financial.summary.consumptionCents - current.importedConsumptionCents))}</dd></div>
       <div><dt>Valor desta nota</dt><dd>{money(current.amountCents)}</dd></div>
-      {current.importedConsumptionCents > 0 ? <div><dt>Consumo com nota própria (fora desta nota)</dt><dd>{money(current.importedConsumptionCents)}</dd></div> : null}
+      {current.importedConsumptionCents > 0 ? <div><dt>Consumo (fora desta nota, sai em nota de consumo)</dt><dd>{money(current.importedConsumptionCents)}</dd></div> : null}
     </dl>
-    <p className={styles.hint}>{current.importedConsumptionCents > 0
-      ? "O consumo do bar e do frigobar que tem nota própria (nota de consumo) fica fora desta nota; ele é emitido em “Emitir notas” ou na página da reserva."
-      : "Esta nota leva a hospedagem, os extras e o consumo da estadia."} A comissão do canal de venda não é descontada do valor da nota.</p>
+    <p className={styles.hint}>Esta nota leva só a hospedagem e os extras. {current.importedConsumptionCents > 0
+      ? "O consumo da reserva fica fora dela: cada conta tem a sua nota de consumo, emitida em “Emitir notas” ou na página da reserva."
+      : "O consumo nunca entra nesta nota: ele sai em nota de consumo."} A comissão do canal de venda não é descontada do valor da nota.</p>
     {invoice?.status === "draft" && <p className={styles.success} role="status">Dados salvos. Confira abaixo e autorize somente quando estiver tudo certo.</p>}
     {invoice?.status === "issued" && <p className={styles.success}>Nota de hospedagem nº {invoice.number} emitida · valor {money(invoice.amount_cents)}.</p>}
     {difference ? <Notice tone="warn" title="A nota e a reserva têm valores diferentes">
@@ -141,7 +140,7 @@ export default async function FiscalIssuancePage({ searchParams }: { searchParam
   return <div className={shared.page}>
     {header}
     {board.environment === "homologation" ? <Notice tone="warn" title="Nota de consumo em ambiente de teste">
-      As notas de consumo emitidas agora são de teste e não têm valor fiscal: aparecem como “Teste”, nunca como emitidas, e o consumo continua saindo na nota de hospedagem. Quem liga a nota de consumo de verdade é quem cuida do sistema; o ambiente atual aparece em Situação.
+      A nota de consumo está em teste. As notas de consumo emitidas agora são de teste e não têm valor fiscal: aparecem como “Teste”, nunca como emitidas. O consumo fica pendente até a nota de consumo de verdade ser ligada, e não entra na nota de hospedagem. Quem liga é quem cuida do sistema; o ambiente atual aparece em Situação.
     </Notice> : null}
     {!board.lodgingAvailable || !board.consumptionAvailable ? <Notice tone="warn" title="Consulta incompleta">
       {!board.lodgingAvailable ? "As notas de hospedagem" : "As notas de consumo"} não puderam ser consultadas agora. As colunas marcadas como “Indisponível” não significam que a nota não existe.
@@ -191,9 +190,8 @@ export default async function FiscalIssuancePage({ searchParams }: { searchParam
       <Pagination page={pageData.page} pageCount={pageData.pageCount} href={href} label="Páginas das reservas" />
     </section>
     <p className={shared.footnote}>
-      {consumptionNoteLive
-        ? "O valor previsto da nota de hospedagem soma hospedagem, extras e o consumo lançado ou ajustado à mão. O consumo do bar e do frigobar vindo do aplicativo sai na nota de consumo; a taxa de serviço fica fora dela."
-        : "Enquanto a nota de consumo não estiver valendo de verdade, o valor previsto da nota de hospedagem soma hospedagem, extras e todo o consumo da estadia."}
+      O valor previsto da nota de hospedagem soma só hospedagem e extras. Todo o consumo sai em nota de consumo; a taxa de serviço fica fora dela.
+      {consumptionNoteLive ? "" : " A nota de consumo de verdade ainda não está ligada: até lá o consumo fica pendente, e não entra na nota de hospedagem."}
       {" "}“Pendente” considera só as notas feitas por este sistema: se alguma nota foi emitida por fora, confira antes de emitir outra.
       {canWrite ? "" : " Seu acesso permite consultar; emitir exige um administrador."}
     </p>

@@ -25,7 +25,7 @@ describe("rótulos dos selos", () => {
   });
 
   it("os estados novos têm os rótulos combinados, e nota de teste nunca aparece em verde", () => {
-    expect(NOTE_STATE_LABELS).toMatchObject({ included_in_lodging: "Incluído na hospedagem", awaiting_payment: "Aguardando pagamento da conta", test: "Teste" });
+    expect(NOTE_STATE_LABELS).toMatchObject({ included_in_lodging: "Incluído na hospedagem (nota antiga)", awaiting_payment: "Aguardando pagamento da conta", test: "Teste" });
     expect(NOTE_STATE_TONES.test).not.toBe("success");
     expect(NOTE_STATE_TONES.included_in_lodging).toBe("neutral");
     expect(NOTE_STATE_TONES.awaiting_payment).toBe("neutral");
@@ -33,7 +33,7 @@ describe("rótulos dos selos", () => {
     expect(STATES.filter(state => NOTE_STATE_TONES[state] === "success")).toEqual(["issued"]);
     expect(noteIndicatorLabel("consumption", "test")).toBe("Consumo: Teste");
     expect(noteIndicatorLabel("consumption", "awaiting_payment")).toBe("Consumo: Aguardando pagamento da conta");
-    expect(noteIndicatorLabel("consumption", "included_in_lodging")).toBe("Consumo: Incluído na hospedagem");
+    expect(noteIndicatorLabel("consumption", "included_in_lodging")).toBe("Consumo: Incluído na hospedagem (nota antiga)");
   });
 
   it("um nome só por estado em todas as telas: 'Recusada' e 'Aguardando resposta'", () => {

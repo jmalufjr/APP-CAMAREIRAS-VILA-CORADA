@@ -1,5 +1,6 @@
 import { consumptionChargeAccountId, isHandAdjustedCharge, isImportedConsumption } from "@/gestao/lib/integrations/fiscal/consumption-note-routing";
 import type { ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { oldLodgingNoteAmounts } from "@/gestao/components/fiscal/note-state-display";
 import { hasTestNote } from "../fiscal-note-state";
 
 /**
@@ -7,8 +8,8 @@ import { hasTestNote } from "../fiscal-note-state";
  * quais botões a linha oferece.
  * "Falta" = a reserva não tem nota válida daquele tipo (nunca emitida, recusada ou cancelada).
  * "Com problema" = nota recusada ou enviada sem resposta, que precisa de uma olhada.
- * Nota de teste, consumo já incluído na nota de hospedagem e conta aguardando pagamento NÃO são falta: nesses
- * casos não existe nota de consumo a emitir agora.
+ * Todo consumo sem nota é falta (o consumo nunca entra na nota de hospedagem). Só NÃO são falta: nota de teste,
+ * conta aguardando pagamento e o consumo que já saiu numa nota de hospedagem ANTIGA (histórico).
  */
 const MISSING: readonly string[] = ["pending", "rejected", "cancelled"];
 const PROBLEM: readonly string[] = ["rejected", "processing"];
@@ -120,30 +121,36 @@ export type EmissionCharge = {
   sourceKey?: string | null; sourceAmountCents?: number | null; localItems?: readonly unknown[] | null;
 };
 
-// As três perguntas (é consumo do aplicativo? foi corrigido à mão? de qual conta?) são respondidas pela regra única
+// As perguntas (é consumo do aplicativo? foi corrigido à mão? de qual conta?) são respondidas pela regra única
 // de consumption-note-routing.ts, a mesma do servidor, dos selos e do painel da reserva.
-const importedConsumption = (charge: EmissionCharge) => charge.status === "active" && isImportedConsumption(charge);
+const activeConsumption = (charge: EmissionCharge) => charge.status === "active" && charge.kind === "consumption";
 
 export type ConsumptionSplit = {
-  /** Consumo do aplicativo que sai em nota de consumo. */
+  /** TODO o consumo ativo da reserva: ele sai em nota de consumo e nunca entra na nota de hospedagem. */
   ownNoteCents: number;
-  /** Consumo do aplicativo com valor ajustado à mão: sai na nota de hospedagem. */
+  /** Parte de ownNoteCents: consumo do aplicativo com valor ajustado à mão (fica pendente até os itens fecharem). */
   adjustedCents: number;
-  /** Contas de consumo (id) que podem ter nota própria, na ordem em que aparecem. */
+  /** Parte de ownNoteCents: consumo lançado à mão na reserva (fica pendente até os produtos serem informados). */
+  manualCents: number;
+  /** Valor de cada cobrança de consumo, para reconhecer nota de hospedagem antiga que saiu com consumo dentro. */
+  consumptionCents: number[];
+  /** Contas de consumo do aplicativo (id), na ordem em que aparecem. */
   accountIds: string[];
 };
 
 /**
- * Separa o consumo vindo do aplicativo entre o que tem nota própria e o que fica na nota de hospedagem.
- * Espelha a regra combinada para toda a área (valor ajustado à mão não vai para a nota de consumo); a decisão
- * que vale na emissão é sempre a do servidor, mostrada na confirmação.
+ * O consumo da reserva, que sai sempre em nota de consumo: o total, quanto dele foi ajustado à mão e quanto foi
+ * lançado à mão (os dois ficam pendentes até serem resolvidos). A decisão que vale na emissão é sempre a do
+ * servidor, mostrada na confirmação.
  */
 export function splitConsumption(charges: readonly EmissionCharge[]): ConsumptionSplit {
-  const split: ConsumptionSplit = { ownNoteCents: 0, adjustedCents: 0, accountIds: [] };
+  const split: ConsumptionSplit = { ownNoteCents: 0, adjustedCents: 0, manualCents: 0, consumptionCents: [], accountIds: [] };
   for (const charge of charges) {
-    if (!importedConsumption(charge)) continue;
-    if (isHandAdjustedCharge(charge)) { split.adjustedCents += charge.amountCents; continue; }
+    if (!activeConsumption(charge)) continue;
     split.ownNoteCents += charge.amountCents;
+    split.consumptionCents.push(charge.amountCents);
+    if (!isImportedConsumption(charge)) { split.manualCents += charge.amountCents; continue; }
+    if (isHandAdjustedCharge(charge)) split.adjustedCents += charge.amountCents;
     const id = consumptionChargeAccountId(charge);
     if (id && !split.accountIds.includes(id)) split.accountIds.push(id);
   }
@@ -151,17 +158,19 @@ export function splitConsumption(charges: readonly EmissionCharge[]): Consumptio
 }
 
 /**
- * Valor previsto da PRÓXIMA nota de hospedagem. Com a nota de consumo valendo de verdade (ligada, em produção),
- * o consumo do aplicativo sai à parte; fora disso a nota de hospedagem leva tudo, como sempre foi.
+ * Valor previsto da PRÓXIMA nota de hospedagem: diárias + extras. O consumo fica sempre de fora, com a nota de
+ * consumo ligada, em teste ou desligada (o terceiro argumento continua aceito, mas não muda mais a conta).
  */
-export function lodgingForecastCents(stayTotalCents: number, split: ConsumptionSplit, consumptionNoteLive: boolean): number {
-  return consumptionNoteLive ? stayTotalCents - split.ownNoteCents : stayTotalCents;
+export function lodgingForecastCents(stayTotalCents: number, split: ConsumptionSplit, _consumptionNoteLive?: boolean): number {
+  void _consumptionNoteLive;
+  return stayTotalCents - split.ownNoteCents;
 }
 
 /**
  * Diferença entre a nota de hospedagem já emitida e o que a reserva vale hoje (positivo = a reserva vale mais
- * que a nota). Nota que saiu com o consumo dentro é comparada com o total; nota só de hospedagem, com o total
- * sem o consumo que tem nota própria. null = sem dados confiáveis para comparar.
+ * que a nota). Nota antiga que saiu com todo o consumo dentro ("total") é comparada com o total; nota só de
+ * hospedagem, com diárias + extras. Nota só de hospedagem ANTIGA, que saiu levando parte do consumo pela regra
+ * antiga, não é diferença. null = sem dados confiáveis para comparar.
  */
 export function lodgingDifferenceCents(
   note: { state: string; amountCents?: number; scope?: string },
@@ -170,20 +179,23 @@ export function lodgingDifferenceCents(
 ): number | null {
   if (note.state !== "issued" || typeof note.amountCents !== "number" || stayTotalCents === null) return null;
   if (note.scope !== "total" && note.scope !== "lodging_only") return null;
-  const expected = note.scope === "total" ? stayTotalCents : stayTotalCents - split.ownNoteCents;
-  return expected - note.amountCents;
+  if (note.scope === "total") return stayTotalCents - note.amountCents;
+  const lodgingOnlyCents = stayTotalCents - split.ownNoteCents;
+  if (oldLodgingNoteAmounts(lodgingOnlyCents, split.consumptionCents).includes(note.amountCents)) return 0;
+  return lodgingOnlyCents - note.amountCents;
 }
 
 /**
- * A mesma diferença, para a tela de UMA reserva, que já tem o valor recalculado pelo servidor: nota que saiu com
- * o consumo dentro é comparada com o total da estadia; nota só de hospedagem, com o valor que a nota teria hoje
- * (só quando a regra de hoje também é "só hospedagem"; senão não há como comparar e não se afirma nada).
+ * A mesma diferença, para a tela de UMA reserva, que já tem o valor recalculado pelo servidor. expectedCents é o
+ * valor que a nota já emitida deveria ter hoje conforme o que ela levou (getInvoiceEditor: nota antiga com consumo
+ * dentro conta o consumo dela; nota nova, só diárias + extras).
  */
 export function issuedInvoiceDifferenceCents(
   invoice: { status: string; amountCents: number; scope: string },
-  current: { scope: string; amountCents: number; stayTotalCents: number },
+  current: { scope: string; amountCents: number; stayTotalCents: number; expectedCents?: number | null },
 ): number | null {
   if (invoice.status !== "issued" || !Number.isSafeInteger(invoice.amountCents)) return null;
+  if (typeof current.expectedCents === "number") return current.expectedCents - invoice.amountCents;
   if (invoice.scope === "total") return current.stayTotalCents - invoice.amountCents;
   if (invoice.scope === "lodging_only" && current.scope === "lodging_only") return current.amountCents - invoice.amountCents;
   return null;

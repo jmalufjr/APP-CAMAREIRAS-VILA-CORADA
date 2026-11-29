@@ -9,7 +9,8 @@ export type NfceErrorCode =
   | "SOURCE_UNAVAILABLE" | "FISCAL_UNAVAILABLE" | "ACCOUNT_NOT_FOUND" | "ISSUE_BLOCKED" | "ACCOUNT_CHANGED" | "ALREADY_ISSUED" | "IN_PROGRESS"
   | "REQUEST_REUSED" | "PREPARATION_FAILED" | "NFCE_REJECTED" | "NFCE_UNCERTAIN" | "NFCE_NOT_FOUND" | "NFCE_CHANGED" | "NFCE_PREPARING"
   | "QUERY_PENDING" | "QUERY_UNAVAILABLE" | "NFCE_INCONSISTENT" | "NOT_ISSUED" | "CANCEL_REASON_INVALID" | "CANCEL_REJECTED"
-  | "CANCEL_UNCERTAIN" | "DOCUMENT_UNAVAILABLE" | "AMOUNT_CHANGED" | "ENVIRONMENT_MISMATCH" | "NUMBER_REVIEW" | "NUMBER_REVIEW_CHANGED" | "TEST_NOTE_REQUIRED";
+  | "CANCEL_UNCERTAIN" | "DOCUMENT_UNAVAILABLE" | "AMOUNT_CHANGED" | "ENVIRONMENT_MISMATCH" | "NUMBER_REVIEW" | "NUMBER_REVIEW_CHANGED" | "TEST_NOTE_REQUIRED"
+  | "PAYMENT_METHOD_REQUIRED" | "MANUAL_ITEMS_REQUIRED";
 
 export const NFCE_ERROR_MESSAGES: Record<NfceErrorCode, string> = {
   INVALID_INPUT: "Pedido inválido. Atualize a página e tente de novo.",
@@ -44,6 +45,8 @@ export const NFCE_ERROR_MESSAGES: Record<NfceErrorCode, string> = {
   NUMBER_REVIEW: "Um número desta série foi recusado 3 vezes pela SEFAZ. Nada foi enviado. Confira o motivo das recusas e decida em Fiscal > Situação antes de continuar.",
   NUMBER_REVIEW_CHANGED: "Este número não está mais aguardando decisão. Atualize a página.",
   TEST_NOTE_REQUIRED: "Antes da primeira nota de verdade, emita uma nota de teste com a mesma configuração e confirme que a SEFAZ aceitou. Nada foi enviado.",
+  PAYMENT_METHOD_REQUIRED: "Esta conta foi paga sem a forma de pagamento registrada. Escolha a forma de pagamento para emitir a nota. Nada foi enviado.",
+  MANUAL_ITEMS_REQUIRED: "Consumo lançado sem os produtos. Informe os produtos para emitir a nota. Nada foi enviado.",
   ENVIRONMENT_MISMATCH: "Esta nota é de um ambiente diferente do que está configurado no servidor. O cancelamento só é feito com o servidor no mesmo ambiente da nota. Nada foi enviado.",
 };
 

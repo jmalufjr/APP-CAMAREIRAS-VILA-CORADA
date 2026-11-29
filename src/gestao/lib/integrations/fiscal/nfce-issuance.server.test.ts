@@ -3,6 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 type Row = Record<string, unknown>;
+// O que a regra "o consumo nunca entra na hospedagem" acrescentou: consumo lançado à mão, lista real de produtos e
+// o valor de hoje da nota só de hospedagem (para reconhecer nota antiga que levou consumo dentro).
+const extra = vi.hoisted(() => ({
+  manualCharge: null as Record<string, unknown> | null, manualUnavailable: false,
+  products: [] as Record<string, unknown>[], productsUnavailable: false,
+  lodgingOnlyToday: null as number | null, editorReads: 0,
+}));
 const state = vi.hoisted(() => ({
   docs: [] as Record<string, unknown>[],
   events: [] as { id: string; status: string; revision: number }[],
@@ -185,15 +192,27 @@ vi.mock("@/gestao/lib/integrations/consumos/consumption-raw-lines.server", () =>
     return state.billUnavailable ? { state: "unavailable", issue: "database_error" }
       : state.bill ? { state: "ready", version: state.bill.version, status: state.bill.status } : { state: "not_found" };
   },
+  // Lista real de produtos do frigobar e do bar (para o consumo lançado à mão).
+  listConsumptionProducts: async () => extra.productsUnavailable ? { state: "unavailable", issue: "database_error" }
+    : { state: "ready", products: structuredClone(extra.products) },
 }));
 vi.mock("@/gestao/lib/integrations/consumos/consumption-charge.server", () => ({
-  listImportedConsumptionCharges: async () => ({ state: "connected", charges: structuredClone(state.charges) }) }));
+  listImportedConsumptionCharges: async () => ({ state: "connected", charges: structuredClone(state.charges) }),
+  // Consumo lançado à mão na reserva (não tem conta no aplicativo): lido pelo id da cobrança.
+  getManualConsumptionCharge: async (id: string) => extra.manualUnavailable ? { state: "unavailable" }
+    : { state: "connected", charge: extra.manualCharge && extra.manualCharge.chargeId === id ? structuredClone(extra.manualCharge) : null } }));
 vi.mock("@/gestao/lib/integrations/consumos/consumption-review.server", () => ({
   listConsumptionReviews: async () => ({ state: "connected", reviews: structuredClone(state.reviews) }),
   listConsumptionExclusions: async () => ({ state: "connected", exclusions: structuredClone(state.exclusions) }) }));
 vi.mock("@/gestao/lib/reservations/reservation-map-response-cache.server", () => ({ clearReservationMapResponseCache: () => state.clearMap() }));
 vi.mock("./nfce-core.server", () => ({ loadNfceCore: async () => state.core }));
-vi.mock("./invoice.server", () => ({ listInvoices: async () => { state.invoiceReads += 1; return state.invoices; } }));
+vi.mock("./invoice.server", () => ({ listInvoices: async () => { state.invoiceReads += 1; return state.invoices; },
+  // Só é lido para reconhecer nota só de hospedagem ANTIGA: quanto ela valeria hoje (diárias + extras).
+  getInvoiceEditor: async () => {
+    extra.editorReads += 1;
+    if (extra.lodgingOnlyToday === null) throw new Error("SOURCE_UNAVAILABLE");
+    return { current: { amountCents: extra.lodgingOnlyToday } };
+  } }));
 // As leituras da Base, em cima do mesmo banco em memória (a abertura do conteúdo cifrado é a de verdade).
 vi.mock("./notes-read.server", async () => {
   const { nfceDocumentFromRow } = await import("./notes-contract");
@@ -260,6 +279,7 @@ beforeEach(() => {
   state.links = [link("minibar", WATER, 7), link("pool_bar", SNACK, 12), link("pool_bar", DOUBT, 22)];
   setBill();
   state.clearMap.mockReset();
+  extra.manualCharge = null; extra.manualUnavailable = false; extra.products = []; extra.productsUnavailable = false; extra.lodgingOnlyToday = null; extra.editorReads = 0;
   for (const mock of Object.values(state.core)) mock.mockReset();
   state.core.buildNfceXml.mockImplementation((input: { number: number }) =>
     ({ xml: `<NFe><infNFe Id="NFe${keyFor(input.number)}"><nNF>${input.number}</nNF></infNFe></NFe>`, accessKey: keyFor(input.number) }));
@@ -308,41 +328,84 @@ describe("NFC-e preview (live account, readable blocks)", () => {
     expect(await previewNfce(ACCOUNT)).toMatchObject({ serviceFeeMode: "voutro", productsCents: 7000, serviceFeeCents: 600, amountCents: 7600, paidCents: 7600 });
   });
 
-  it("blocks the whole note when a product has no approved link, saying which one and where to fix", async () => {
+  it("a) produto sem vínculo aprovado: a conta fica pendente, dizendo qual produto falta vincular e onde resolver", async () => {
     state.links = [link("minibar", WATER, 7)];
     const preview = await previewNfce(ACCOUNT);
     expect(preview.canIssue).toBe(false);
     expect(preview.blocks).toEqual([]);
     expect(preview.items[1].blocks).toEqual([{ code: "PRODUCT_UNMAPPED", productId: SNACK, productName: "Bolinho", href: "/gestao/fiscal/produtos",
-      message: "Falta vincular o produto \"Bolinho\" (bar da piscina) a um item da tabela da contabilidade." }]);
-    await expect(issue()).rejects.toMatchObject({ code: "ISSUE_BLOCKED", detail: { text: expect.stringContaining("Falta vincular o produto \"Bolinho\"") } });
+      message: "Falta vincular o produto Bolinho (bar da piscina)." }]);
+    await expect(issue()).rejects.toMatchObject({ code: "ISSUE_BLOCKED", detail: { text: expect.stringContaining("Falta vincular o produto Bolinho") } });
     expect(state.docs).toEqual([]);
     expect(state.core.authorizeNfce).not.toHaveBeenCalled();
   });
 
-  it("blocks the whole note when a product is linked to a row the accountant has not cleared", async () => {
+  it("b) produto aguardando a contabilidade: a conta fica pendente, com o nome do produto", async () => {
     setBill({}, [line("minibar", WATER, "Água sem gás", 1, 500), line("pool_bar", DOUBT, "Americano", 1, 3500)]);
     const preview = await previewNfce(ACCOUNT);
     expect(preview.canIssue).toBe(false);
     expect(preview.items[1].classification).toBeNull();
-    expect(preview.items[1].blocks).toMatchObject([{ code: "PRODUCT_PENDING_REVIEW", productId: DOUBT, message: expect.stringContaining("a contabilidade ainda não liberou") }]);
+    expect(preview.items[1].blocks).toMatchObject([{ code: "PRODUCT_PENDING_REVIEW", productId: DOUBT, href: "/gestao/fiscal/produtos",
+      message: "Aguardando classificação da contabilidade: Americano." }]);
     expect(await code(issue())).toBe("ISSUE_BLOCKED");
     expect(state.docs).toEqual([]);
     expect(state.core.authorizeNfce).not.toHaveBeenCalled();
   });
 
-  it("only issues for an account that is paid, with a known payment method", async () => {
+  it("c) conta ainda não paga: a nota só sai depois do pagamento", async () => {
     setBill({ status: "closed_pending_payment", paymentMethod: null, paidAt: null });
     expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "ACCOUNT_NOT_PAID", message: "A conta está fechada, mas ainda não foi paga. A nota só sai depois do pagamento." }]);
     setBill({ status: "open", paymentMethod: null, paidAt: null });
-    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "ACCOUNT_NOT_PAID", message: "A conta ainda está aberta. A nota só sai depois do pagamento." }]);
-    setBill({ paymentMethod: null });
-    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "PAYMENT_METHOD_UNSUPPORTED" }]);
-    setBill({ paymentMethod: "cheque" });
-    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "PAYMENT_METHOD_UNSUPPORTED", message: "A forma de pagamento desta conta não é reconhecida para a nota de consumo. "
-      + "Por isso este consumo sai na nota de hospedagem da reserva e não tem nota de consumo." }]);
+    const open = await previewNfce(ACCOUNT);
+    expect(open.blocks).toMatchObject([{ code: "ACCOUNT_NOT_PAID", message: "A conta ainda está aberta. A nota só sai depois do pagamento." }]);
+    // Conta sem pagamento não pede forma de pagamento: ainda não há o que escolher.
+    expect(open.paymentChoice).toBeUndefined();
     expect(await code(issue())).toBe("ISSUE_BLOCKED");
     expect(state.docs).toEqual([]);
+  });
+
+  it("d) conta paga sem forma de pagamento registrada NÃO bloqueia: a confirmação pede a forma e a nota sai com a escolhida", async () => {
+    for (const recorded of [null, "cheque"]) {
+      setBill({ paymentMethod: recorded });
+      const preview = await previewNfce(ACCOUNT);
+      // Pode emitir: nada de "sai na nota de hospedagem".
+      expect(preview).toMatchObject({ canIssue: true, blocks: [], payment: { tPag: null },
+        paymentChoice: { required: true, chosen: null, options: [{ method: "pix", label: "PIX" }, { method: "cartao_credito", label: "Cartão de crédito" },
+          { method: "cartao_debito", label: "Cartão de débito" }, { method: "dinheiro", label: "Dinheiro" },
+          { method: "transferencia_bancaria", label: "Transferência bancária" }, { method: "boleto", label: "Boleto bancário" }] } });
+      expect(preview.warnings).toEqual(["A conta foi paga sem a forma de pagamento registrada. Escolha a forma de pagamento ao emitir a nota."]);
+      expect(JSON.stringify(preview)).not.toContain("nota de hospedagem");
+      // Sem a forma escolhida, nada é enviado.
+      await expect(issue(REQUEST_A, { expectedAmountCents: 7000, expectedItemsHash: preview.itemsHash })).rejects.toMatchObject({ code: "PAYMENT_METHOD_REQUIRED" });
+      // Forma fora da lista: pedido inválido.
+      expect(await code(issue(REQUEST_A, { paymentMethod: "cheque" }))).toBe("INVALID_INPUT");
+      expect(state.docs).toEqual([]);
+      // A forma escolhida não muda a impressão digital do que a pessoa conferiu.
+      const chosen = await previewNfce(ACCOUNT, { paymentMethod: "cartao_credito" });
+      expect(chosen).toMatchObject({ canIssue: true, itemsHash: preview.itemsHash, payment: { method: "cartao_credito", label: "Cartão de crédito", tPag: "03" },
+        paymentChoice: { required: true, chosen: "cartao_credito" } });
+    }
+    const seen = await previewNfce(ACCOUNT);
+    expect(await issue(REQUEST_A, { requireConfirmation: true, expectedAmountCents: 7000, expectedItemsHash: seen.itemsHash, paymentMethod: "cartao_debito" }))
+      .toMatchObject({ outcome: "issued" });
+    // A forma escolhida vai gravada só na nota (e no XML); a conta do aplicativo não é tocada.
+    expect(sealed().account).toMatchObject({ id: ACCOUNT, paymentMethod: "cartao_debito" });
+    expect(sealed().payments).toEqual([{ tPag: "04", amountCents: 7000, tpIntegra: "2" }]);
+    expect(state.core.buildNfceXml.mock.calls[0][0].payments).toEqual([{ tPag: "04", amountCents: 7000, tpIntegra: "2" }]);
+    expect(state.bill!.paymentMethod).toBe("cheque");
+  });
+
+  it("d) conta com a forma de pagamento registrada usa a registrada: a escolha da tela é ignorada", async () => {
+    const preview = await previewNfce(ACCOUNT, { paymentMethod: "dinheiro" });
+    expect(preview.paymentChoice).toBeUndefined();
+    expect(preview.payment).toEqual({ method: "pix", label: "PIX", tPag: "20" });
+    await issue(REQUEST_A, { paymentMethod: "dinheiro" });
+    expect(sealed().account.paymentMethod).toBe("pix");
+  });
+
+  it("d) conta paga sem a DATA do pagamento também não bloqueia", async () => {
+    setBill({ paidAt: null });
+    expect(await previewNfce(ACCOUNT)).toMatchObject({ canIssue: true, blocks: [], paidAt: null });
   });
 
   it("only issues for an account associated with a reservation", async () => {
@@ -393,23 +456,21 @@ describe("NFC-e preview (live account, readable blocks)", () => {
     expect((await previewNfce(ACCOUNT)).courtesyItems).toBeUndefined();
   });
 
-  describe("em qual nota o consumo sai (regra única), com a nota de consumo em produção", () => {
+  describe("regra única com a nota de consumo em produção: o consumo nunca vai para a hospedagem", () => {
     const lodging = (status: string, scope: string, number: string | null = "42") => { state.invoices = { available: true,
       invoices: new Map([["stays-synthetic", { id: "inv-1", reservation_external_id: "stays-synthetic", status, scope, number, revision: 3, amount_cents: 117600 }]]) }; };
     beforeEach(() => vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "production"));
 
-    it("g) conta paga antes da data de início: sem nota de consumo, com a frase que diz onde ela sai", async () => {
+    it("g) conta paga antes da data de início NÃO vai mais para a hospedagem: pode emitir, só ganha o aviso de conta antiga", async () => {
       vi.stubEnv("FISCAL_NFCE_START_DATE", "2026-12-01");
       const preview = await previewNfce(ACCOUNT);
-      expect(preview.canIssue).toBe(false);
-      expect(preview.blocks).toEqual([{ code: "BEFORE_NFCE_START", href: "/gestao/reservas/QA01",
-        message: "Conta paga antes do início da nota de consumo: sai na nota de hospedagem. "
-          + "Esta conta foi paga em 20/11/2026, antes de 01/12/2026, o dia em que a nota de consumo começou a valer." }]);
-      expect(await code(issue())).toBe("ISSUE_BLOCKED");
-      expect(state.docs).toEqual([]);
-      // paga no próprio dia de início: liberada
+      expect(preview).toMatchObject({ canIssue: true, blocks: [] });
+      expect(preview.warnings).toEqual(["Conta antiga: confira antes de emitir. Ela foi paga em 20/11/2026, antes de 01/12/2026, o dia em que a nota de consumo começou a valer."]);
+      expect(JSON.stringify(preview)).not.toContain("sai na nota de hospedagem");
+      expect(await issue()).toMatchObject({ outcome: "issued", document: { environment: "production", amountCents: 7000 } });
+      // paga no próprio dia de início: sem aviso
       vi.stubEnv("FISCAL_NFCE_START_DATE", "2026-11-20");
-      expect((await previewNfce(ACCOUNT)).canIssue).toBe(true);
+      expect((await previewNfce(ACCOUNT)).warnings).toBeUndefined();
     });
 
     it("sem a data de início ou sem a decisão da taxa de serviço, a produção não emite", async () => {
@@ -447,7 +508,7 @@ describe("NFC-e preview (live account, readable blocks)", () => {
       expect(await issueNfce({ accountId: ACCOUNT, requestId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", actor: "synthetic-admin" })).toMatchObject({ outcome: "issued" });
     });
 
-    it("b) sem nota de hospedagem com o consumo dentro: a nota de consumo pode sair", async () => {
+    it("sem nota de hospedagem antiga com o consumo dentro: a nota de consumo pode sair", async () => {
       expect(await previewNfce(ACCOUNT)).toMatchObject({ environment: "production", blocks: [], canIssue: true });
       for (const [status, scope] of [["issued", "lodging_only"], ["draft", "total"], ["rejected", "total"], ["cancelled", "total"]] as const) {
         lodging(status, scope);
@@ -455,13 +516,13 @@ describe("NFC-e preview (live account, readable blocks)", () => {
       }
     });
 
-    it("c) nota de hospedagem emitida com o consumo dentro: bloqueia, explica e nada é enviado", async () => {
+    it("R1 histórico: nota de hospedagem antiga ('total') emitida com o consumo dentro bloqueia, explica e nada é enviado", async () => {
       lodging("issued", "total");
       const preview = await previewNfce(ACCOUNT);
       expect(preview.canIssue).toBe(false);
       expect(preview.blocks).toEqual([{ code: "INCLUDED_IN_LODGING", href: "/gestao/reservas/QA01",
-        message: "O consumo desta reserva já saiu na nota de hospedagem nº 42. A nota de consumo fica bloqueada para o imposto não ser cobrado duas vezes. "
-          + "Se essa nota de hospedagem for cancelada, a nota de consumo volta a ficar disponível." }]);
+        message: "Incluído na hospedagem (nota antiga): este consumo já saiu na nota de hospedagem nº 42. A nota de consumo fica bloqueada para o imposto não ser cobrado duas vezes. "
+          + "Se essa nota de hospedagem for cancelada, o consumo volta a ficar pendente." }]);
       await expect(issue(REQUEST_A, { expectedAmountCents: 7000, expectedItemsHash: preview.itemsHash })).rejects.toMatchObject({ code: "ISSUE_BLOCKED",
         detail: { blocks: [{ code: "INCLUDED_IN_LODGING" }] } });
       // enviada e ainda sem confirmação também bloqueia: a nota pode ter sido registrada
@@ -471,23 +532,71 @@ describe("NFC-e preview (live account, readable blocks)", () => {
       }
       expect(state.docs).toEqual([]);
       expect(state.core.authorizeNfce).not.toHaveBeenCalled();
-      // a nota de hospedagem foi cancelada: a regra volta a valer normalmente
+      // a nota de hospedagem antiga foi cancelada: o consumo volta a pendente e a nota de consumo sai
       lodging("cancelled", "total");
       expect(await issue(REQUEST_B)).toMatchObject({ outcome: "issued", document: { state: "issued", environment: "production" } });
     });
 
-    it("d) valor ajustado à mão: não vai para a nota de consumo e a frase diz onde ele sai", async () => {
+    it("R1 histórico: nota SÓ de hospedagem antiga que levou este consumo (pela regra antiga) também bloqueia; a prova é o valor de hoje", async () => {
+      // Consumo ajustado à mão: a regra antiga o colocava dentro da nota só de hospedagem.
+      state.charges = [{ ...state.charges[0], amountCents: 5000, locallyAdjusted: true }];
+      lodging("issued", "lodging_only");
+      // A nota saiu por R$ 1.176,00; hoje diárias + extras somam R$ 1.126,00: ela levou os R$ 50,00 deste consumo.
+      extra.lodgingOnlyToday = 112600;
+      expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "INCLUDED_IN_LODGING", message: expect.stringContaining("Incluído na hospedagem (nota antiga)") }]);
+      expect(await code(issue())).toBe("ISSUE_BLOCKED");
+      // Nota só de hospedagem NOVA (vale exatamente diárias + extras): este consumo não está nela; vale a pendência dele.
+      extra.lodgingOnlyToday = 117600;
+      expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "LOCAL_ADJUSTMENT" }]);
+      // O painel da reserva já leu esse valor e o informa: nada é lido de novo.
+      extra.editorReads = 0;
+      expect((await previewNfce(ACCOUNT, { lodgingOnlyTodayCents: 112600 })).blocks).toMatchObject([{ code: "INCLUDED_IN_LODGING" }]);
+      expect(extra.editorReads).toBe(0);
+      // Sem conseguir conferir o valor de hoje, nada é liberado.
+      extra.lodgingOnlyToday = null;
+      expect(await code(previewNfce(ACCOUNT))).toBe("FISCAL_UNAVAILABLE");
+      // Consumo do aplicativo sem ajuste nunca entrava em nota só de hospedagem: nem precisa conferir o valor.
+      setBill(); lodging("issued", "lodging_only"); extra.editorReads = 0;
+      expect((await previewNfce(ACCOUNT)).canIssue).toBe(true);
+      expect(extra.editorReads).toBe(0);
+      expect(state.docs).toEqual([]);
+    });
+
+    it("e) valor ajustado à mão que não fecha com os produtos: pendente, com a frase e o caminho para a correção na reserva", async () => {
       state.charges = [{ ...state.charges[0], amountCents: 5000, locallyAdjusted: true }];
       const preview = await previewNfce(ACCOUNT);
       expect(preview.canIssue).toBe(false);
       expect(preview.blocks).toEqual([{ code: "LOCAL_ADJUSTMENT", href: "/gestao/reservas/QA01",
-        message: "Valor ajustado à mão: sai na nota de hospedagem. O consumo desta conta foi corrigido na reserva (R$ 50,00 no lugar de R$ 76,00), "
-          + "por isso ele entra na nota de hospedagem e não tem nota de consumo." }]);
+        message: "O valor foi ajustado à mão e não bate com os produtos. Desfaça o ajuste ou corrija os itens. "
+          + "Na reserva este consumo vale R$ 50,00; no aplicativo, R$ 76,00." }]);
+      expect(JSON.stringify(preview)).not.toContain("nota de hospedagem");
       expect(await code(issue())).toBe("ISSUE_BLOCKED");
-      // itens corrigidos sem mudar o total também contam como correção
-      state.charges = [{ ...state.charges[0], amountCents: 7600, locallyAdjusted: true }];
+      // itens corrigidos sem mudar o total, mas que não são produtos de verdade, também não fecham
+      state.charges = [{ ...state.charges[0], amountCents: 7600, locallyAdjusted: true,
+        localItems: [{ id: "avulso", category: "minibar", description: "Acerto", quantity: 1, totalCents: 7600 }] }];
       expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "LOCAL_ADJUSTMENT", message: expect.stringContaining("Os itens desta conta foram corrigidos na reserva") }]);
       expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+    });
+
+    it("e) ajuste itemizado com produtos de verdade e soma que fecha: a nota sai com os itens AJUSTADOS", async () => {
+      // No aplicativo: 2 águas (R$ 10,00). Na reserva, o ajuste ficou em 1 água de R$ 5,00.
+      setBill({}, [line("minibar", WATER, "Água sem gás", 2, 500)]);
+      state.charges = [{ ...state.charges[0], amountCents: 500, sourceAmountCents: 1000, locallyAdjusted: true,
+        localItems: [{ id: `minibar:${WATER}`, category: "minibar", description: "Água sem gás", quantity: 1, totalCents: 500 }],
+        sourceItems: [{ id: `minibar:${WATER}`, category: "minibar", description: "Água sem gás", quantity: 2, totalCents: 1000, serviceChargeCents: 0 }] }];
+      const preview = await previewNfce(ACCOUNT);
+      expect(preview).toMatchObject({ canIssue: true, blocks: [], adjustedItems: true, productsCents: 500, amountCents: 500, paidCents: 500, serviceFeeCents: 0 });
+      expect(preview.items.map(item => [item.description, item.quantity, item.unitPriceCents, item.totalCents])).toEqual([["Água sem gás", 1, 500, 500]]);
+      expect(await issue(REQUEST_A, { requireConfirmation: true, expectedAmountCents: 500, expectedItemsHash: preview.itemsHash }))
+        .toMatchObject({ outcome: "issued", document: { amountCents: 500, environment: "production" } });
+      expect(state.core.buildNfceXml.mock.calls[0][0].items).toMatchObject([{ quantity: 1, unitPriceCents: 500, totalCents: 500 }]);
+    });
+
+    it("e) item ajustado que carrega taxa de serviço junto não serve: continua pendente", async () => {
+      state.charges = [{ ...state.charges[0], amountCents: 3300, locallyAdjusted: true,
+        localItems: [{ id: `pool_bar:${SNACK}`, category: "pool_bar", description: "Bolinho", quantity: 1, totalCents: 3300 }],
+        sourceItems: [{ id: `pool_bar:${SNACK}`, category: "pool_bar", description: "Bolinho", quantity: 1, totalCents: 6600, serviceChargeCents: 600 }] }];
+      expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "LOCAL_ADJUSTMENT" }]);
     });
 
     it("sem conseguir ler a nota de hospedagem, nada é liberado", async () => {
@@ -507,10 +616,10 @@ describe("NFC-e preview (live account, readable blocks)", () => {
     });
   });
 
-  it("says in plain words what is missing on the server, without transmitting anything", async () => {
+  it("R4: desligada, o consumo fica pendente com a frase própria e o caminho; o que falta no servidor é dito em frase simples e nada é transmitido", async () => {
     vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "false");
     expect((await previewNfce(ACCOUNT)).blocks).toEqual([{ code: "ISSUANCE_DISABLED", href: "/gestao/fiscal/situacao",
-      message: "A emissão de notas de consumo ainda não foi ligada no servidor." }]);
+      message: "A nota de consumo está desligada. O consumo fica pendente até ela ser ligada no servidor." }]);
     expect(await code(issue())).toBe("ISSUANCE_DISABLED");
     vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "true");
     vi.stubEnv("FISCAL_NFCE_EMITTER_JSON", "");
@@ -547,6 +656,129 @@ describe("NFC-e preview (live account, readable blocks)", () => {
   });
 });
 
+describe("f) consumo lançado à mão: nota de consumo pela cobrança da reserva, com os produtos informados", () => {
+  const CHARGE = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const manualOptions = { source: "manual" as const };
+  const items = [{ category: "minibar" as const, productId: WATER, quantity: 2, unitPriceCents: 500 }, { category: "pool_bar" as const, productId: SNACK, quantity: 1, unitPriceCents: 6000 }];
+  const issueManual = (requestId = REQUEST_A, more: Row = {}) => issueNfce({ accountId: CHARGE, requestId, actor: "synthetic-admin", source: "manual", ...more });
+  beforeEach(() => {
+    vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "production");
+    extra.manualCharge = { chargeId: CHARGE, reservationExternalId: "stays-synthetic", reservationReference: "QA01", listingName: "Suíte 07",
+      description: "Consumo da piscina", amountCents: 7000, status: "active", revision: 4, localItems: null };
+    extra.manualUnavailable = false; extra.productsUnavailable = false; extra.lodgingOnlyToday = null; extra.editorReads = 0;
+    extra.products = [{ category: "minibar", productId: WATER, name: "Água sem gás", priceCents: 500, active: true, group: null, position: 1 },
+      { category: "pool_bar", productId: SNACK, name: "Bolinho", priceCents: 6000, active: true, group: "Petiscos", position: 1 }];
+  });
+
+  it("sem os produtos: pendente, com a frase e a ação de informar os produtos; nada é emitido", async () => {
+    const preview = await previewNfce(CHARGE, manualOptions);
+    expect(preview).toMatchObject({ accountId: CHARGE, source: "manual", canIssue: false, manualItemsRequired: true, items: [], reservationReference: "QA01",
+      suiteLabel: "Suíte 07", paidCents: 7000, paymentChoice: { required: true, chosen: null } });
+    expect(preview.blocks).toEqual([{ code: "MANUAL_ITEMS_REQUIRED", href: "/gestao/reservas/QA01",
+      message: "Consumo lançado sem os produtos. Informe os produtos para emitir a nota." }]);
+    expect(JSON.stringify(preview)).not.toContain("nota de hospedagem");
+    await expect(issueManual()).rejects.toMatchObject({ code: "MANUAL_ITEMS_REQUIRED" });
+    expect(state.docs).toEqual([]);
+  });
+
+  it("com os produtos da lista real, a soma igual ao valor lançado e a forma de pagamento: emite pelo mesmo serviço", async () => {
+    const preview = await previewNfce(CHARGE, { ...manualOptions, manualItems: items });
+    expect(preview).toMatchObject({ source: "manual", canIssue: true, blocks: [], productsCents: 7000, amountCents: 7000, serviceFeeCents: 0, accountVersion: 4 });
+    // O nome do produto é o da lista real, nunca o que a tela mandar.
+    expect(preview.items.map(item => [item.description, item.quantity, item.unitPriceCents, item.classification?.cfop])).toEqual([
+      ["Água sem gás", 2, 500, "5405"], ["Bolinho", 1, 6000, "5101"]]);
+    // Sem a forma de pagamento, nada é enviado.
+    const confirm = { requireConfirmation: true, expectedAmountCents: 7000, expectedItemsHash: preview.itemsHash, manualItems: items };
+    await expect(issueManual(REQUEST_A, confirm)).rejects.toMatchObject({ code: "PAYMENT_METHOD_REQUIRED" });
+    expect(state.docs).toEqual([]);
+    const result = await issueManual(REQUEST_A, { ...confirm, paymentMethod: "pix" });
+    expect(result).toMatchObject({ outcome: "issued", message: "Nota de consumo nº 1 emitida.",
+      document: { accountId: CHARGE, reservationExternalId: "stays-synthetic", amountCents: 7000, environment: "production", state: "issued" } });
+    // A nota guarda os produtos e a forma de pagamento informados; a chave dela é a cobrança da reserva.
+    expect(sealed().account).toMatchObject({ id: CHARGE, version: 4, paymentMethod: "pix", paidCents: 7000 });
+    expect(sealed().items.map(item => [item.productId, item.quantity, item.totalCents])).toEqual([[WATER, 2, 1000], [SNACK, 1, 6000]]);
+    expect(sealed().payments).toEqual([{ tPag: "20", amountCents: 7000 }]);
+    // O mesmo consumo não ganha uma segunda nota.
+    expect((await previewNfce(CHARGE, { ...manualOptions, manualItems: items })).blocks[0]).toMatchObject({ code: "ALREADY_ISSUED" });
+    expect(await code(issueManual(REQUEST_B, { ...confirm, paymentMethod: "pix" }))).toBe("ALREADY_ISSUED");
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+  });
+
+  it("produtos gravados na própria cobrança (quando o banco passar a guardar) dispensam informar de novo", async () => {
+    extra.manualCharge = { ...extra.manualCharge!, localItems: [
+      { id: `minibar:${WATER}`, category: "minibar", description: "Água sem gás", quantity: 2, totalCents: 1000 },
+      { id: `pool_bar:${SNACK}`, category: "pool_bar", description: "Bolinho", quantity: 1, totalCents: 6000 }] };
+    const preview = await previewNfce(CHARGE, manualOptions);
+    expect(preview).toMatchObject({ canIssue: true, blocks: [], amountCents: 7000 });
+    expect(preview.manualItemsRequired).toBeUndefined();
+    expect(await issueManual(REQUEST_A, { paymentMethod: "dinheiro" })).toMatchObject({ outcome: "issued", document: { amountCents: 7000 } });
+  });
+
+  it("bloqueios: soma diferente do valor lançado, produto fora da lista, produto sem vínculo, consumo cancelado", async () => {
+    const short = await previewNfce(CHARGE, { ...manualOptions, manualItems: [items[0]] });
+    expect(short.canIssue).toBe(false);
+    expect(short.blocks).toMatchObject([{ code: "TOTAL_MISMATCH", href: "/gestao/reservas/QA01",
+      message: "A soma dos produtos (R$ 10,00) é diferente do valor do consumo lançado (R$ 70,00). Ajuste os produtos ou corrija o valor do lançamento na reserva." }]);
+    // Produto que não existe na lista real do frigobar e do bar: pedido recusado.
+    expect(await code(previewNfce(CHARGE, { ...manualOptions, manualItems: [{ ...items[0], productId: DOUBT }, items[1]] }))).toBe("INVALID_INPUT");
+    for (const bad of [{ ...items[0], quantity: 0 }, { ...items[0], unitPriceCents: 0 }, { ...items[0], category: "outro" }])
+      expect(await code(previewNfce(CHARGE, { ...manualOptions, manualItems: [bad as never] }))).toBe("INVALID_INPUT");
+    // Produtos só valem para consumo lançado à mão.
+    expect(await code(issue(REQUEST_A, { manualItems: items }))).toBe("INVALID_INPUT");
+    // Produto da lista, mas ainda sem vínculo aprovado: a) a frase diz qual.
+    state.links = [link("minibar", WATER, 7)];
+    const unlinked = await previewNfce(CHARGE, { ...manualOptions, manualItems: items });
+    expect(unlinked.canIssue).toBe(false);
+    expect(unlinked.items[1].blocks).toMatchObject([{ code: "PRODUCT_UNMAPPED", message: "Falta vincular o produto Bolinho (bar da piscina)." }]);
+    state.links = [link("minibar", WATER, 7), link("pool_bar", SNACK, 12)];
+    // Consumo cancelado na reserva, ou que não existe: nada a emitir.
+    extra.manualCharge = { ...extra.manualCharge!, status: "cancelled" };
+    expect((await previewNfce(CHARGE, { ...manualOptions, manualItems: items })).canIssue).toBe(false);
+    extra.manualCharge = null;
+    expect(await code(previewNfce(CHARGE, manualOptions))).toBe("ACCOUNT_NOT_FOUND");
+    extra.manualUnavailable = true;
+    expect(await code(previewNfce(CHARGE, manualOptions))).toBe("SOURCE_UNAVAILABLE");
+    expect(state.docs).toEqual([]);
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+  });
+
+  it("R1 histórico: nota de hospedagem antiga que já levou este consumo bloqueia a nota de consumo", async () => {
+    const lodging = (status: string, scope: string, amount_cents: number) => { state.invoices = { available: true,
+      invoices: new Map([["stays-synthetic", { id: "inv-1", reservation_external_id: "stays-synthetic", status, scope, number: "42", revision: 3, amount_cents }]]) }; };
+    lodging("issued", "total", 117000);
+    expect((await previewNfce(CHARGE, { ...manualOptions, manualItems: items })).blocks).toMatchObject([{ code: "INCLUDED_IN_LODGING", message: expect.stringContaining("nota antiga") }]);
+    // Nota só de hospedagem antiga, que saiu por mais do que diárias + extras: levou o consumo lançado à mão.
+    lodging("issued", "lodging_only", 117000); extra.lodgingOnlyToday = 110000;
+    expect((await previewNfce(CHARGE, { ...manualOptions, manualItems: items })).blocks).toMatchObject([{ code: "INCLUDED_IN_LODGING" }]);
+    // Nota só de hospedagem nova (só diárias + extras): o consumo lançado à mão tem a nota dele.
+    extra.lodgingOnlyToday = 117000;
+    expect((await previewNfce(CHARGE, { ...manualOptions, manualItems: items })).canIssue).toBe(true);
+    // Cancelada, a nota antiga não segura mais nada.
+    lodging("cancelled", "total", 117000);
+    expect((await previewNfce(CHARGE, { ...manualOptions, manualItems: items })).canIssue).toBe(true);
+    expect(state.docs).toEqual([]);
+  });
+
+  it("o consumo mudou na reserva enquanto a nota era preparada: nada é enviado e o número volta para a fila", async () => {
+    const seen = await previewNfce(CHARGE, { ...manualOptions, manualItems: items });
+    state.beforeRecheck = null;
+    state.core.signNfceXml.mockImplementationOnce((xml: string) => {
+      // Entre a conferência e o envio, alguém corrigiu o lançamento na reserva.
+      extra.manualCharge = { ...extra.manualCharge!, revision: 5 };
+      return xml.replace("</NFe>", "<Signature><DigestValue>c3ludGhldGlj</DigestValue></Signature></NFe>");
+    });
+    expect(await code(issueManual(REQUEST_A, { expectedItemsHash: seen.itemsHash, manualItems: items, paymentMethod: "pix" }))).toBe("ACCOUNT_CHANGED");
+    expect(doc()).toMatchObject({ status: "rejected", rejection_code: "ACCOUNT_CHANGED" });
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+  });
+
+  it("no ambiente de teste sai como nota de TESTE, sem olhar a nota de hospedagem", async () => {
+    vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "homologation");
+    state.invoiceReads = 0;
+    expect(await issueManual(REQUEST_A, { manualItems: items, paymentMethod: "pix" })).toMatchObject({ outcome: "issued", document: { state: "test", environment: "homologation" } });
+    expect(state.invoiceReads).toBe(0);
+  });
+});
 describe("NFC-e issuance state machine", () => {
   it("reserves the number, records the signed XML before sending, sends once and stores the authorized note sealed", async () => {
     const order: string[] = [];

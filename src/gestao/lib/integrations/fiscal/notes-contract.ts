@@ -12,7 +12,8 @@ import { invoiceCheckoutPassed, type InvoiceState } from "./invoice";
 
 export type NoteKind = "lodging" | "consumption";
 /**
- * included_in_lodging: o consumo sai dentro da nota de hospedagem (ver consumption-note-routing.ts).
+ * included_in_lodging: só HISTÓRICO. O consumo já saiu dentro de uma nota de hospedagem ANTIGA (ver
+ *   consumption-note-routing.ts). Consumo novo nunca fica neste estado: ele fica pendente até ter nota de consumo.
  * awaiting_payment: há consumo, mas a conta ainda não foi paga (a nota de consumo só sai depois do pagamento).
  * test: nota emitida no ambiente de teste (homologação). Nunca conta como emitida.
  */
@@ -35,7 +36,7 @@ export const NOTE_STATE_LABELS: Record<NoteState, string> = {
   rejected: "Recusada",
   cancelled: "Cancelada",
   unavailable: "Indisponível",
-  included_in_lodging: "Incluído na hospedagem",
+  included_in_lodging: "Incluído na hospedagem (nota antiga)",
   awaiting_payment: "Aguardando pagamento da conta",
   test: "Teste",
 };
@@ -74,7 +75,7 @@ export const NOTE_STATE_DESCRIPTIONS: Record<NoteKind, Record<NoteState, string>
     rejected: "Nota de consumo recusada; precisa de correção",
     cancelled: "Nota de consumo cancelada",
     unavailable: "Não foi possível consultar a nota de consumo agora",
-    included_in_lodging: "O consumo sai na nota de hospedagem",
+    included_in_lodging: "O consumo já saiu em uma nota de hospedagem antiga",
     awaiting_payment: "A conta de consumo ainda não foi paga; a nota sai depois do pagamento",
     test: "Nota de consumo de teste, sem valor fiscal",
   },
@@ -119,11 +120,11 @@ export type ReservationConsumptionNote = {
    * Com a nota de consumo ligada em produção vem sempre false (ver testNoteSignal).
    */
   hasTestNote: boolean;
-  /** Contas cujo consumo sai dentro da nota de hospedagem. */
+  /** Contas cujo consumo já saiu dentro de uma nota de hospedagem ANTIGA (histórico). */
   includedInLodgingCount?: number;
   /** Contas com consumo ainda sem pagamento. */
   awaitingPaymentCount?: number;
-  /** Frase curta que explica o estado, quando há (ex.: "Valor ajustado à mão: sai na nota de hospedagem"). */
+  /** Frase curta que explica o estado, quando há (ex.: "Consumo lançado sem os produtos. Informe os produtos para emitir a nota."). */
   detail?: string;
 };
 export type ReservationNotesSummary = { lodging: ReservationLodgingNote; consumption: ReservationConsumptionNote };
@@ -451,6 +452,7 @@ export type NfceBlockCode =
   | "INCLUDED_IN_LODGING"
   | "BEFORE_NFCE_START"
   | "PAYMENT_METHOD_UNSUPPORTED"
+  | "MANUAL_ITEMS_REQUIRED"
   | "PRODUCT_UNMAPPED"
   | "PRODUCT_PENDING_REVIEW"
   | "PRODUCT_CLASSIFICATION_INVALID"
@@ -493,8 +495,26 @@ export type NfcePreviewItem = {
   classification: NfceItemClassification | null;
   blocks: NfceBlock[];
 };
+/** Um produto informado na emissão de um consumo lançado à mão (escolhido da lista real do frigobar e do bar). */
+export type NfceManualItemInput = { category: ConsumptionCategory; productId: string; quantity: number; unitPriceCents: number };
+/** Formas de pagamento que a confirmação da emissão oferece quando a conta não tem forma registrada. */
+export type NfcePaymentOption = { method: string; label: string };
 export type NfceIssuePreview = {
+  /** Chave da nota: a conta do aplicativo ou, no consumo lançado à mão, a própria cobrança da reserva. */
   accountId: string;
+  /** "manual" = consumo lançado à mão na reserva (sem conta no aplicativo). Ausente = conta do aplicativo. */
+  source?: "account" | "manual";
+  /**
+   * d) A conta não tem forma de pagamento registrada: a confirmação da emissão pede a forma (options) e a nota sai
+   * com a escolhida, gravada só na nota. chosen = a forma já escolhida nesta prévia.
+   */
+  paymentChoice?: { required: true; options: NfcePaymentOption[]; chosen: string | null };
+  /** f) Consumo lançado à mão: faltam os produtos. A emissão pede os produtos (ação "Informar produtos"). */
+  manualItemsRequired?: boolean;
+  /** Avisos que NÃO bloqueiam (ex.: "Conta antiga: confira antes de emitir"). */
+  warnings?: string[];
+  /** A nota sai com os itens ajustados à mão na reserva (e não com os do aplicativo). */
+  adjustedItems?: boolean;
   reservationExternalId: string | null;
   reservationReference: string | null;
   environment: NfceEnvironment;

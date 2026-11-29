@@ -1,6 +1,4 @@
-import {
-  isImportedConsumption, lodgingNoteAmount, nfceProductionActive, type ConsumptionRoutingContext, type RoutingCharge,
-} from "./consumption-note-routing";
+import { isImportedConsumption, lodgingNoteAmount, type RoutingCharge } from "./consumption-note-routing";
 
 export type InvoiceState = "draft" | "submitting" | "unknown" | "rejected" | "issued" | "cancelled";
 export type InvoiceSummary = { id: string; reservation_external_id: string; status: InvoiceState; revision: number;
@@ -12,34 +10,32 @@ type InvoiceStay = {
 };
 export type InvoiceScope = InvoiceSummary["scope"];
 type InvoiceCharge = RoutingCharge;
-/** Consumo importado do app (conta de frigobar e bar). Em qual nota ele sai é decidido por consumption-note-routing.ts. */
+/** Consumo importado do app (conta de frigobar e bar). */
 export function isImportedConsumptionCharge(charge: Pick<InvoiceCharge, "kind" | "source">) {
   return isImportedConsumption(charge);
 }
 /**
- * Valor de uma nota de hospedagem (NFS-e) NOVA, pela regra única de consumption-note-routing.ts:
- *  - nota de consumo ligada em produção: hospedagem + extras + consumo lançado à mão + consumo importado com valor
- *    corrigido à mão; o restante do consumo importado sai em nota de consumo (scope "lodging_only");
- *  - nota de consumo desligada ou em teste: tudo, como sempre foi (scope "total").
+ * Valor de uma nota de hospedagem (NFS-e) NOVA, pela regra única de consumption-note-routing.ts: diárias + extras.
+ * Nenhum consumo entra (do aplicativo, lançado à mão ou ajustado à mão): todo consumo sai em nota de consumo, mesmo
+ * com a nota de consumo desligada ou em teste (aí ele fica pendente). A nota é sempre "lodging_only".
  * stayTotalCents é o total da estadia já com todo o consumo ativo somado. importedConsumptionCents é o consumo que
- * fica FORA desta nota. Sem routing, vale o que está configurado no servidor.
+ * fica FORA desta nota (todo o consumo ativo).
  */
-export function lodgingInvoiceAmount(stayTotalCents: number, charges: readonly InvoiceCharge[],
-  routing: Pick<ConsumptionRoutingContext, "nfceProduction" | "liveNfceAccountIds"> = { nfceProduction: nfceProductionActive() }) {
-  const { scope, importedConsumptionCents, amountCents } = lodgingNoteAmount(stayTotalCents, charges, routing);
+export function lodgingInvoiceAmount(stayTotalCents: number, charges: readonly InvoiceCharge[]) {
+  const { scope, importedConsumptionCents, amountCents } = lodgingNoteAmount(stayTotalCents, charges);
   return { scope, importedConsumptionCents, amountCents };
 }
 /**
  * O que compõe o valor de uma nota de hospedagem (NFS-e), em partes que SOMAM o valor da nota:
- * diárias + extras lançados na reserva + o consumo que sai dentro dela. O consumo do aplicativo que sai em nota de
- * consumo (NFC-e) não aparece aqui: ele fica fora desta nota.
+ * diárias + extras lançados na reserva. O consumo não aparece aqui: ele fica fora desta nota, em nota de consumo
+ * (NFC-e). Só nota ANTIGA, emitida com consumo dentro, tem consumptionCents maior que zero.
  */
 export type LodgingNoteBreakdown = {
   /** Diárias. Com combined = true, diárias e extras juntos (a origem não separou os dois). */
   lodgingCents: number;
   /** Extras lançados na reserva (taxas, serviços e descontos; pode ser negativo quando há desconto). */
   extrasCents: number;
-  /** Consumo que sai DENTRO desta nota: lançado ou ajustado à mão, conta sem nota de consumo, ou todo o consumo na nota antiga. */
+  /** Consumo DENTRO da nota: só existe em nota ANTIGA (emitida antes de o consumo sair de vez da hospedagem). Nota nova: 0. */
   consumptionCents: number;
   /** A origem não separou diárias de extras: lodgingCents traz os dois e extrasCents é 0. */
   combined: boolean;
@@ -66,11 +62,11 @@ export function lodgingInvoiceDiffers(invoice: Pick<InvoiceSummary, "status" | "
 }
 /**
  * Uses the guest of the stay, never the optional invoice recipient.
- * O texto segue o CONTEÚDO da nota: fala em consumo sempre que a nota leva consumo dentro. scope "total" é o texto
- * das notas antigas (com o consumo dentro); nota só de hospedagem ("lodging_only") só fala em consumo quando leva
- * algum (lançado à mão, ajustado à mão, conta sem nota de consumo): includesConsumption = true.
+ * Texto do serviço de uma nota de hospedagem NOVA: nunca cita consumo (a nota é só de diárias e extras).
+ * O texto "incluindo extras e consumo da estadia" só existe para reconhecer nota ANTIGA, emitida com o consumo
+ * dentro (scope "total", ou includesConsumption = true): nenhuma nota nova é preparada com esses valores.
  */
-export function invoiceServiceDescription(stay: InvoiceStay, scope: InvoiceScope = "total", includesConsumption: boolean = scope === "total") {
+export function invoiceServiceDescription(stay: InvoiceStay, scope: InvoiceScope = "lodging_only", includesConsumption: boolean = scope === "total") {
   const text = (value: string | null) => value?.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim() || "Não informado na origem";
   const date = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split("-").reverse().join("/") : "Não informado na origem";
   const included = scope === "lodging_only" && !includesConsumption ? "incluindo extras da estadia" : "incluindo extras e consumo da estadia";

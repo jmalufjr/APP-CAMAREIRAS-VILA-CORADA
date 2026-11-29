@@ -5,8 +5,45 @@ import { getConsumptionAccount, listConsumptionRooms } from "./consumos-client.s
 
 export type ImportedConsumptionCharge = { accountId: string; reservationExternalId: string; reservationReference: string;
   amountCents: number; sourceAmountCents: number; distributedCents: number; sourceVersion: number; status: string;
-  /** Itens (ou valor) corrigidos à mão na reserva: este consumo sai na nota de hospedagem, não na de consumo. */
-  locallyAdjusted: boolean };
+  /**
+   * Itens (ou valor) corrigidos à mão na reserva. A nota de consumo só sai com os itens corrigidos quando eles são
+   * produtos de verdade e a soma fecha (regra de consumption-note-routing.ts); senão o consumo fica pendente.
+   */
+  locallyAdjusted: boolean;
+  /** Itens corrigidos à mão (gestao.stay_charges.local_items), como estão gravados; null = sem correção de itens. */
+  localItems?: unknown[] | null;
+  /** Itens como vieram do aplicativo (gestao.stay_charges.source_items), quando gravados. */
+  sourceItems?: unknown[] | null };
+
+/** Consumo lançado à mão na reserva (gestao.stay_charges, source "manual"): não tem conta no aplicativo. */
+export type ManualConsumptionCharge = { chargeId: string; reservationExternalId: string; reservationReference: string; listingName: string;
+  description: string; amountCents: number; status: string; revision: number;
+  /** Produtos do lançamento, quando gravados na cobrança; hoje o banco não grava (null). */
+  localItems: unknown[] | null };
+
+function gestaoClient() {
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) throw new Error("FINANCE_UNAVAILABLE");
+  return createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY,
+    { db: { schema: "gestao" }, auth: { autoRefreshToken: false, persistSession: false } });
+}
+
+/** Lê UM consumo lançado à mão pelo id da cobrança. charge null = não existe (ou não é consumo lançado à mão). */
+export async function getManualConsumptionCharge(chargeId: string): Promise<{ state: "connected"; charge: ManualConsumptionCharge | null } | { state: "unavailable" }> {
+  try {
+    const client = gestaoClient();
+    const { data: property, error: propertyError } = await client.from("properties").select("id").eq("name", "Vila Corada").single();
+    if (propertyError || !property) throw new Error("FINANCE_UNAVAILABLE");
+    const { data, error } = await client.from("stay_charges")
+      .select("id,reservation_external_id,reservation_reference,listing_name,description,amount_cents,status,revision,local_items")
+      .eq("property_id", property.id).eq("source", "manual").eq("kind", "consumption").eq("id", chargeId).maybeSingle();
+    if (error) throw new Error("FINANCE_UNAVAILABLE");
+    if (!data) return { state: "connected", charge: null };
+    return { state: "connected", charge: { chargeId: String(data.id).toLowerCase(), reservationExternalId: data.reservation_external_id,
+      reservationReference: data.reservation_reference, listingName: data.listing_name, description: data.description,
+      amountCents: Number(data.amount_cents), status: data.status, revision: Number(data.revision),
+      localItems: Array.isArray(data.local_items) ? data.local_items : null } };
+  } catch { return { state: "unavailable" }; }
+}
 
 export async function listImportedConsumptionCharges(accountIds: readonly string[]) {
   if (!accountIds.length) return { state: "connected" as const, charges: [] as ImportedConsumptionCharge[] };
@@ -18,7 +55,7 @@ export async function listImportedConsumptionCharges(accountIds: readonly string
     if (propertyError || !property) throw new Error("FINANCE_UNAVAILABLE");
     const keys = accountIds.map(id => `consumption-account:${id}`);
     const { data, error, count } = await client.from("stay_charges")
-      .select("source_key,reservation_external_id,reservation_reference,amount_cents,source_amount_cents,distributed_cents,source_version,status,local_items", { count: "exact" })
+      .select("source_key,reservation_external_id,reservation_reference,amount_cents,source_amount_cents,distributed_cents,source_version,status,local_items,source_items", { count: "exact" })
       .eq("property_id", property.id).eq("source", "consumption_api").in("source_key", keys);
     if (error || count !== data?.length) throw new Error("FINANCE_UNAVAILABLE");
     return { state: "connected" as const, charges: data.map(row => ({ accountId: row.source_key.slice("consumption-account:".length),
@@ -26,7 +63,9 @@ export async function listImportedConsumptionCharges(accountIds: readonly string
       amountCents: Number(row.amount_cents), sourceAmountCents: Number(row.source_amount_cents ?? row.amount_cents), distributedCents: Number(row.distributed_cents),
       sourceVersion: Number(row.source_version), status: row.status,
       locallyAdjusted: (row.local_items !== null && row.local_items !== undefined)
-        || (row.source_amount_cents !== null && row.source_amount_cents !== undefined && Number(row.source_amount_cents) !== Number(row.amount_cents)) })) };
+        || (row.source_amount_cents !== null && row.source_amount_cents !== undefined && Number(row.source_amount_cents) !== Number(row.amount_cents)),
+      localItems: Array.isArray(row.local_items) ? row.local_items as unknown[] : null,
+      sourceItems: Array.isArray(row.source_items) ? row.source_items as unknown[] : null })) };
   } catch { return { state: "unavailable" as const, charges: [] as ImportedConsumptionCharge[] }; }
 }
 

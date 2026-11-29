@@ -7,6 +7,7 @@
  */
 import { createHash } from "node:crypto";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import { productAwaitingAccountantMessage, productUnlinkedMessage } from "./consumption-note-routing";
 import type { AccountantCatalogProduct } from "./nfce-accountant-catalog";
 import { nfcePaymentForMethod } from "./nfce/payments";
 import type { NfceItemInput, NfcePaymentInput, NfceSealedItem } from "./nfce/types";
@@ -82,13 +83,15 @@ export function classifyNfceItem(item: Omit<NfcePreviewItem, "classification" | 
   if (item.unitPriceCents === 0) blocks.push(block("PRODUCT_CLASSIFICATION_INVALID", `O produto "${name}" está na conta com preço zero. A nota não aceita item sem valor.`));
   const link = links.get(productMapKey(item.category, item.productId));
   if (!link || link.status !== "approved") {
-    blocks.push(block("PRODUCT_UNMAPPED", `Falta vincular o produto "${name}" (${where}) a um item da tabela da contabilidade.`));
+    // a) produto sem vínculo aprovado: a frase é a da regra única; o link (href) leva a Fiscal > Produtos.
+    blocks.push(block("PRODUCT_UNMAPPED", `${productUnlinkedMessage(name)} (${where}).`));
     return { ...item, classification: null, blocks };
   }
   const resolved = resolveClassification(item.category, item.productId, link, catalog);
   if (resolved.ok) return { ...item, classification: resolved.classification, blocks };
   if (resolved.reason === "pending")
-    blocks.push(block("PRODUCT_PENDING_REVIEW", `O produto "${name}" está vinculado a "${resolved.catalogDescription}", que a contabilidade ainda não liberou.`));
+    // b) produto aguardando a contabilidade (ex.: Americano, Água de coco, Taxa de rolha).
+    blocks.push(block("PRODUCT_PENDING_REVIEW", `${productAwaitingAccountantMessage(name)}.`));
   else if (resolved.reason === "incomplete")
     blocks.push(block("PRODUCT_CLASSIFICATION_INVALID", `O produto "${name}" está vinculado a "${resolved.catalogDescription}", que está com a classificação fiscal incompleta.`));
   else

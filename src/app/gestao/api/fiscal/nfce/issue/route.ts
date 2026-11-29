@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { NFCE_ISSUE_BODY_MAX_LENGTH, parseNfceIssueOptions } from "@/gestao/lib/integrations/fiscal/nfce-issue-options";
 import { issueNfce } from "@/gestao/lib/integrations/fiscal/nfce-issuance.server";
 import { fiscalAdmin, fiscalBody, fiscalFailure, fiscalOk, nfceFailure } from "@/gestao/lib/integrations/fiscal/nfce-route.server";
 
@@ -16,9 +17,12 @@ export const maxDuration = 120;
 export async function POST(request: NextRequest) {
   const access = await fiscalAdmin(request, { write: true });
   if ("denied" in access) return access.denied;
-  const body = await fiscalBody(request);
+  const body = await fiscalBody(request, NFCE_ISSUE_BODY_MAX_LENGTH);
   const invalid = () => fiscalFailure("INVALID_INPUT", "Pedido inválido. Atualize a página e tente de novo.", 400);
   if (!body || typeof body.accountId !== "string" || typeof body.requestId !== "string") return invalid();
+  // Consumo lançado à mão (source "manual"), forma de pagamento escolhida na confirmação e produtos informados.
+  const issueOptions = parseNfceIssueOptions(body);
+  if (!issueOptions) return invalid();
   if (body.consumerCpf !== undefined && body.consumerCpf !== null && typeof body.consumerCpf !== "string") return invalid();
   if (body.accountVersion !== undefined && typeof body.accountVersion !== "number") return invalid();
   if (body.itemsHash !== undefined && typeof body.itemsHash !== "string") return invalid();
@@ -28,7 +32,7 @@ export async function POST(request: NextRequest) {
   try {
     const result = await issueNfce({
       accountId: body.accountId, requestId: body.requestId, consumerCpf: body.consumerCpf ?? null, actor: access.identity.username,
-      requireConfirmation: true,
+      requireConfirmation: true, ...issueOptions,
       ...(body.accountVersion !== undefined ? { expectedAccountVersion: body.accountVersion } : {}),
       ...(expectedItemsHash !== undefined ? { expectedItemsHash } : {}),
       ...(body.expectedAmountCents !== undefined ? { expectedAmountCents: body.expectedAmountCents } : {}),

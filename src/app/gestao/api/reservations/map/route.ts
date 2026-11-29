@@ -39,7 +39,9 @@ async function buildMapNotes(reservations: readonly MapSourceReservation[], stor
     let expected: LodgingExpectedAmounts | null = null;
     if (typeof total === "number") {
       const list = needing.has(reservation.externalId) && charges?.state === "connected" ? charges.charges.get(reservation.externalId) ?? [] : null;
-      expected = { totalCents: total, lodgingOnlyCents: list ? lodgingNoteExpectedAmounts(total, list).lodgingOnlyCents : null };
+      const amounts = list ? lodgingNoteExpectedAmounts(total, list) : null;
+      // oldNoteCents: nota só de hospedagem antiga, que saiu levando parte do consumo, não é "diferença".
+      expected = { totalCents: total, lodgingOnlyCents: amounts?.lodgingOnlyCents ?? null, oldNoteCents: amounts?.oldNoteCents ?? null };
     }
     return [reservation.externalId, mapNotesDetail(store?.notes.get(reservation.externalId), { environment: store?.environment,
       checkoutPassed: invoiceCheckoutPassed(reservation.checkOutDate, reservation.checkOutTime ?? null), expected })];

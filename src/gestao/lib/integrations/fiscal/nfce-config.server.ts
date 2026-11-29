@@ -128,9 +128,10 @@ export function readNfceConfiguration(env: Env = process.env): NfceConfiguration
   else if (environment === "production" && !feeText)
     problems.push(`Falta decidir com a contabilidade como a taxa de serviço sai na nota de consumo: fora da nota ("excluded") ou dentro dela ("voutro") (${FISCAL_ENV.nfceServiceFeeMode}).`);
 
-  // Em produção a data de início é obrigatória: conta paga antes dela não ganha nota de consumo (sai na nota de hospedagem).
+  // A data de início não manda mais consumo para a nota de hospedagem. Ela continua pedida em produção porque marca
+  // as contas antigas: a tela avisa "conta antiga: confira antes de emitir" e reconhece o consumo de nota antiga.
   if (environment === "production" && !nfceStartDate(env))
-    problems.push(`Falta a data de início da nota de consumo, no formato AAAA-MM-DD. Conta paga antes desse dia continua saindo na nota de hospedagem (${FISCAL_ENV.nfceStartDate}).`);
+    problems.push(`Falta a data de início da nota de consumo, no formato AAAA-MM-DD. Conta paga antes desse dia aparece como conta antiga, para conferir antes de emitir (${FISCAL_ENV.nfceStartDate}).`);
 
   const urlChave = (env[FISCAL_ENV.nfceUrlChave]?.trim() || NFCE_DEFAULTS.urlChave).replace(/^https?:\/\//i, "");
   if (!/^[A-Za-z0-9.-]+(\/[A-Za-z0-9._~/-]*)?$/.test(urlChave) || urlChave.length > 85)

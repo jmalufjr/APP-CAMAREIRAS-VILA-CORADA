@@ -9,8 +9,12 @@ import ledger from "./reservation-ledger.module.css";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import { CONSUMPTION_ROUTE_MESSAGES } from "@/gestao/lib/integrations/fiscal/consumption-note-routing";
 const money = (cents: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
-/** Consumo lançado à mão não tem nota de consumo: a regra de sempre o leva para a nota de hospedagem (a frase é a da regra). */
-const MANUAL_CONSUMPTION_NOTE = CONSUMPTION_ROUTE_MESSAGES.manual_without_items ?? "Consumo lançado à mão: sai na nota de hospedagem";
+/**
+ * Consumo lançado à mão NUNCA entra na nota de hospedagem: ele tem nota de consumo, emitida no painel "Notas fiscais"
+ * desta página (ação "Informar produtos"). A frase é a da regra única, sem o ponto final (a tela completa).
+ */
+const MANUAL_CONSUMPTION_NOTE = (CONSUMPTION_ROUTE_MESSAGES.manual_without_items ?? "Consumo lançado sem os produtos. Informe os produtos para emitir a nota.").replace(/[.\s]+$/, "")
+  + ", em Notas fiscais, mais abaixo. Ele não entra na nota de hospedagem";
 
 type Category = "extra" | "consumption" | "";
 type ItemDraft = { id: string; category: ConsumptionChargeItem["category"]; description: string; quantity: string; amount: string };

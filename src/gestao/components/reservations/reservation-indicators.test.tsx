@@ -113,7 +113,7 @@ describe("unified reservation indicators",()=>{
     const consumption=(state:string)=>renderToStaticMarkup(<ReservationNoteIndicators checkoutPassed notes={{lodging:{state:"pending"},
       consumption:{state:state as NoteState,count:1,issuedCount:0,pendingCount:0,hasTestNote:false}}}/>);
     expect(consumption("awaiting_payment")).toContain('aria-label="Consumo: Aguardando pagamento da conta"');
-    expect(consumption("included_in_lodging")).toContain('aria-label="Consumo: Incluído na hospedagem"');
+    expect(consumption("included_in_lodging")).toContain('aria-label="Consumo: Incluído na hospedagem (nota antiga)"');
     expect(consumption("estado_do_futuro")).toMatch(/data-tone="neutral"[^>]*aria-label="Consumo: A conferir"/);
     for(const state of ["awaiting_payment","included_in_lodging","test","estado_do_futuro"])expect(consumption(state)).not.toMatch(/data-tone="success"[^>]*aria-label="Consumo/);
   });
