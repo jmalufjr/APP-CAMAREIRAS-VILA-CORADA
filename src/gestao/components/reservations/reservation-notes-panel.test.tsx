@@ -6,9 +6,10 @@ import {
   ConsumptionAccountCard, ConsumptionCancelSentence, ConsumptionNoteCard, ISSUE_HINT, IssueConfirmation, LodgingCancelContent, LodgingNoteCard, NoteBlockList, NoteCardPlaceholder,
   NoteItemsTable, ReservationNotesPanel,
 } from "./reservation-notes-panel";
+import { NFCE_ERROR_MESSAGES } from "@/gestao/lib/integrations/fiscal/nfce-errors";
 import {
   normalizeNoteDocument, normalizeNotePreview, normalizeReservationNotesPanel,
-  type ConsumptionAccountPanel, type LodgingNotePanel, type ReservationNotesPanelData,
+  type ConsumptionAccountPanel, type LodgingNotePanel, type NoteFeedback, type ReservationNotesPanelData,
 } from "./reservation-notes-model";
 
 // Valores fictícios: ids sintéticos, CNPJ de exemplo com dígitos válidos.
@@ -42,9 +43,9 @@ const lodgingCard = (value: LodgingNotePanel, options: { canWrite?: boolean; che
   expected?: { totalCents?: number | null; lodgingOnlyCents?: number | null } | null } = {}) =>
   plain(renderToStaticMarkup(<LodgingNoteCard lodging={value} canWrite={options.canWrite ?? true} checkoutPassed={options.checkoutPassed ?? true}
     stage={options.stage} expected={options.expected} busy={options.busy ?? false} onIssue={open} onCheck={noop}/>));
-const accountCard = (value: ConsumptionAccountPanel, options: { canWrite?: boolean; test?: boolean; busy?: boolean; covered?: boolean } = {}) =>
+const accountCard = (value: ConsumptionAccountPanel, options: { canWrite?: boolean; test?: boolean; busy?: boolean; covered?: boolean; feedback?: NoteFeedback | null } = {}) =>
   plain(renderToStaticMarkup(<ConsumptionAccountCard account={value} canWrite={options.canWrite ?? true} test={options.test ?? false}
-    covered={options.covered} busy={options.busy ?? false} onIssue={open} onQuery={noop} onCancel={never}/>));
+    covered={options.covered} busy={options.busy ?? false} feedback={options.feedback} onIssue={open} onQuery={noop} onCancel={never}/>));
 const consumptionCard = (value: ReservationNotesPanelData["consumption"], lodgingValue: Pick<LodgingNotePanel, "state" | "scope"> & Partial<Pick<LodgingNotePanel, "status">> = lodging()) =>
   plain(renderToStaticMarkup(<ConsumptionNoteCard consumption={value} lodging={lodgingValue} canWrite busyKey={null} feedback={{}}
     onIssue={open} onQuery={noop} onCancel={never}/>));
@@ -98,7 +99,7 @@ describe("cartão da nota de hospedagem", () => {
   it("emitida: oferece o PDF e explica como cancelar, sem oferecer outra emissão", () => {
     const html = lodgingCard(lodging({ state: "issued", status: "issued", invoiceId: INVOICE, revision: 4, number: "321",
       recipient: { document: "11222333000181", name: "Empresa Sintética Ltda", email: "" } }));
-    for (const text of ["Emitida", "NFS-e 321", "Ver PDF", "Empresa Sintética Ltda (CNPJ 11.222.333/0001-81)", "Cancelar nota"])
+    for (const text of ["Emitida", "NFS-e 321", "Ver PDF", "Empresa Sintética Ltda (CNPJ **.222.333/0001-**)", "Cancelar nota"])
       expect(html).toContain(text);
     expect(html).not.toContain(">Emitir nota<");
     // "Cancelar nota" abre a explicação: a nota de hospedagem é cancelada no portal, e o botão de lá só confere.
@@ -108,6 +109,41 @@ describe("cartão da nota de hospedagem", () => {
     expect(html).not.toContain("portal nacional");
     // Nota emitida sem ninguém identificado diz isso, em vez de "a definir".
     expect(lodgingCard(lodging({ state: "issued", status: "issued", invoiceId: INVOICE, number: "321" }))).toContain("<strong>Sem identificação</strong>");
+  });
+
+  it("O MESMO CLIENTE NAS DUAS NOTAS: 'Quem recebe a nota' aparece do mesmo jeito nos dois cartões, com o documento em parte e a linha que explica", () => {
+    const sameWay = /<span>Quem recebe a nota<\/span><strong>[^<]* \(CPF \*\*\*\.982\.247-\*\*\)<\/strong><small>Documento mostrado em parte, por segurança\.<\/small>/;
+    const lodgingHtml = lodgingCard(lodging({ state: "issued", status: "issued", invoiceId: INVOICE, number: "321",
+      recipient: { document: "52998224725", name: "Hóspede Sintético", email: "" } }));
+    const consumptionHtml = accountCard(account({ state: "issued", document: normalizeNoteDocument(rawDocument({ consumerIdentified: true })),
+      consumer: { kind: "cpf", documentMasked: "***.982.247-**", name: "HOSPEDE SINTETICO" } }));
+    expect(lodgingHtml).toMatch(sameWay);
+    expect(consumptionHtml).toMatch(sameWay);
+    // O documento inteiro não aparece em nenhum dos dois cartões de nota já enviada (nem na nota cancelada).
+    for (const html of [lodgingHtml, consumptionHtml]) expect(html).not.toMatch(/529\.982\.247-25|52998224725/);
+    const cancelled = lodgingCard(lodging({ state: "cancelled", status: "cancelled", invoiceId: INVOICE, number: "321",
+      recipient: { document: "52998224725", name: "Hóspede Sintético", email: "" } }));
+    expect(cancelled).toContain("Hóspede Sintético (CPF ***.982.247-**)");
+    // Antes de enviar, quem está salvo aparece inteiro, para a pessoa conferir; e sem a linha da máscara.
+    const draft = lodgingCard(lodging({ state: "pending", status: "draft", invoiceId: INVOICE, revision: 1,
+      recipient: { document: "52998224725", name: "Hóspede Sintético", email: "" } }));
+    expect(draft).toContain("<strong>Hóspede Sintético (CPF 529.982.247-25)</strong>");
+    expect(draft).not.toContain("Documento mostrado em parte");
+    // Nota sem ninguém identificado não ganha a linha da máscara.
+    expect(accountCard(account({ state: "issued", document: normalizeNoteDocument(rawDocument()) }))).not.toContain("Documento mostrado em parte");
+  });
+
+  it("nota de hospedagem emitida mostra 'Emitida em' ao lado do número, igual ao cartão de consumo; sem a data na leitura, só o número", () => {
+    const issued = lodging({ state: "issued", status: "issued", invoiceId: INVOICE, number: "321", issuedAt: "2026-11-20T15:00:00-03:00" });
+    expect(lodgingCard(issued)).toMatch(/<dt>Número<\/dt><dd>NFS-e 321<\/dd><\/div><div><dt>Emitida em<\/dt><dd>20\/11\/2026, 15:00<\/dd>/);
+    expect(lodgingCard(lodging({ ...issued, state: "cancelled", status: "cancelled" }))).toContain("<dt>Emitida em</dt><dd>20/11/2026, 15:00</dd>");
+    expect(lodgingCard(lodging({ ...issued, issuedAt: null }))).not.toContain("<dt>Emitida em</dt>");
+    // É o que a rota manda: a data dentro de lodging.invoice.
+    const data = normalizeReservationNotesPanel({ ok: true, canIssue: true, lodging: { state: "issued", amountCents: 150000,
+      invoice: { id: INVOICE, status: "issued", revision: 3, number: "321", amountCents: 150000, scope: "lodging_only", issuedAt: "2026-11-20T15:00:00-03:00" } },
+      consumption: { environment: "production", state: "not_applicable", accounts: [] } })!;
+    expect(data.lodging.issuedAt).toBe("2026-11-20T15:00:00-03:00");
+    expect(lodgingCard(data.lodging)).toContain("<dt>Emitida em</dt><dd>20/11/2026, 15:00</dd>");
   });
 
   it("REPRODUZ O ACHADO 6: a nota emitida ou cancelada oferece 'Baixar XML' ao administrador, mesmo sem a rota mandar o caminho", () => {
@@ -291,10 +327,28 @@ describe("cartão da nota de consumo", () => {
       consumer: { kind: "cpf", documentMasked: "***.982.247-**", name: null } }))).toContain("<strong>CPF ***.982.247-**</strong>");
     expect(html).not.toContain("CPF na nota <small>");
     expect(html).not.toContain("<input");
-    expect(html).toMatch(/<details[^>]*><summary>Detalhes<\/summary>.*Chave de acesso.*2{44}.*Protocolo/);
+    expect(html).toMatch(/<details[^>]*><summary>Detalhes<\/summary>.*Série e número.*Chave de acesso.*2{44}/);
     const main = mainOf(html);
     expect(main).not.toContain("2".repeat(44));
     expect(main).not.toMatch(/\b(NSU|cStat|DPS|mTLS|quartos?)\b/i);
+  });
+
+  it("'Detalhes' sem palavra de sistema e sem repetir o bloco verde: nada de 'Ambiente: Produção'; protocolo e data aparecem uma vez só", () => {
+    const html = accountCard(account({ state: "issued", document: normalizeNoteDocument(rawDocument()) }));
+    const details = html.match(/<details class="[^"]*_details_[^"]*">.*?<\/details>/)?.[0] ?? "";
+    expect(details).toContain("<summary>Detalhes</summary>");
+    for (const absent of ["Ambiente", "Produção", "<dt>Protocolo</dt>", "<dt>Emitida em</dt>", "<dt>Tipo</dt>"]) expect(details).not.toContain(absent);
+    // O protocolo e a data continuam à vista, no bloco de identificação, uma vez cada.
+    expect((html.match(/<dt>Protocolo<\/dt>/g) ?? [])).toHaveLength(1);
+    expect((html.match(/<dt>Emitida em<\/dt>/g) ?? [])).toHaveLength(1);
+    expect((html.match(/123456789012345/g) ?? [])).toHaveLength(1);
+    // Nota de teste: o bloco de fora não mostra protocolo nem data, então eles ficam em "Detalhes", com o tipo dito em palavras simples.
+    const test = accountCard(account({ state: "test", document: normalizeNoteDocument(rawDocument({ environment: "homologation" })) }), { test: true });
+    const testDetails = test.match(/<details class="[^"]*_details_[^"]*">.*?<\/details>/)?.[0] ?? "";
+    expect(testDetails).toContain("<dt>Tipo</dt><dd>Nota de teste (sem valor fiscal)</dd>");
+    expect(testDetails).toContain("<dt>Protocolo</dt>");
+    expect(testDetails).toContain("<dt>Emitida em</dt>");
+    expect(testDetails).not.toMatch(/Ambiente|Produção|Homologa/);
   });
 
   it("cancelar a nota de consumo pede confirmação, com o número, o valor e o aviso de que é definitivo", () => {
@@ -450,6 +504,44 @@ describe("cartão da nota de consumo", () => {
     expect(accountCard(issued, { canWrite: false })).not.toContain("Consultar resultado");
   });
 
+  it("O CASO DO CANCELAMENTO SEM RESPOSTA: a frase manda usar 'Consultar resultado', e o botão está à vista junto dela, fora de 'Detalhes'", () => {
+    // O dono cancela a nota, a SEFAZ não responde: a rota devolve CANCEL_UNCERTAIN e a nota continua emitida.
+    const issued = account({ state: "issued", document: normalizeNoteDocument(rawDocument()), serverActions: { query: true, cancel: true, download: true } });
+    const feedback = { tone: "danger" as const, message: NFCE_ERROR_MESSAGES.CANCEL_UNCERTAIN };
+    const html = accountCard(issued, { feedback });
+    const main = mainOf(html);
+    expect(main).toContain("Não foi possível confirmar o cancelamento. A nota continua como emitida; use \"Consultar resultado\" para conferir.".replace(/"/g, "&quot;"));
+    // O botão com esse nome aparece sem abrir nada, em destaque, logo depois da frase e antes de "Detalhes".
+    expect(main).toMatch(/data-tone="danger"[^>]*>.*use &quot;Consultar resultado&quot; para conferir\..*<div class="[^"]*awaiting[^"]*" role="note"><p>A consulta só confere a situação desta nota na SEFAZ\. Não emite nem cancela nada\.<\/p><button type="button" class="[^"]*_button_[^"]*"[^>]*>.*Consultar resultado<\/button>/);
+    expect(html.indexOf("Consultar resultado</button>")).toBeLessThan(html.indexOf("<summary>Detalhes</summary>"));
+    // Um botão só: ele sai de "Detalhes" enquanto está em destaque. A barra de ações continua igual.
+    expect((html.match(/Consultar resultado<\/button>/g) ?? [])).toHaveLength(1);
+    expect(barButtons(html)).toEqual(["Ver PDF", "Baixar XML", "Cancelar nota"]);
+    // Vale para qualquer frase de aviso (a nota ficou sem confirmação) e desabilita durante a consulta.
+    expect(mainOf(accountCard(issued, { feedback: { tone: "pending", message: NFCE_ERROR_MESSAGES.NFCE_UNCERTAIN } }))).toContain("Consultar resultado</button>");
+    expect(buttonDisabled(accountCard(issued, { feedback, busy: true }), "Consultando…")).toBe(true);
+    // Ação que deu certo, ou nenhuma ação: o botão continua guardado em "Detalhes".
+    expect(mainOf(accountCard(issued, { feedback: { tone: "success", message: "Nota de consumo nº 12 emitida." } }))).not.toContain("Consultar resultado</button>");
+    expect(mainOf(accountCard(issued))).not.toContain("Consultar resultado");
+    // Sem a consulta liberada (quem só consulta, ou o servidor não oferece) a frase aparece, mas não há botão a mostrar.
+    expect(accountCard(issued, { feedback, canWrite: false })).not.toContain("Consultar resultado</button>");
+    expect(accountCard(account({ ...issued, serverActions: { query: false, cancel: true } }), { feedback })).not.toContain("Consultar resultado</button>");
+  });
+
+  it("nota recusada: a frase da recusa não manda consultar, então 'Conferir a recusa na SEFAZ' continua em 'Detalhes'; emitir de novo continua na barra", () => {
+    const rejected = account({ state: "rejected", document: normalizeNoteDocument(rawDocument({ status: "rejected", rejectionMessage: "Rejeição sintética." })),
+      serverActions: { issue: true, query: true } });
+    const html = accountCard(rejected, { feedback: { tone: "danger", message: "A nota foi recusada: Rejeição sintética." } });
+    expect(mainOf(html)).not.toContain("Conferir a recusa na SEFAZ");
+    expect((html.match(/Conferir a recusa na SEFAZ<\/button>/g) ?? [])).toHaveLength(1);
+    expect(barButtons(html)).toEqual(["Emitir nota"]);
+    // Frase de erro que não fala em consultar (ex.: falha de rede ao cancelar sem incerteza) também deixa o botão guardado.
+    const issued = account({ state: "issued", document: normalizeNoteDocument(rawDocument()), serverActions: { query: true, cancel: true, download: true } });
+    expect(mainOf(accountCard(issued, { feedback: { tone: "danger", message: "Não foi possível cancelar agora. Nada mudou." } }))).not.toContain("Consultar resultado</button>");
+    // "Consulte de novo em alguns minutos" também pede a consulta.
+    expect(mainOf(accountCard(issued, { feedback: { tone: "pending", message: NFCE_ERROR_MESSAGES.QUERY_PENDING } }))).toContain("Consultar resultado</button>");
+  });
+
   it("sem prévia não há emissão: mostra o motivo da rota e pede para atualizar", () => {
     const html = accountCard(account({ preview: null }));
     expect(html).toContain("Não foi possível montar a prévia desta conta agora");
@@ -559,8 +651,8 @@ describe("cartão de consumo da reserva", () => {
     expect(html).toMatch(/data-size="large"[^>]*><i aria-hidden="true"><\/i>Emitida</);
     for (const absent of ["Há nota de teste", "Nota de teste", ">Teste<", "TESTE", 'data-test="true"', "sem valor fiscal", "não conta como nota emitida"])
       expect(html).not.toContain(absent);
-    // "Teste" só aparece em "Detalhes > Ambiente" quando a própria nota é de teste; aqui o ambiente é Produção.
-    expect(html).toContain("<dt>Ambiente</dt><dd>Produção</dd>");
+    // "Teste" só aparece em "Detalhes > Tipo" quando a própria nota é de teste; a nota de verdade não ganha linha de ambiente.
+    expect(html).not.toMatch(/<dt>Ambiente<\/dt>|<dt>Tipo<\/dt>|Produção/);
   });
 
   it("diz o que entra na nota de consumo (bar e frigobar do aplicativo) só com a nota de consumo ligada de verdade", () => {

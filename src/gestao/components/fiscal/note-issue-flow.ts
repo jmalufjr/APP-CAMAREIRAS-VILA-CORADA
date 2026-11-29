@@ -129,6 +129,20 @@ export async function issueConsumptionNote(transport: IssueTransport, input: {
   return { kind: "done", answered, issued: result.ok && (entry ? entry.document?.status === "issued" : true), feedback: accountActionFeedback(accountId, data, result), data };
 }
 
+/**
+ * Nota de consumo com CNPJ que a SEFAZ recusou: a frase da recusa ganha o caminho para a pessoa seguir. A SEFAZ
+ * pode não aceitar nota de consumo em nome de empresa (regra fiscal a confirmar com a contabilidade); repetir a
+ * mesma nota com o mesmo CNPJ só soma recusas.
+ */
+export const CNPJ_REJECTED_HINT = "Esta nota levava CNPJ: emita de novo sem CNPJ.";
+export function withCnpjRejectionHint<T extends IssueResult>(result: T, accountId: string, consumerDocument: string | null | undefined): T {
+  if (result.kind !== "done" || result.issued || result.feedback.tone !== "danger" || (consumerDocument ?? "").replace(/\D/g, "").length !== 14) return result;
+  // Só quando a conta ficou mesmo com a nota recusada: pedido negado por outro motivo (conta que já tem nota...) fica como veio.
+  const entry = result.data?.consumption.accounts.find(item => item.accountId === accountId);
+  if (entry?.state !== "rejected") return result;
+  return { ...result, feedback: { tone: "danger", message: `${result.feedback.message.trim()} ${CNPJ_REJECTED_HINT}` } };
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // O que a confirmação faz com o resultado
 // ---------------------------------------------------------------------------------------------------------------

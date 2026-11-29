@@ -4,7 +4,7 @@ import {
   consumptionFeedback, feedbackForState, normalizeNotePreview, type ConsumptionAccountPanel,
 } from "@/gestao/components/reservations/reservation-notes-model";
 import DefaultNoteIssueDialog, {
-  AccountChoiceContent, ConsumptionConfirmContent, LodgingConfirmContent, LookupCard, NoteIssueDialog, NotReadyContent, RecipientFields, ResultContent, paymentDay,
+  AccountChoiceContent, ConsumptionConfirmContent, LodgingConfirmContent, LookupCard, NoteIssueDialog, NotReadyContent, RecipientFields, ResultContent, lodgingContentSentences, paymentDay,
 } from "./note-issue-dialog";
 import { EMPTY_IDENTITY, LOOKUP_UNAVAILABLE_MESSAGE, checkIdentity, normalizeTaxIdLookup, type NoteIdentity, type TaxIdLookupState } from "./note-recipient";
 
@@ -98,13 +98,73 @@ describe("campo único 'CPF ou CNPJ na nota', igual nas duas notas", () => {
     expect(searching).toContain("Buscando os dados…");
     expect(searching).toContain('placeholder="Buscando o nome…"');
     expect(searching).not.toContain('role="alert"');
-    // Na nota de consumo o nome é opcional: nunca vira erro.
-    expect(fields("consumption", identity({ document: "11.222.333/0001-81" }))).not.toContain('role="alert"');
+    // Na nota de consumo com CPF o nome é opcional: nunca vira erro. Com CNPJ, o nome da empresa é obrigatório.
+    expect(fields("consumption", identity({ document: "529.982.247-25" }))).not.toContain('role="alert"');
+    const company = fields("consumption", identity({ document: "11.222.333/0001-81" }));
+    expect(company).toMatch(/role="alert">Com CNPJ, escreva o nome da empresa\. Ou apague o CNPJ\./);
+    expect(company).toMatch(/<label[^>]*>Nome na nota<\/label>/);
+    expect(company).not.toMatch(/Nome na nota <small>/);
   });
 
   it("trava os campos durante o envio", () => {
     expect((fields("lodging", COMPANY, undefined, true).match(/<input[^>]*disabled=""/g) ?? [])).toHaveLength(3);
     expect((fields("consumption", EMPTY_IDENTITY, undefined, true).match(/<input[^>]*disabled=""/g) ?? [])).toHaveLength(1);
+  });
+
+  it("O CASO DO ACOMPANHANTE: com CPF o nome do titular nunca entra sozinho; o cartão diz 'CPF válido.' e oferece o botão com o nome", () => {
+    const guest = done(CPF, { name: "Titular Sintético", source: "reserva", message: "CPF válido. Confira o nome." });
+    for (const kind of ["consumption", "lodging"] as const) {
+      const html = fields(kind, identity({ document: "529.982.247-25" }), guest);
+      expect(html).toMatch(/<label[^>]*>Nome na nota[^<]*(<small>\(opcional\)<\/small>)?<\/label><input[^>]*value=""/);
+      expect(html).toContain("<p>CPF válido.</p>");
+      expect(html).toContain(">Usar o nome do hóspede (Titular Sintético)</button>");
+      // Nunca em verde, nunca com o nome em destaque como se fosse o dono do CPF.
+      expect(html).not.toContain('data-tone="ok"');
+      expect(html).not.toContain("<strong>Titular Sintético</strong>");
+      expect(html).not.toContain("<dd>Titular Sintético</dd>");
+      // Depois de usar a sugestão, o botão some e o nome está no campo.
+      const used = fields(kind, identity({ document: "529.982.247-25", name: "Titular Sintético", nameFromLookup: true }), guest);
+      expect(used).toContain('value="Titular Sintético"');
+      expect(used).not.toContain("Usar o nome do hóspede");
+    }
+    // Nota de consumo: o nome é opcional, então não há erro; nota de hospedagem: o nome continua obrigatório.
+    expect(fields("consumption", identity({ document: "529.982.247-25" }), guest)).not.toContain('role="alert"');
+    expect(fields("lodging", identity({ document: "529.982.247-25" }), guest)).toMatch(/role="alert">Informe o nome de quem recebe a nota\./);
+  });
+
+  it("na nota de consumo com CPF as frases da consulta não mandam preencher o nome; com CNPJ, e na de hospedagem, continuam pedindo", () => {
+    const cpfDown: TaxIdLookupState = { status: "unavailable", digits: CPF, message: LOOKUP_UNAVAILABLE_MESSAGE };
+    const consumption = fields("consumption", identity({ document: "529.982.247-25" }), cpfDown);
+    expect(consumption).toContain("Não foi possível buscar os dados agora. Confira o nome, se quiser incluir.");
+    expect(consumption).not.toContain("Preencha o nome");
+    const cnpjDown: TaxIdLookupState = { status: "unavailable", digits: CNPJ, message: LOOKUP_UNAVAILABLE_MESSAGE };
+    expect(fields("consumption", identity({ document: "11.222.333/0001-81" }), cnpjDown)).toContain("Não foi possível buscar os dados agora. Preencha o nome e siga.");
+    expect(fields("lodging", identity({ document: "11.222.333/0001-81" }), cnpjDown)).toContain("Não foi possível buscar os dados agora. Preencha o nome e siga.");
+  });
+
+  it("razão social que não coube em 60 letras: a nota de consumo avisa abaixo do campo; nome com 1 letra é erro antes do clique", () => {
+    const cut = fields("consumption", identity({ document: "11.222.333/0001-81", name: "E".repeat(60), nameFromLookup: true, nameCut: true }));
+    expect(cut).toMatch(/aria-describedby="[^"]*-name-cut"/);
+    expect(cut).toContain("Na nota de consumo cabem 60 letras; ajuste o nome se precisar.");
+    expect(fields("consumption", identity({ document: "11.222.333/0001-81", name: "Empresa Sintética Ltda", nameFromLookup: true }))).not.toContain("cabem 60 letras");
+    // A nota de hospedagem aceita 150 letras: nunca mostra o aviso.
+    expect(fields("lodging", identity({ document: "11.222.333/0001-81", name: "E".repeat(60), nameCut: true }))).not.toContain("cabem 60 letras");
+    const short = fields("consumption", identity({ document: "529.982.247-25", name: "J" }));
+    expect(short).toMatch(/role="alert">Confira o nome do cliente: escreva pelo menos 2 letras, ou deixe o nome em branco\./);
+    expect(short).toMatch(/<input[^>]*maxLength="60"[^>]*aria-invalid="true"/);
+  });
+
+  it("nota de consumo com CNPJ avisa, antes do envio, em uma frase curta; com CPF e na nota de hospedagem não há aviso", () => {
+    const html = fields("consumption", COMPANY);
+    expect(html).toMatch(/role="note">Nota de consumo para empresa: se a SEFAZ recusar, emita sem CNPJ\.<\/p>/);
+    expect(html).not.toContain('role="alert"');
+    // A confirmação mostra o mesmo aviso.
+    expect(consumptionConfirm({ identity: COMPANY })).toContain("Nota de consumo para empresa: se a SEFAZ recusar, emita sem CNPJ.");
+    expect(fields("consumption", identity({ document: "529.982.247-25" }))).not.toContain("Nota de consumo para empresa");
+    expect(fields("lodging", COMPANY)).not.toContain("Nota de consumo para empresa");
+    // CNPJ ainda pela metade ou inválido: o aviso espera o número valer.
+    expect(fields("consumption", identity({ document: "11.222.333/0001" }))).not.toContain("Nota de consumo para empresa");
+    expect(fields("consumption", identity({ document: "11.222.333/0001-82" }))).not.toContain("Nota de consumo para empresa");
   });
 });
 
@@ -130,8 +190,30 @@ describe("cartãozinho com o resultado da consulta", () => {
     expect(html).toContain("Atenção: este CNPJ não está ativo na Receita.");
   });
 
-  it("CPF: nome do hóspede da reserva quando veio, ou só a frase; consulta fora do ar mostra a frase e pronto", () => {
-    expect(card(done(CPF, { name: "Hóspede Sintético", source: "reserva", message: "CPF válido. Confira o nome." }))).toMatch(/<strong>Hóspede Sintético<\/strong><p>CPF válido\. Confira o nome\.<\/p>/);
+  it("CPF: o cartão diz 'CPF válido.' em tom neutro; o hóspede da reserva só aparece no botão de sugestão", () => {
+    // O que a rota devolve para QUALQUER CPF válido: o titular da reserva, com a frase "CPF válido. Confira o nome."
+    const guest = done(CPF, { name: "Titular Sintético", source: "reserva", message: "CPF válido. Confira o nome." });
+    const html = card(guest);
+    expect(html).toContain('data-tone="muted"');
+    expect(html).not.toContain('data-tone="ok"');
+    expect(html).not.toContain("<strong>");
+    expect(html).toContain("<p>CPF válido.</p>");
+    expect(html).not.toContain("Titular Sintético");
+    // Sem ter onde aplicar (cartão solto), não há botão.
+    expect(html).not.toContain("<button");
+    // Com o campo do nome vazio ou com outro nome, oferece o botão; com o nome sugerido já no campo, não.
+    const offered = (currentName: string, kind: "lodging" | "consumption" = "consumption", busy = false) =>
+      plain(renderToStaticMarkup(<LookupCard lookup={guest} kind={kind} currentName={currentName} busy={busy} onUseName={nothing}/>));
+    expect(offered("")).toMatch(/<button type="button" class="[^"]*">Usar o nome do hóspede \(Titular Sintético\)<\/button>/);
+    expect(offered("Acompanhante Sintético")).toContain("Usar o nome do hóspede (Titular Sintético)");
+    expect(offered("Titular Sintético")).not.toContain("<button");
+    expect(offered(" Titular Sintético ", "lodging")).not.toContain("<button");
+    expect(offered("", "consumption", true)).toMatch(/<button[^>]*disabled=""[^>]*>Usar o nome do hóspede/);
+    // Razão social da Receita nunca vira sugestão com botão.
+    expect(plain(renderToStaticMarkup(<LookupCard lookup={done(CNPJ, { name: "Empresa Sintética Ltda", source: "receita" })} kind="consumption" onUseName={nothing}/>))).not.toContain("<button");
+  });
+
+  it("CPF sem nome: só a frase; consulta fora do ar mostra a frase e pronto", () => {
     const bare = card(done(CPF, { message: "CPF válido. Confira o nome." }));
     expect(bare).toContain('data-tone="muted"');
     expect(bare).not.toContain("<strong>");
@@ -173,26 +255,34 @@ describe("confirmação da nota de hospedagem", () => {
   });
 
   it("diz quanto de consumo fica fora da nota", () => {
+    // Duas frases curtas, cada uma no seu parágrafo: o que entra e o que fica de fora.
     const outside = lodgingConfirm({ consumptionOutsideCents: 8450 });
-    expect(outside).toContain("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. O consumo do bar e do frigobar com nota própria (R$ 84,50, com a taxa de serviço) fica fora desta nota: "
-      + "os produtos saem na nota de consumo de cada conta, que mostra como a taxa de serviço foi tratada.");
+    expect(outside).toMatch(/<p class="[^"]*">Entra nesta nota: diárias e extras lançados na reserva\.<\/p><p class="[^"]*">Fica de fora: bar e frigobar do aplicativo \(R\$ 84,50, com a taxa de serviço\), que saem na nota de consumo\.<\/p>/);
     // Nota só de hospedagem que leva algum consumo dentro (lançado ou ajustado à mão): a confirmação diz isso.
     const carried = lodgingConfirm({ carriesConsumption: true, consumptionOutsideCents: 8450 });
-    expect(carried).toContain("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + o consumo que sai nesta nota (lançado ou ajustado à mão na reserva, ou de conta sem nota de consumo).");
-    expect(carried).toContain("fica fora desta nota");
-    expect(lodgingConfirm({ carriesConsumption: true, consumptionOutsideCents: 0 })).not.toContain("fica fora desta nota");
-    expect(lodgingConfirm({ consumptionOutsideCents: 0 })).not.toContain("fica fora desta nota");
+    expect(carried).toContain("Entra nesta nota: diárias, extras e o consumo sem nota própria (lançado ou ajustado à mão).");
+    expect(carried).toContain("Fica de fora: bar e frigobar do aplicativo (R$ 84,50, com a taxa de serviço)");
+    expect(lodgingConfirm({ carriesConsumption: true, consumptionOutsideCents: 0 })).not.toContain("Fica de fora");
+    expect(lodgingConfirm({ consumptionOutsideCents: 0 })).not.toContain("Fica de fora");
     // Enquanto a nota de consumo de verdade não está ligada, a nota de hospedagem leva o consumo junto.
     const total = lodgingConfirm({ includesConsumption: true, consumptionOutsideCents: 8450 });
-    expect(total).toContain("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + consumo da estadia.");
-    expect(total).not.toContain("fica fora desta nota");
+    expect(total).toContain("Entra nesta nota: diárias, extras e o consumo da estadia.");
+    expect(total).not.toContain("Fica de fora");
+    // Frases curtas e sem jargão: nenhuma passa de 110 letras, e a frase comprida de antes não volta.
+    for (const input of [{ includesConsumption: false, carriesConsumption: false, consumptionOutsideCents: 8450 }, { includesConsumption: false, carriesConsumption: true, consumptionOutsideCents: 1234567 },
+      { includesConsumption: true, carriesConsumption: false, consumptionOutsideCents: null }]) {
+      for (const sentence of lodgingContentSentences(input)) {
+        expect(sentence.length, sentence).toBeLessThanOrEqual(110);
+        expect(sentence).not.toMatch(/nota própria \(R\$|como a taxa de serviço foi tratada|quarto|scope|NFS-e|NFC-e/);
+      }
+    }
   });
 
   it("mostra Hospedagem, Extras e Valor da nota antes de a pessoa confirmar", () => {
     const html = lodgingConfirm({ amountCents: 110000, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false } });
     expect(html).toContain('aria-label="O que compõe o valor da nota"');
     expect(html).toMatch(/<dt>Hospedagem<\/dt><dd>R\$ 950,00<\/dd>.*<dt>Extras<\/dt><dd>R\$ 150,00<\/dd>.*<div data-total="true"><dt>Valor da nota<\/dt><dd>R\$ 1\.100,00<\/dd>/);
-    expect(html).toContain("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva.");
+    expect(html).toContain("Entra nesta nota: diárias e extras lançados na reserva.");
     // Consumo lançado à mão: linha própria, e o total continua sendo o valor confirmado.
     const carried = lodgingConfirm({ amountCents: 114000, carriesConsumption: true, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false } });
     expect(carried).toMatch(/<dt>Consumo que sai nesta nota<\/dt><dd>R\$ 40,00<\/dd>.*<dt>Valor da nota<\/dt><dd>R\$ 1\.140,00<\/dd>/);

@@ -8,9 +8,12 @@
  *  - número incompleto ou inválido nunca é enviado: o botão de emitir fica desabilitado;
  *  - a consulta só ajuda a preencher o nome. Se ela falhar ou demorar, a pessoa digita o nome e segue: a emissão
  *    nunca depende dela;
- *  - o nome que a consulta trouxe só entra no campo enquanto a pessoa não digitou um nome por conta própria.
+ *  - o nome que a consulta trouxe só entra no campo enquanto a pessoa não digitou um nome por conta própria;
+ *  - não existe consulta de nome por CPF: com CPF, o nome que vem é o do hóspede da reserva. Ele nunca entra sozinho
+ *    no campo (o CPF pode ser de outra pessoa): fica como sugestão, com o botão "Usar o nome do hóspede (...)".
  */
-import { formatTaxId as formatTaxIdDigits, isValidTaxId, onlyDigits, type TaxIdKind } from "@/gestao/lib/integrations/fiscal/tax-id";
+import { fiscalText } from "@/gestao/lib/integrations/fiscal/nfce/text";
+import { formatTaxId as formatTaxIdDigits, isValidTaxId, maskTaxId as hideTaxId, onlyDigits, type TaxIdKind } from "@/gestao/lib/integrations/fiscal/tax-id";
 
 export type { TaxIdKind };
 export const TAX_ID_KIND_LABELS: Record<TaxIdKind, string> = { cpf: "CPF", cnpj: "CNPJ" };
@@ -40,7 +43,26 @@ export type TaxIdReading =
   | { status: "invalid"; digits: string; kind: TaxIdKind; message: string }
   | { status: "valid"; digits: string; kind: TaxIdKind };
 
+/**
+ * Onde o cursor fica depois que a máscara é reaplicada: logo depois do mesmo número de antes. digitsBefore é a
+ * quantidade de números à esquerda do cursor no que a pessoa acabou de digitar (ver digitsBeforeCaret).
+ */
+export function caretAfterDigits(masked: string, digitsBefore: number): number {
+  if (digitsBefore <= 0) return 0;
+  let seen = 0;
+  for (let index = 0; index < masked.length; index += 1) {
+    if (masked[index] >= "0" && masked[index] <= "9" && (seen += 1) === digitsBefore) return index + 1;
+  }
+  return masked.length;
+}
+/** Quantos números (dos 14 que cabem) estão à esquerda do cursor no texto digitado; null quando o navegador não informa o cursor. */
+export function digitsBeforeCaret(raw: string, caret: number | null | undefined): number | null {
+  return typeof caret === "number" && caret >= 0 ? Math.min(14, onlyDigits(raw.slice(0, caret)).length) : null;
+}
+
 export const TAX_ID_INCOMPLETE_MESSAGE = "Faltam números: CPF tem 11 e CNPJ tem 14.";
+/** 11 números que não fecham um CPF, com a pessoa ainda no campo: pode ser um CPF errado ou um CNPJ pela metade. */
+export const TAX_ID_MAYBE_CNPJ_MESSAGE = "CPF inválido. Se for CNPJ, continue digitando.";
 /** Lê o que está no campo. Só confere os dígitos quando o número está completo (11 ou 14). */
 export function readTaxId(input: string): TaxIdReading {
   const digits = taxIdDigits(input);
@@ -62,11 +84,26 @@ export type NoteIdentity = {
   name: string;
   email: string;
   /** O nome veio da consulta e a pessoa ainda não mexeu nele: uma consulta nova pode trocá-lo. */ nameFromLookup?: boolean;
+  /** O nome da consulta não coube inteiro (na nota de consumo cabem 60 letras): a tela avisa até a pessoa mexer no nome. */ nameCut?: boolean;
 };
 export const EMPTY_IDENTITY: NoteIdentity = { document: "", name: "", email: "" };
-/** Nota de consumo: o nome é opcional e cabe em 60 letras. Nota de hospedagem: obrigatório com CPF ou CNPJ, até 150. */
+/** Nota de consumo: o nome cabe em 60 letras e só é obrigatório com CNPJ. Nota de hospedagem: obrigatório com CPF ou CNPJ, até 150. */
 export const NAME_MAX = { lodging: 150, consumption: 60 } as const;
 export type IdentityNoteKind = keyof typeof NAME_MAX;
+/** A mesma frase da rota da nota de consumo, para o erro aparecer antes do clique. */
+export const CONSUMPTION_NAME_TOO_SHORT = "Confira o nome do cliente: escreva pelo menos 2 letras, ou deixe o nome em branco.";
+export const NAME_CUT_MESSAGE = "Na nota de consumo cabem 60 letras; ajuste o nome se precisar.";
+/**
+ * Nota de consumo com CNPJ: a tela avisa antes do envio. A SEFAZ pode não aceitar nota de consumo em nome de
+ * empresa (regra fiscal a confirmar com a contabilidade); recusa não emite nada, e a pessoa pode emitir de outro jeito.
+ */
+export const CONSUMPTION_CNPJ_NOTICE = "Nota de consumo para empresa: se a SEFAZ recusar, emita sem CNPJ.";
+/** A mesma frase da rota da nota de consumo (nfce-consumer.ts): com CNPJ, o nome da empresa é obrigatório. */
+export const CONSUMPTION_CNPJ_NAME_REQUIRED = "Com CNPJ, escreva o nome da empresa. Ou apague o CNPJ.";
+/** O nome é obrigatório nesta nota? Hospedagem: sempre que houver documento. Consumo: só com CNPJ. */
+export function nameRequired(kind: IdentityNoteKind, documentKind: TaxIdKind | null | undefined): boolean {
+  return !!documentKind && (kind === "lodging" || documentKind === "cnpj");
+}
 
 const cleanText = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
 
@@ -79,9 +116,21 @@ export const UNIDENTIFIED_TARGET = "sem identificação";
 export const PENDING_TARGET = "quem você informar abaixo";
 /** "Empresa Sintética Ltda (CNPJ 11.222.333/0001-81)", "CPF 529.982.247-25" ou "sem identificação". */
 export function noteTargetLabel(document: string | null | undefined, name?: string | null): string {
+  return targetLabel(document, name, maskTaxId);
+}
+/**
+ * O mesmo rótulo com o documento mostrado em parte ("Hóspede Sintético (CPF ***.982.247-**)"): é como os dois
+ * cartões da reserva mostram quem recebeu uma nota já enviada, para o mesmo cliente aparecer igual nas duas notas.
+ */
+export function maskedNoteTargetLabel(document: string | null | undefined, name?: string | null): string {
+  return targetLabel(document, name, hideTaxId);
+}
+/** Linha curta que explica por que o documento aparece com asteriscos. */
+export const MASKED_DOCUMENT_NOTE = "Documento mostrado em parte, por segurança.";
+function targetLabel(document: string | null | undefined, name: string | null | undefined, show: (digits: string) => string): string {
   const reading = readTaxId(document ?? "");
   if (reading.status !== "valid") return UNIDENTIFIED_TARGET;
-  const labelled = `${TAX_ID_KIND_LABELS[reading.kind]} ${maskTaxId(reading.digits)}`;
+  const labelled = `${TAX_ID_KIND_LABELS[reading.kind]} ${show(reading.digits)}`;
   const clean = name ? cleanText(name) : "";
   return clean ? `${clean} (${labelled})` : labelled;
 }
@@ -104,9 +153,26 @@ export function checkIdentity(kind: IdentityNoteKind, identity: NoteIdentity, se
   const email = kind === "lodging" ? identity.email.trim() : "";
   const target = noteTargetLabel(reading.digits, name);
   if (kind === "lodging" && name.length < 2) return { ok: false, field: "name", message: "Informe o nome de quem recebe a nota.", target };
+  if (kind === "consumption" && reading.kind === "cnpj" && !name) return { ok: false, field: "name", message: CONSUMPTION_CNPJ_NAME_REQUIRED, target };
   if (name.length > NAME_MAX[kind]) return { ok: false, field: "name", message: `O nome pode ter no máximo ${NAME_MAX[kind]} letras.`, target };
+  // Nota de consumo: o nome é opcional, mas, se vier, precisa de 2 letras do jeito que sai na nota (a rota recusa menos que isso).
+  if (kind === "consumption" && name && fiscalText(name, NAME_MAX.consumption).length < 2) return { ok: false, field: "name", message: CONSUMPTION_NAME_TOO_SHORT, target };
   if (email && (email.length > 80 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return { ok: false, field: "email", message: "Confira o e-mail ou deixe em branco.", target };
   return { ok: true, document: reading.digits, kind: reading.kind, name: name || null, email: email || null, target };
+}
+
+export const UNIDENTIFIED_HELP = "Em branco, a nota sai sem identificação.";
+/**
+ * A frase logo abaixo do campo do CPF ou CNPJ, e se ela é um erro. typing = a pessoa ainda está no campo, digitando.
+ * Quem digita um CNPJ passa pelos 11 números: enquanto digita, 11 números que não fecham um CPF ainda não são erro
+ * (sem vermelho), mas a frase já diz as duas coisas: que o número não fecha um CPF e que um CNPJ continua.
+ */
+export function documentFieldMessage(reading: TaxIdReading, check: IdentityCheck, typing: boolean): { error: string | null; help: string | null; warn: boolean } {
+  const maybeCnpj = reading.status === "invalid" && reading.kind === "cpf" && typing;
+  const error = !check.ok && check.field === "document" && reading.status !== "incomplete" && !maybeCnpj ? check.message : null;
+  const help = error ?? (maybeCnpj ? TAX_ID_MAYBE_CNPJ_MESSAGE : reading.status === "incomplete" ? reading.message : reading.status === "empty" ? UNIDENTIFIED_HELP : null);
+  // warn = aviso em tom de alerta já enquanto digita: o número não fecha um CPF, mas ainda pode virar CNPJ.
+  return { error, help, warn: maybeCnpj };
 }
 
 /** A pessoa mexeu no campo do CPF ou CNPJ: aplica a máscara e solta o nome que tinha vindo da consulta anterior. */
@@ -114,21 +180,44 @@ export function changeIdentityDocument(identity: NoteIdentity, input: string): N
   const document = maskTaxId(input);
   if (!document) return EMPTY_IDENTITY;
   if (taxIdDigits(document) === taxIdDigits(identity.document)) return { ...identity, document };
-  return identity.nameFromLookup ? { ...identity, document, name: "", nameFromLookup: false } : { ...identity, document };
+  return identity.nameFromLookup ? { ...identity, document, name: "", nameFromLookup: false, nameCut: false } : { ...identity, document };
 }
-export const changeIdentityName = (identity: NoteIdentity, name: string): NoteIdentity => ({ ...identity, name, nameFromLookup: false });
+export const changeIdentityName = (identity: NoteIdentity, name: string): NoteIdentity => ({ ...identity, name, nameFromLookup: false, nameCut: false });
 export const changeIdentityEmail = (identity: NoteIdentity, email: string): NoteIdentity => ({ ...identity, email });
+
+/** O nome da consulta entra no campo, no tamanho que ele aceita; se precisou ser cortado, a tela avisa. */
+function withLookupName(kind: IdentityNoteKind, identity: NoteIdentity, name: string): NoteIdentity {
+  const fitted = name.slice(0, NAME_MAX[kind]).trim();
+  const next: NoteIdentity = { ...identity, name: fitted, nameFromLookup: true };
+  if (fitted.length < name.length) next.nameCut = true; else delete next.nameCut;
+  return next;
+}
+/**
+ * O nome que a consulta trouxe é só uma sugestão (não entra sozinho no campo)? Vale para o nome do hóspede da
+ * reserva, nas duas notas: não existe consulta de nome por CPF, o CPF pode ser de outra pessoa (o acompanhante que
+ * paga a conta) e a nota não se corrige depois de emitida. Só a razão social da Receita (CNPJ) preenche sozinha.
+ */
+export function lookupNameIsSuggestionOnly(result: Pick<TaxIdLookup, "source">): boolean {
+  return result.source === "reserva";
+}
 
 /**
  * A consulta respondeu: o nome entra no campo "Nome na nota" quando ele está vazio ou ainda é o da consulta
  * anterior. Nome digitado pela pessoa nunca é trocado. Resposta de outro número (a pessoa continuou digitando) é ignorada.
+ * Nome que é só sugestão (ver lookupNameIsSuggestionOnly) não entra: a pessoa usa o botão do cartão, se quiser.
  */
 export function applyLookupToIdentity(kind: IdentityNoteKind, identity: NoteIdentity, digits: string, result: TaxIdLookup): NoteIdentity {
   if (taxIdDigits(identity.document) !== digits || !result.valid) return identity;
-  const next = { ...identity };
-  if (result.name && (!identity.name.trim() || identity.nameFromLookup)) { next.name = result.name.slice(0, NAME_MAX[kind]); next.nameFromLookup = true; }
+  let next = { ...identity };
+  if (result.name && !lookupNameIsSuggestionOnly(result) && (!identity.name.trim() || identity.nameFromLookup)) next = withLookupName(kind, next, result.name);
   if (kind === "lodging" && result.email && !identity.email.trim()) next.email = result.email;
   return next;
+}
+
+/** Botão "Usar o nome do hóspede (...)" do cartão da consulta: o nome sugerido entra no campo, no lugar do que estiver lá. */
+export function applySuggestedName(kind: IdentityNoteKind, identity: NoteIdentity, state: TaxIdLookupState): NoteIdentity {
+  if (state.status !== "done" || !state.result.valid || !state.result.name || taxIdDigits(identity.document) !== state.digits) return identity;
+  return withLookupName(kind, identity, state.result.name);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -239,22 +328,41 @@ export function lookupInvalidMessage(state: TaxIdLookupState): string | null {
 }
 
 export type LookupCardView = {
-  /** ok = verde; warn = amarelo (situação diferente de ativa); muted = sem dados (consulta fora do ar, CPF sem nome). */
+  /**
+   * ok = verde (dados da empresa na Receita); warn = amarelo (situação diferente de ativa); muted = neutro (consulta
+   * fora do ar, CPF sem nome, ou nome que veio da reserva e não do documento).
+   */
   tone: "loading" | "ok" | "warn" | "muted";
-  /** Nome ou razão social. */ title: string | null;
+  /** Razão social que a Receita devolveu para o CNPJ. Nunca o hóspede da reserva: esse vai em suggestion. */ title: string | null;
   lines: { label: string; value: string }[];
   /** "Situação: Ativa" */ status: string | null;
   message: string | null;
+  /** Nome que NÃO veio do documento (hóspede da reserva): aparece só no botão de sugestão, nunca como resultado do CPF. */
+  suggestion: { name: string; button: string } | null;
 };
 const sentenceCase = (value: string) => value.charAt(0).toLocaleUpperCase("pt-BR") + value.slice(1).toLocaleLowerCase("pt-BR");
-/** O cartãozinho com o resultado da consulta; null quando não há o que mostrar. */
-export function lookupCardView(state: TaxIdLookupState): LookupCardView | null {
+/** Onde o nome é opcional (nota de consumo com CPF), as frases da consulta não mandam preencher o nome. */
+const optionalNameMessage = (message: string) => message.replace(/\s*Preencha o nome(?: e siga)?\.\s*$/, " Confira o nome, se quiser incluir.").trim();
+/** Com CPF, o cartão só diz isto: não existe consulta de nome por CPF. */
+export const CPF_VALID_MESSAGE = "CPF válido.";
+/** Texto do botão que põe o nome do hóspede da reserva no campo. */
+export const guestNameButtonLabel = (name: string) => `Usar o nome do hóspede (${name})`;
+/** O cartãozinho com o resultado da consulta; null quando não há o que mostrar. kind = a nota que está sendo emitida. */
+export function lookupCardView(state: TaxIdLookupState, kind: IdentityNoteKind = "lodging"): LookupCardView | null {
   if (state.status === "idle") return null;
-  if (state.status === "loading") return { tone: "loading", title: null, lines: [], status: null, message: "Buscando os dados…" };
-  if (state.status === "unavailable") return { tone: "muted", title: null, lines: [], status: null, message: state.message };
+  const optional = !nameRequired(kind, state.digits.length === 14 ? "cnpj" : "cpf");
+  const phrase = (message: string) => optional ? optionalNameMessage(message) : message;
+  if (state.status === "loading") return { tone: "loading", title: null, lines: [], status: null, message: "Buscando os dados…", suggestion: null };
+  if (state.status === "unavailable") return { tone: "muted", title: null, lines: [], status: null, message: phrase(state.message), suggestion: null };
   const { result } = state;
   // Número que a consulta recusou: o erro aparece junto do campo, não aqui.
   if (!result.valid) return null;
+  // CPF: não existe consulta de nome. O cartão diz só "CPF válido.", em tom neutro e sem título; o titular da
+  // reserva, quando veio, aparece só como sugestão, no botão, para nunca parecer que é o dono do CPF.
+  if (state.digits.length === 11) {
+    const guest = result.source === "reserva" && result.name ? result.name : null;
+    return { tone: "muted", title: null, lines: [], status: null, message: CPF_VALID_MESSAGE, suggestion: guest ? { name: guest, button: guestNameButtonLabel(guest) } : null };
+  }
   const place = [result.city, result.state].filter(Boolean).join("/");
   const lines = [
     ...(result.tradeName && result.tradeName.toLocaleLowerCase("pt-BR") !== (result.name ?? "").toLocaleLowerCase("pt-BR") ? [{ label: "Nome fantasia", value: result.tradeName }] : []),
@@ -262,5 +370,5 @@ export function lookupCardView(state: TaxIdLookupState): LookupCardView | null {
   ];
   const status = result.registrationStatus ? `Situação: ${sentenceCase(result.registrationStatus)}` : null;
   const tone = result.registrationOk === false ? "warn" : result.name ? "ok" : "muted";
-  return { tone, title: result.name, lines, status, message: result.message };
+  return { tone, title: result.name, lines, status, message: phrase(result.message), suggestion: null };
 }

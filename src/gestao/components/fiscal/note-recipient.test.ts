@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseNfceConsumer } from "@/gestao/lib/integrations/fiscal/nfce-consumer";
 import {
-  EMPTY_IDENTITY, LOOKUP_DELAY_MS, LOOKUP_UNAVAILABLE_MESSAGE, applyLookupToIdentity, changeIdentityDocument, changeIdentityEmail, changeIdentityName, checkIdentity,
-  createTaxIdLookupScheduler, formatTaxId, identityFromSaved, lookupCardView, lookupInvalidMessage, lookupStateFor, maskTaxId, normalizeTaxIdLookup, noteTargetLabel,
-  readTaxId, taxIdDigits,
+  EMPTY_IDENTITY, LOOKUP_DELAY_MS, LOOKUP_UNAVAILABLE_MESSAGE, applyLookupToIdentity, applySuggestedName, caretAfterDigits, changeIdentityDocument, changeIdentityEmail,
+  changeIdentityName, checkIdentity, createTaxIdLookupScheduler, digitsBeforeCaret, documentFieldMessage, formatTaxId, identityFromSaved, lookupCardView, lookupInvalidMessage,
+  lookupNameIsSuggestionOnly, lookupStateFor, maskTaxId, nameRequired, normalizeTaxIdLookup, noteTargetLabel, readTaxId, taxIdDigits,
   type NoteIdentity, type TaxIdLookup, type TaxIdLookupSettled,
 } from "./note-recipient";
 
@@ -94,6 +95,29 @@ describe("quem recebe a nota", () => {
     expect(checkIdentity("consumption", identity({ document: "529.982.247-25", name: "N".repeat(61) }))).toMatchObject({ ok: false, field: "name", message: "O nome pode ter no máximo 60 letras." });
   });
 
+  it("nota de consumo com CNPJ: o nome da empresa é obrigatório, com a mesma frase da rota; com CPF continua opcional", () => {
+    const refused = { ok: false, field: "name", message: "Com CNPJ, escreva o nome da empresa. Ou apague o CNPJ." };
+    for (const name of ["", "   "]) expect(checkIdentity("consumption", identity({ document: "11.222.333/0001-81", name })), name).toMatchObject(refused);
+    expect(() => parseNfceConsumer({ consumerDocument: CNPJ })).toThrowError(expect.objectContaining({ detail: { text: refused.message } }));
+    expect(checkIdentity("consumption", identity({ document: "529.982.247-25" }))).toMatchObject({ ok: true, name: null });
+    expect(nameRequired("consumption", "cnpj")).toBe(true);
+    expect(nameRequired("consumption", "cpf")).toBe(false);
+    expect(nameRequired("lodging", "cpf")).toBe(true);
+    expect(nameRequired("lodging", null)).toBe(false);
+  });
+
+  it("nota de consumo: nome com 1 letra, ou que fica vazio do jeito que sai na nota, é recusado na tela com a mesma frase da rota", () => {
+    const refused = { ok: false, field: "name", message: "Confira o nome do cliente: escreva pelo menos 2 letras, ou deixe o nome em branco." };
+    // 1 letra; e letras que a nota não aceita (somem na limpeza): a rota responderia 400 CONSUMER_INVALID depois do clique.
+    for (const name of ["J", " J ", "日本", "🙂🙂🙂", "中 A"]) expect(checkIdentity("consumption", identity({ document: "529.982.247-25", name })), name).toMatchObject(refused);
+    // A frase é a mesma que parseNfceConsumer usa.
+    expect(() => parseNfceConsumer({ consumerDocument: CPF, consumerName: "J" })).toThrowError(expect.objectContaining({ detail: { text: refused.message } }));
+    expect(() => parseNfceConsumer({ consumerDocument: CPF, consumerName: "日本" })).toThrowError(expect.objectContaining({ detail: { text: refused.message } }));
+    // 2 letras bastam, com acento; em branco continua valendo (o nome é opcional); a nota de hospedagem segue com a frase dela.
+    for (const name of ["Jô", "Zé", "", "   "]) expect(checkIdentity("consumption", identity({ document: "529.982.247-25", name })), name).toMatchObject({ ok: true });
+    expect(checkIdentity("lodging", identity({ document: "529.982.247-25", name: "J" }))).toMatchObject({ ok: false, field: "name", message: "Informe o nome de quem recebe a nota." });
+  });
+
   it("nota de hospedagem: com CPF ou CNPJ o nome é obrigatório; o e-mail é opcional e precisa ter formato de e-mail", () => {
     expect(checkIdentity("lodging", identity({ document: "11.222.333/0001-81" }))).toMatchObject({ ok: false, field: "name", message: "Informe o nome de quem recebe a nota.", target: "CNPJ 11.222.333/0001-81" });
     expect(checkIdentity("lodging", identity({ document: "11.222.333/0001-81", name: "Empresa Sintética Ltda", email: " financeiro@exemplo.test " })))
@@ -140,6 +164,15 @@ describe("o que acontece enquanto a pessoa digita", () => {
     const consumption = applyLookupToIdentity("consumption", identity({ document: "11.222.333/0001-81" }), CNPJ, long);
     expect(consumption.name).toHaveLength(60);
     expect(consumption.email).toBe("");
+    // O corte fica marcado para a tela avisar, e a marca sai quando a pessoa mexe no nome ou troca o número.
+    expect(consumption.nameCut).toBe(true);
+    expect(changeIdentityName(consumption, "Empresa Sintética").nameCut).toBe(false);
+    expect(changeIdentityDocument(consumption, "11.222.333/0001-8").nameCut).toBe(false);
+    // Nome que coube inteiro não marca nada; corte no meio de uma palavra não deixa espaço sobrando no fim.
+    expect(applyLookupToIdentity("consumption", identity({ document: "11.222.333/0001-81" }), CNPJ, lookup(CNPJ, { name: "Empresa Sintética Ltda" })).nameCut).toBeUndefined();
+    const spaced = applyLookupToIdentity("consumption", identity({ document: "11.222.333/0001-81" }), CNPJ, lookup(CNPJ, { name: `${"E".repeat(59)} SINTETICA LTDA` }));
+    expect(spaced).toMatchObject({ name: "E".repeat(59), nameCut: true });
+    expect(applyLookupToIdentity("lodging", identity({ document: "11.222.333/0001-81" }), CNPJ, long).nameCut).toBeUndefined();
     expect(applyLookupToIdentity("lodging", identity({ document: "11.222.333/0001-81" }), CNPJ, long)).toMatchObject({ name: "E".repeat(90), email: "contato@exemplo.test" });
     expect(applyLookupToIdentity("lodging", changeIdentityEmail(identity({ document: "11.222.333/0001-81" }), "meu@exemplo.test"), CNPJ, long).email).toBe("meu@exemplo.test");
   });
@@ -264,7 +297,7 @@ describe("o que a tela mostra com a consulta", () => {
     const active = lookupCardView({ status: "done", digits: CNPJ, result: lookup(CNPJ, { name: "Empresa Sintética Ltda", tradeName: "EMPRESA SINTÉTICA LTDA",
       registrationStatus: "ATIVA", registrationOk: true, city: "Cidade Exemplo", state: "CE" }) });
     // Nome fantasia igual à razão social não é repetido.
-    expect(active).toEqual({ tone: "ok", title: "Empresa Sintética Ltda", lines: [{ label: "Cidade", value: "Cidade Exemplo/CE" }], status: "Situação: Ativa", message: "Confira." });
+    expect(active).toEqual({ tone: "ok", title: "Empresa Sintética Ltda", lines: [{ label: "Cidade", value: "Cidade Exemplo/CE" }], status: "Situação: Ativa", message: "Confira.", suggestion: null });
     expect(lookupCardView({ status: "done", digits: CNPJ, result: lookup(CNPJ, { name: "Empresa Sintética Ltda", registrationStatus: "INAPTA", registrationOk: false }) }))
       .toMatchObject({ tone: "warn", status: "Situação: Inapta" });
     expect(lookupCardView({ status: "done", digits: CPF, result: lookup(CPF) })).toMatchObject({ tone: "muted", title: null, status: null });
@@ -273,5 +306,123 @@ describe("o que a tela mostra com a consulta", () => {
     expect(lookupCardView(refused)).toBeNull();
     expect(lookupInvalidMessage(refused)).toBe("CPF inválido. Confira os números.");
     expect(lookupInvalidMessage({ status: "loading", digits: CPF })).toBeNull();
+  });
+
+  it("CPF: o cartão diz só 'CPF válido.', em tom neutro e sem título; o titular da reserva vai só no botão de sugestão", () => {
+    // O que a rota devolve para QUALQUER CPF válido digitado na reserva: o hóspede titular, com a frase "CPF válido. Confira o nome."
+    const state = { status: "done" as const, digits: CPF, result: lookup(CPF, { name: "Titular Sintético", source: "reserva", message: "CPF válido. Confira o nome." }) };
+    for (const kind of ["lodging", "consumption"] as const) {
+      expect(lookupCardView(state, kind)).toEqual({ tone: "muted", title: null, lines: [], status: null, message: "CPF válido.",
+        suggestion: { name: "Titular Sintético", button: "Usar o nome do hóspede (Titular Sintético)" } });
+    }
+    // CPF sem hóspede na reserva: a mesma frase, sem sugestão.
+    expect(lookupCardView({ status: "done", digits: CPF, result: lookup(CPF, { message: "CPF válido. Preencha o nome." }) }, "lodging"))
+      .toEqual({ tone: "muted", title: null, lines: [], status: null, message: "CPF válido.", suggestion: null });
+    // Razão social da Receita continua em verde, como título, sem botão.
+    expect(lookupCardView({ status: "done", digits: CNPJ, result: lookup(CNPJ, { name: "Empresa Sintética Ltda", source: "receita" }) }, "consumption"))
+      .toMatchObject({ tone: "ok", title: "Empresa Sintética Ltda", suggestion: null });
+  });
+
+  it("na nota de consumo com CPF o nome é opcional: as frases da consulta não mandam preencher o nome", () => {
+    expect(lookupCardView({ status: "unavailable", digits: CPF, message: LOOKUP_UNAVAILABLE_MESSAGE }, "consumption")!.message)
+      .toBe("Não foi possível buscar os dados agora. Confira o nome, se quiser incluir.");
+    // Com CNPJ o nome da empresa é obrigatório também na nota de consumo, e na nota de hospedagem sempre: a frase fica como veio.
+    expect(lookupCardView({ status: "unavailable", digits: CNPJ, message: LOOKUP_UNAVAILABLE_MESSAGE }, "consumption")!.message).toBe(LOOKUP_UNAVAILABLE_MESSAGE);
+    expect(lookupCardView({ status: "unavailable", digits: CPF, message: LOOKUP_UNAVAILABLE_MESSAGE }, "lodging")!.message).toBe(LOOKUP_UNAVAILABLE_MESSAGE);
+    const notFound = "CNPJ válido, mas a empresa não foi encontrada na Receita. Preencha o nome e siga.";
+    expect(lookupCardView({ status: "done", digits: CNPJ, result: lookup(CNPJ, { message: notFound }) }, "consumption")!.message).toBe(notFound);
+  });
+});
+
+describe("nome do hóspede da reserva na nota com CPF", () => {
+  const guest = lookup(CPF, { name: "Titular Sintético", source: "reserva", message: "CPF válido. Confira o nome." });
+  const typed = identity({ document: "529.982.247-25" });
+
+  it("O CASO DO ACOMPANHANTE: nas duas notas o nome do titular NÃO entra sozinho no campo", () => {
+    expect(lookupNameIsSuggestionOnly(guest)).toBe(true);
+    const after = applyLookupToIdentity("consumption", typed, CPF, guest);
+    expect(after.name).toBe("");
+    // Na nota de consumo a nota sai só com o CPF; na de hospedagem o nome continua obrigatório e a pessoa decide.
+    expect(checkIdentity("consumption", after)).toEqual({ ok: true, document: CPF, kind: "cpf", name: null, email: null, target: "CPF 529.982.247-25" });
+    const lodging = applyLookupToIdentity("lodging", typed, CPF, guest);
+    expect(lodging.name).toBe("");
+    expect(checkIdentity("lodging", lodging)).toMatchObject({ ok: false, field: "name" });
+  });
+
+  it("o botão 'Usar o nome do hóspede' põe o nome sugerido no campo; se o CPF mudar depois, o nome sai", () => {
+    const state = { status: "done" as const, digits: CPF, result: guest };
+    for (const kind of ["consumption", "lodging"] as const) {
+      const used = applySuggestedName(kind, typed, state);
+      expect(used).toEqual({ document: "529.982.247-25", name: "Titular Sintético", email: "", nameFromLookup: true });
+      expect(changeIdentityDocument(used, "529.982.247-2")).toMatchObject({ name: "", nameFromLookup: false });
+    }
+    // O botão troca até um nome já digitado (a pessoa pediu); sugestão de outro número ou consulta sem nome não faz nada.
+    expect(applySuggestedName("consumption", changeIdentityName(typed, "Outro Nome"), state).name).toBe("Titular Sintético");
+    expect(applySuggestedName("consumption", identity({ document: "11.222.333/0001-81" }), state)).toEqual(identity({ document: "11.222.333/0001-81" }));
+    expect(applySuggestedName("consumption", typed, { status: "done", digits: CPF, result: lookup(CPF) })).toBe(typed);
+    expect(applySuggestedName("consumption", typed, { status: "loading", digits: CPF })).toBe(typed);
+  });
+
+  it("a razão social da Receita (CNPJ) continua entrando sozinha, nas duas notas", () => {
+    const company = lookup(CNPJ, { name: "Empresa Sintética Ltda", source: "receita" });
+    expect(lookupNameIsSuggestionOnly(company)).toBe(false);
+    for (const kind of ["consumption", "lodging"] as const) {
+      expect(applyLookupToIdentity(kind, identity({ document: "11.222.333/0001-81" }), CNPJ, company)).toMatchObject({ name: "Empresa Sintética Ltda", nameFromLookup: true });
+    }
+  });
+});
+
+describe("frase abaixo do campo do CPF ou CNPJ", () => {
+  const message = (document: string, typing: boolean) => {
+    const value = identity({ document });
+    return documentFieldMessage(readTaxId(document), checkIdentity("consumption", value), typing);
+  };
+
+  it("O CASO DO CPF COM UM NÚMERO ERRADO: ainda no campo, o aviso já aparece, em tom de alerta (não de erro), e diz que um CNPJ continua", () => {
+    expect(message("529.982.247-26", true)).toEqual({ error: null, help: "CPF inválido. Se for CNPJ, continue digitando.", warn: true });
+    // Saiu do campo: vira erro, com a frase de CPF inválido.
+    expect(message("529.982.247-26", false)).toEqual({ error: "CPF inválido. Confira os números. Se for CNPJ, continue digitando.",
+      help: "CPF inválido. Confira os números. Se for CNPJ, continue digitando.", warn: false });
+  });
+
+  it("vazio, incompleto e válido: sem erro, com a frase certa (ou nenhuma); CNPJ inválido é erro mesmo digitando", () => {
+    expect(message("", true)).toEqual({ error: null, help: "Em branco, a nota sai sem identificação.", warn: false });
+    expect(message("529.982", true)).toEqual({ error: null, help: "Faltam números: CPF tem 11 e CNPJ tem 14.", warn: false });
+    expect(message("529.982.247-25", true)).toEqual({ error: null, help: null, warn: false });
+    expect(message("11.222.333/0001-82", true)).toMatchObject({ error: "CNPJ inválido. Confira os números." });
+  });
+});
+
+describe("cursor do campo com máscara", () => {
+  it("O CASO DA CORREÇÃO NO MEIO: apagar o 3º número deixa o cursor no mesmo lugar, e o número digitado em seguida entra ali", () => {
+    // Campo com "529.982.247-25"; a pessoa apaga o "9" (3º número): o navegador entrega "52.982.247-25" com o cursor na posição 2.
+    const before = digitsBeforeCaret("52.982.247-25", 2);
+    expect(before).toBe(2);
+    const masked = maskTaxId("52.982.247-25");
+    expect(masked).toBe("529.822.472-5");
+    expect(caretAfterDigits(masked, before!)).toBe(2);
+    // Ela digita "9" ali: "529|9.822.472-5" volta a ser o CPF certo, com o cursor depois do número digitado.
+    const typed = "5299.822.472-5";
+    expect(maskTaxId(typed)).toBe("529.982.247-25");
+    expect(caretAfterDigits(maskTaxId(typed), digitsBeforeCaret(typed, 3)!)).toBe(3);
+  });
+
+  it("digitar e apagar no fim continua no fim; a pontuação que a máscara põe não segura o cursor", () => {
+    expect(caretAfterDigits(maskTaxId("5299"), digitsBeforeCaret("5299", 4)!)).toBe("529.9".length);
+    expect(caretAfterDigits(maskTaxId(CPF), digitsBeforeCaret(CPF, 11)!)).toBe("529.982.247-25".length);
+    // 12º número: a máscara muda de CPF para CNPJ e o cursor continua depois do último número.
+    expect(caretAfterDigits(maskTaxId("529.982.247-251"), digitsBeforeCaret("529.982.247-251", 15)!)).toBe("52.998.224/7251".length);
+    // Número digitado antes da pontuação: o cursor fica logo depois dele.
+    expect(caretAfterDigits("529.982.247-25", 3)).toBe(3);
+    expect(caretAfterDigits("529.982.247-25", 4)).toBe(5);
+    expect(caretAfterDigits("529.982.247-25", 0)).toBe(0);
+    expect(caretAfterDigits("529.982", 99)).toBe(7);
+  });
+
+  it("sem a posição do cursor (navegador que não informa) nada é reposicionado; números além de 14 não contam", () => {
+    expect(digitsBeforeCaret("529", null)).toBeNull();
+    expect(digitsBeforeCaret("529", undefined)).toBeNull();
+    expect(digitsBeforeCaret("a5b2c9", 4)).toBe(2);
+    expect(digitsBeforeCaret("1".repeat(20), 20)).toBe(14);
   });
 });

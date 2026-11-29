@@ -13,7 +13,7 @@ import { NoteIssueDialog, type NoteIssueOutcome } from "@/gestao/components/fisc
 import {
   IssueConfirmation, NoteBlockList, NoteFeedbackLine as Feedback, NoteIcon, NoteItemsTable, NoteLines, NoteStateBadge,
 } from "@/gestao/components/fiscal/note-pieces";
-import { noteTargetLabel } from "@/gestao/components/fiscal/note-recipient";
+import { MASKED_DOCUMENT_NOTE, maskedNoteTargetLabel, noteTargetLabel } from "@/gestao/components/fiscal/note-recipient";
 import {
   INCLUDED_IN_LODGING_STATE, TEST_NOTE_STATE, lodgingNoteDiffers, noteStateDescription, shownNoteState, testNoteContext,
   type LodgingExpectedAmounts, type ShownNoteState,
@@ -42,7 +42,6 @@ export { IssueConfirmation, NoteBlockList, NoteItemsTable, NoteStateBadge };
  * dela, quando a nota está "Aguardando resposta".
  */
 
-const sentenceCase = (value: string) => value.charAt(0).toLocaleUpperCase("pt-BR") + value.slice(1);
 /** Frase curta ao lado do botão de emitir: clicar abre a conferência, não envia nada. */
 export const ISSUE_HINT = "Você confere o valor e quem recebe antes de enviar.";
 /** Barra de ações de uma nota enviada e ainda sem resposta: a consulta está em destaque, logo acima. */
@@ -88,14 +87,24 @@ function IssuedIdentity({ facts, official, cancelled = false }: { facts: readonl
   </div>;
 }
 
-/** Nota enviada e ainda sem resposta: é o único caso em que "Consultar resultado" aparece em destaque. */
-function AwaitingAnswer({ busy, onQuery }: { busy: boolean; onQuery: () => void }) {
+/**
+ * "Consultar resultado" em destaque, fora de "Detalhes". Aparece em dois casos: nota enviada e ainda sem resposta
+ * (sem children) e logo depois de uma ação que terminou em aviso ou erro (children com a frase): as frases do
+ * sistema mandam usar este botão, então ele tem de estar à vista junto delas.
+ */
+function AwaitingAnswer({ busy, onQuery, label = "Consultar resultado", children }: { busy: boolean; onQuery: () => void; label?: string; children?: ReactNode }) {
   return <div className={styles.awaiting} role="note">
-    <p><strong>A nota foi enviada.</strong> A resposta ainda não chegou; não é preciso enviar de novo.</p>
+    <p>{children ?? <><strong>A nota foi enviada.</strong> A resposta ainda não chegou; não é preciso enviar de novo.</>}</p>
     <button type="button" className={styles.button} disabled={busy} aria-busy={busy} onClick={onQuery}>
-      <NoteIcon name="refresh"/>{busy ? "Consultando…" : "Consultar resultado"}</button>
+      <NoteIcon name="refresh"/>{busy ? "Consultando…" : label}</button>
   </div>;
 }
+/** A frase da última ação manda usar "Consultar resultado" (ou consultar de novo). */
+function feedbackAsksToQuery(feedback: NoteFeedback | null | undefined): boolean {
+  return !!feedback && feedback.tone !== "success" && /consultar resultado|consulte (de novo|o resultado)/i.test(feedback.message);
+}
+/** O que a consulta faz, para ninguém ter receio de clicar. */
+const QUERY_ONLY_HINT = "A consulta só confere a situação desta nota na SEFAZ. Não emite nem cancela nada.";
 
 /**
  * Barra de ações do rodapé do cartão, sempre na mesma ordem: emitir, PDF, XML e, separado à direita, cancelar.
@@ -208,7 +217,10 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
   const explained = lodging.blocks.map(entry => entry.message);
   const sent = lodging.status === "issued" || lodging.status === "cancelled";
   const identified = !!lodging.recipient?.document && !!lodging.recipient.name;
-  const recipient = identified ? { value: sentenceCase(noteTargetLabel(lodging.recipient!.document, lodging.recipient!.name)), note: null }
+  // Nota já enviada: o nome como foi digitado e o documento em parte, igual ao cartão de consumo. Antes de enviar,
+  // o documento inteiro, para a pessoa conferir.
+  const recipient = identified ? (sent ? { value: maskedNoteTargetLabel(lodging.recipient!.document, lodging.recipient!.name), note: MASKED_DOCUMENT_NOTE }
+    : { value: noteTargetLabel(lodging.recipient!.document, lodging.recipient!.name), note: null })
     : open ? RECIPIENT_TO_CHOOSE : { value: lodging.recipient ? "Sem identificação" : "Não informado", note: null };
   const showPdf = actions.files && !!lodging.invoiceId;
   const showXml = actions.files && !!xmlHref;
@@ -315,12 +327,19 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
   const sent = !!note && (note.status === "issued" || note.status === "cancelled");
   const production = note?.environment === "production";
   const facts = sent ? issuedNoteFacts({ prefix: "NFC-e", number, issuedAt: production ? note.issuedAt : null, protocol: production ? note.protocol : null }) : [];
+  /** O que o bloco de identificação já mostra: "Detalhes" não repete. */
+  const shownFacts = new Set(facts.map(fact => fact.label));
   const paid = preview?.paymentLabel ? `Pago com ${preview.paymentLabel}${formatDateTime(preview.paidAt) ? ` · ${formatDateTime(preview.paidAt)}` : ""}` : null;
   // Nota já enviada: quem recebeu, com o documento mascarado. Se a rota não pôde ler o cliente agora, fica a frase geral.
-  const recipient = note && !openState ? { value: account.consumer ? noteConsumerLabel(account.consumer) : note.consumerIdentified ? "Com CPF ou CNPJ na nota" : "Sem identificação", note: null }
+  const recipient = note && !openState ? (account.consumer ? { value: noteConsumerLabel(account.consumer), note: MASKED_DOCUMENT_NOTE }
+    : { value: note.consumerIdentified ? "Com CPF ou CNPJ na nota" : "Sem identificação", note: null })
     : canStart ? RECIPIENT_TO_CHOOSE : { value: "Sem identificação", note: null };
   const awaiting = account.state === "processing" && actions.query && !!note;
-  const queryInDetails = actions.query && !!note && !awaiting;
+  // Frase que manda consultar (cancelamento sem resposta, nota sem confirmação...): o botão sai de "Detalhes" e fica
+  // à vista, junto da frase. Fora disso (e fora de "Aguardando resposta"), continua em "Detalhes".
+  const queryUpfront = actions.query && !!note && !awaiting && feedbackAsksToQuery(feedback);
+  const queryInDetails = actions.query && !!note && !awaiting && !queryUpfront;
+  const queryLabel = account.state === "rejected" ? "Conferir a recusa na SEFAZ" : "Consultar resultado";
   const showFiles = actions.files && !!note;
   const cancelXml = showFiles && note.status === "cancelled" && canWrite;
 
@@ -363,24 +382,27 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
     {startable && !covered && preview && !blocks.length && !preview.canIssue ? <p className={styles.notice}>Esta conta ainda não pode receber nota. Atualize a página para conferir de novo.</p> : null}
     {!canWrite && openState ? <p className={styles.hint}>Seu acesso permite consultar. Emitir a nota exige um administrador.</p> : null}
     <Feedback value={feedback}/>
+    {queryUpfront ? <AwaitingAnswer busy={busy} label={queryLabel} onQuery={() => void onQuery(note.id)}>{QUERY_ONLY_HINT}</AwaitingAnswer> : null}
 
     {note ? <details className={styles.details}><summary>Detalhes</summary>
       <div className={styles.detailsBody}>
         <dl className={styles.technical}>
           <div><dt>Série e número</dt><dd>{note.series ?? "—"} / {note.number ?? "—"}</dd></div>
-          <div><dt>Ambiente</dt><dd>{note.environment === "homologation" ? "Teste (sem valor fiscal)" : note.environment === "production" ? "Produção" : "—"}</dd></div>
+          {/* Nota de verdade não ganha linha de "ambiente": o que ela é já está dito no bloco verde. Só a nota de teste é marcada. */}
+          {note.environment === "homologation" ? <div><dt>Tipo</dt><dd>Nota de teste (sem valor fiscal)</dd></div> : null}
           {note.accessKey ? <div><dt>Chave de acesso</dt><dd className={styles.code}>{note.accessKey}</dd></div> : null}
-          {note.protocol ? <div><dt>Protocolo</dt><dd className={styles.code}>{note.protocol}</dd></div> : null}
-          {formatDateTime(note.issuedAt) ? <div><dt>Emitida em</dt><dd>{formatDateTime(note.issuedAt)}</dd></div> : null}
+          {/* Protocolo e data da emissão já estão no bloco de identificação, logo acima; aqui só entram quando ele não os mostra (nota de teste). */}
+          {note.protocol && !shownFacts.has("Protocolo") ? <div><dt>Protocolo</dt><dd className={styles.code}>{note.protocol}</dd></div> : null}
+          {formatDateTime(note.issuedAt) && !shownFacts.has("Emitida em") ? <div><dt>Emitida em</dt><dd>{formatDateTime(note.issuedAt)}</dd></div> : null}
           {note.rejectionCode ? <div><dt>Código da recusa</dt><dd className={styles.code}>{note.rejectionCode}</dd></div> : null}
         </dl>
         {queryInDetails || cancelXml ? <div className={styles.detailsActions}>
           {queryInDetails ? <button type="button" className={styles.ghost} disabled={busy} aria-busy={busy} onClick={() => void onQuery(note.id)}>
-            <NoteIcon name="refresh"/>{busy ? "Consultando…" : account.state === "rejected" ? "Conferir a recusa na SEFAZ" : "Consultar resultado"}</button> : null}
+            <NoteIcon name="refresh"/>{busy ? "Consultando…" : queryLabel}</button> : null}
           {cancelXml ? <XmlDownload quiet href={account.cancellationXmlHref ?? gestaoPath(`/api/fiscal/nfce/${encodeURIComponent(note.id)}/xml?tipo=cancelamento`)}
             fileName={`nfce-${number ?? "consumo"}-cancelamento.xml`} label="Baixar XML do cancelamento"/> : null}
         </div> : null}
-        {queryInDetails ? <p className={styles.hint}>A consulta só confere a situação desta nota na SEFAZ. Não emite nem cancela nada.</p> : null}
+        {queryInDetails ? <p className={styles.hint}>{QUERY_ONLY_HINT}</p> : null}
       </div>
     </details> : null}
 

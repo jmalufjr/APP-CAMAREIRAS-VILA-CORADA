@@ -4,7 +4,7 @@ import {
 } from "@/gestao/components/reservations/reservation-notes-model";
 import {
   afterIssue, consumerKey, consumerPayload, consumptionIssuePlan, consumptionRequestId, issuableAccounts, issueConsumptionNote, issueLodgingNote, lodgingIssuePlan,
-  settleConsumptionRequest,
+  settleConsumptionRequest, withCnpjRejectionHint,
   type IssueTransport,
 } from "./note-issue-flow";
 
@@ -192,6 +192,39 @@ describe("emissão da nota de consumo: o pedido leva o que a pessoa viu", () => 
     const net = fakeTransport({ loads: [panel({}, { accounts: [{ accountId: ACCOUNT, state: "rejected", preview: preview(), document: rejected }] })],
       posts: [refused({ ok: false, code: "NFCE_REJECTED", message: "A SEFAZ recusou a nota.", outcome: "rejected", document: rejected })] });
     expect(await issueConsumptionNote(net.transport, input)).toMatchObject({ kind: "done", issued: false, answered: true, feedback: { tone: "danger" } });
+  });
+
+  it("O CASO DO CNPJ RECUSADO: a frase da recusa ganha o caminho (emitir com CPF ou sem identificação), só quando a nota levava CNPJ e ficou recusada", async () => {
+    const CNPJ = "11222333000181";
+    const rejected = nfce({ status: "rejected", rejectionCode: "999", rejectionMessage: "Rejeição sintética do destinatário", consumerIdentified: true });
+    const script = () => fakeTransport({ loads: [panel({}, { accounts: [{ accountId: ACCOUNT, state: "rejected", preview: preview(), document: rejected }] })],
+      posts: [refused({ ok: false, code: "NFCE_REJECTED", message: "A SEFAZ recusou a nota: Rejeição sintética do destinatário", outcome: "rejected", document: rejected })] });
+    const result = await issueConsumptionNote(script().transport, { ...input, consumerDocument: CNPJ });
+    const hinted = withCnpjRejectionHint(result, ACCOUNT, CNPJ);
+    expect(hinted).toMatchObject({ kind: "done", issued: false, answered: true, feedback: { tone: "danger" } });
+    if (hinted.kind !== "done" || result.kind !== "done") throw new Error("resultado inesperado");
+    expect(hinted.feedback.message).toBe(`${result.feedback.message} Esta nota levava CNPJ: emita de novo sem CNPJ.`);
+    expect(hinted.feedback.message).not.toContain(CNPJ);
+    // O resultado segue para a tela como resultado (a pessoa lê e fecha), com a frase nova.
+    expect(afterIssue("consumption", hinted)).toMatchObject({ phase: "result", issued: false, feedback: { tone: "danger", message: hinted.feedback.message } });
+    // Com CPF, sem identificação ou com CNPJ com máscara de outro tamanho: a frase fica como veio.
+    for (const document of ["52998224725", null, undefined, "", "123"]) expect(withCnpjRejectionHint(result, ACCOUNT, document)).toBe(result);
+    expect(withCnpjRejectionHint(result, ACCOUNT, "11.222.333/0001-81")).toMatchObject({ feedback: { message: expect.stringContaining("Esta nota levava CNPJ") } });
+    // Outra conta, nota emitida, pedido que mudou ou falhou: nada muda.
+    expect(withCnpjRejectionHint(result, OTHER_ACCOUNT, CNPJ)).toBe(result);
+    const issued = fakeTransport({ loads: [panel({}, { accounts: [{ accountId: ACCOUNT, state: "issued", preview: preview({ canIssue: false }), document: nfce() }] })], posts: [ok({ outcome: "issued", document: nfce() })] });
+    const done = await issueConsumptionNote(issued.transport, { ...input, consumerDocument: CNPJ });
+    expect(withCnpjRejectionHint(done, ACCOUNT, CNPJ)).toBe(done);
+    // Pedido negado com a nota emitida junto (a conta já tinha nota): a recusa é de outro tipo e fica como veio.
+    const already = fakeTransport({ loads: [panel({}, { accounts: [{ accountId: ACCOUNT, state: "issued", preview: preview({ canIssue: false }), document: nfce() }] })],
+      posts: [refused({ ok: false, code: "ALREADY_ISSUED", message: "Esta conta já tem nota de consumo emitida.", document: nfce() })] });
+    const denied = await issueConsumptionNote(already.transport, { ...input, consumerDocument: CNPJ });
+    expect(withCnpjRejectionHint(denied, ACCOUNT, CNPJ)).toBe(denied);
+    const held = fakeTransport({ loads: [panel()], posts: [refused({ ok: false, code: "ISSUE_BLOCKED", message: "Nada foi enviado. A SEFAZ recusou a última nota de consumo." })] });
+    const blocked = await issueConsumptionNote(held.transport, { ...input, consumerDocument: CNPJ });
+    expect(withCnpjRejectionHint(blocked, ACCOUNT, CNPJ)).toBe(blocked);
+    // A trava do servidor volta para a confirmação com a frase dela, para a pessoa apagar o CNPJ e emitir.
+    expect(afterIssue("consumption", blocked)).toEqual({ phase: "confirm", notice: null, error: "Nada foi enviado. A SEFAZ recusou a última nota de consumo.", seenAmountCents: null });
   });
 
   it("recusa sem nota junto é falha certa; sem resposta é incerta e o pedido não conta como respondido", async () => {
