@@ -44,6 +44,19 @@ export class StaysApiError extends Error {
 }
 
 const retryStatuses = new Set([408, 425, 429, 500, 502, 503, 504]);
+const RATE_LIMIT_WAIT_MS = 1_500;
+const RATE_LIMIT_MAX_WAIT_MS = 5_000;
+
+/**
+ * A chave da Stays é a mesma do sistema principal. Quando a Stays avisa que há chamadas demais (429),
+ * a área espera bem mais antes de tentar de novo (o tempo pedido pela Stays, limitado a 5 s), para
+ * não disputar o limite com a sincronização do sistema principal.
+ */
+function rateLimitWaitMs(response: Response, attempt: number) {
+  const seconds = Number(response.headers?.get?.("retry-after"));
+  const asked = Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : RATE_LIMIT_WAIT_MS * attempt;
+  return Math.min(asked, RATE_LIMIT_MAX_WAIT_MS);
+}
 
 function parseStaysGuestsPartial(payload: unknown) {
   try {
@@ -90,6 +103,7 @@ export class StaysReadOnlyClient {
 
   private async getJson(path: string) {
     for (let attempt = 1; attempt <= this.maxAttempts; attempt += 1) {
+      let waitMs = 100 * attempt;
       try {
         const response = await this.fetchImpl(new URL(path, this.baseUrl), {
           method: "GET",
@@ -101,6 +115,7 @@ export class StaysReadOnlyClient {
         if (!retryStatuses.has(response.status) || attempt === this.maxAttempts) {
           throw new StaysApiError("STAYS_HTTP_ERROR", response.status);
         }
+        if (response.status === 429) waitMs = rateLimitWaitMs(response, attempt);
       } catch (error) {
         if (error instanceof StaysApiError) throw error;
         if (attempt === this.maxAttempts) {
@@ -108,7 +123,7 @@ export class StaysReadOnlyClient {
           throw new StaysApiError(timedOut ? "STAYS_TIMEOUT" : "STAYS_NETWORK_ERROR");
         }
       }
-      await this.sleep(100 * attempt);
+      await this.sleep(waitMs);
     }
     throw new StaysApiError("STAYS_NETWORK_ERROR");
   }

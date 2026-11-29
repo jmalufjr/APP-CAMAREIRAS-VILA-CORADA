@@ -25,4 +25,23 @@ describe("durable Stays page snapshot", () => {
     expect(mock.coverage).not.toHaveBeenCalled();
     expect(mock.after).toHaveBeenCalledOnce();
   });
+
+  it("com tela aberta, só volta a baixar a coleção da Stays a cada 3 minutos", async () => {
+    const conta = { ...env, STAYS_BASE_URL: "https://synthetic-b.stays.net" };
+    const at = (seconds: number) => new Date(now.getTime() + seconds * 1_000);
+    mock.after.mockReset(); mock.read.mockReset(); mock.coverage.mockReset();
+    mock.configured.mockReturnValue(true);
+    // Retrato salvo há 30 s: serve a tela e não agenda leitura nova.
+    mock.read.mockResolvedValue({ data: stored, observedAt: at(-30).toISOString() });
+    expect(await getStaysHospitalitySnapshotForPage(conta, now)).toMatchObject({ state: "connected", sourceState: "stored" });
+    // A tela se atualiza sozinha a cada minuto: 60 s e 120 s depois, nada de chamada nova.
+    await getStaysHospitalitySnapshotForPage(conta, at(60));
+    await getStaysHospitalitySnapshotForPage(conta, at(120));
+    expect(mock.after).not.toHaveBeenCalled();
+    // Passados 3 minutos da leitura, agenda UMA atualização em segundo plano e continua mostrando a tela.
+    expect(await getStaysHospitalitySnapshotForPage(conta, at(151))).toMatchObject({ state: "connected" });
+    expect(mock.after).toHaveBeenCalledOnce();
+    expect(mock.coverage).not.toHaveBeenCalled();
+    expect(mock.read).toHaveBeenCalledOnce();
+  });
 });

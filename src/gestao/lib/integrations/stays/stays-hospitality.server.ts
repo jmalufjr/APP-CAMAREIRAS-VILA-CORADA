@@ -31,8 +31,14 @@ const DAY_MS = 86_400_000;
 const SNAPSHOT_CACHE_MS = 25 * 1_000;
 const SNAPSHOT_STALE_MS = 10 * 60 * 1_000;
 const DURABLE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
-const DURABLE_REFRESH_MS = 45 * 1_000;
-const GUEST_CACHE_MS = 55 * 1_000;
+// A chave da Stays é a mesma do sistema principal. Com uma tela da área aberta (elas se atualizam
+// sozinhas a cada minuto), a coleção inteira de reservas é baixada de novo no máximo a cada
+// PAGE_REFRESH_MS, e não a cada atualização da tela. As operações que conferem a reserva antes de
+// gravar (cobrança, nota, recebimento) continuam usando getStaysHospitalitySnapshot, com 25 s.
+const PAGE_REFRESH_MS = 3 * 60 * 1_000;
+const PAGINATION_CONCURRENCY = 2;
+const GUEST_CACHE_MS = 10 * 60 * 1_000;
+const GUEST_MISS_CACHE_MS = 55 * 1_000;
 const REVENUE_CACHE_MS = 55 * 1_000;
 const GUEST_CACHE_MAX = 500;
 const guestNameCache = new Map<string, { name: string | null; expiresAt: number }>();
@@ -44,6 +50,8 @@ const revenueInflight = new Map<string, Promise<StaysRevenueReadModel>>();
 const snapshotCache = new Map<string, {
   expiresAt: number;
   staleUntil: number;
+  /** Quando os dados foram lidos na Stays (não quando entraram neste cache). */
+  observedAt: number;
   value: Extract<StaysHospitalitySnapshot, { state: "connected" }>;
 }>();
 const snapshotInflight = new Map<string, Promise<StaysHospitalitySnapshot>>();
@@ -116,7 +124,7 @@ async function refreshStaysHospitalitySnapshot(
         login: connection.login,
         password: connection.password,
         maxRecords: 2_000,
-        paginationConcurrency: 4,
+        paginationConcurrency: PAGINATION_CONCURRENCY,
       }).getCoverage(window);
       if (coverage.truncated.listings || coverage.truncated.reservations) return { state: "unavailable", reason: "STAYS_COVERAGE_PARTIAL", window };
       const asOfDate = businessDate(now);
@@ -130,6 +138,7 @@ async function refreshStaysHospitalitySnapshot(
         value,
         expiresAt: now.getTime() + SNAPSHOT_CACHE_MS,
         staleUntil: now.getTime() + SNAPSHOT_STALE_MS,
+        observedAt: now.getTime(),
       });
       while (snapshotCache.size > 12) snapshotCache.delete(snapshotCache.keys().next().value!);
       if (operationalSnapshotConfigured(environment)) {
@@ -176,7 +185,7 @@ export async function getStaysHospitalitySnapshotForPage(
   const cacheKey = `${connection.accountKey}:${window.from}:${window.to}`;
   const cached = snapshotCache.get(cacheKey);
   if (cached && cached.staleUntil > now.getTime()) {
-    if (cached.expiresAt <= now.getTime()) {
+    if (now.getTime() - cached.observedAt >= PAGE_REFRESH_MS) {
       after(async () => {
         await refreshStaysHospitalitySnapshot(environment, connection, new Date(), window, cacheKey);
       });
@@ -194,9 +203,9 @@ export async function getStaysHospitalitySnapshotForPage(
       const asOfDate = businessDate(now);
       const value = { ...stored.data, sourceState: "stored" as const,
         metrics: calculateHospitalityMetrics(stored.data.listings, stored.data.reservations, asOfDate.slice(0, 7), asOfDate) };
-      snapshotCache.set(cacheKey, { value, expiresAt: observed + SNAPSHOT_CACHE_MS,
+      snapshotCache.set(cacheKey, { value, expiresAt: observed + SNAPSHOT_CACHE_MS, observedAt: observed,
         staleUntil: Math.max(observed + SNAPSHOT_STALE_MS, now.getTime() + SNAPSHOT_CACHE_MS) });
-      if (now.getTime() - observed >= DURABLE_REFRESH_MS) {
+      if (now.getTime() - observed >= PAGE_REFRESH_MS) {
         after(async () => { await refreshStaysHospitalitySnapshot(environment, connection, new Date(), window, cacheKey); });
       }
       return value;
@@ -304,7 +313,8 @@ export async function getVisiblePrimaryGuestNames(
     for (const [reservation, name] of results) {
       const cacheKey = `${accountScope}:${reservation.externalId}`;
       guestNameCache.delete(cacheKey);
-      guestNameCache.set(cacheKey, { name, expiresAt: now + GUEST_CACHE_MS });
+      // Nome encontrado quase nunca muda; nome não encontrado é tentado de novo em menos de 1 minuto.
+      guestNameCache.set(cacheKey, { name, expiresAt: now + (name ? GUEST_CACHE_MS : GUEST_MISS_CACHE_MS) });
       while (guestNameCache.size > GUEST_CACHE_MAX) {
         const oldest = guestNameCache.keys().next().value;
         if (oldest === undefined) break;

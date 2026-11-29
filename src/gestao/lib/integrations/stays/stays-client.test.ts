@@ -300,6 +300,30 @@ describe("StaysReadOnlyClient", () => {
     expect(clientErrorFetch).toHaveBeenCalledTimes(5);
   });
 
+  it("espera bem mais quando a Stays avisa que há chamadas demais (429)", async () => {
+    const waits = async (headers: Record<string, string>, maxAttempts: number) => {
+      let limited = 0;
+      const sleep = vi.fn(async () => undefined);
+      const fetchMock = vi.fn(async (input: URL | RequestInfo) => {
+        const url = new URL(String(input));
+        if (url.pathname.includes("reservations") && limited < maxAttempts - 1) {
+          limited += 1;
+          return new Response("{}", { status: 429, headers });
+        }
+        return json(url.pathname.includes("listings") ? [listing] : [reservation]);
+      });
+      const coverage = await new StaysReadOnlyClient({ ...config, maxAttempts }, fetchMock as typeof fetch, sleep)
+        .getCoverage({ from: "2026-08-01", to: "2026-08-31" });
+      expect(coverage.reservations).toHaveLength(1);
+      return sleep.mock.calls.map((call) => (call as unknown[])[0]);
+    };
+    // Sem orientação da Stays: 1,5 s na primeira espera, 3 s na segunda (antes: 0,1 s e 0,2 s).
+    expect(await waits({}, 3)).toEqual([1_500, 3_000]);
+    // Com Retry-After: respeita o pedido, limitado a 5 s.
+    expect(await waits({ "retry-after": "2" }, 2)).toEqual([2_000]);
+    expect(await waits({ "retry-after": "120" }, 2)).toEqual([5_000]);
+  });
+
   it("converte timeout em erro redigido", async () => {
     const timeoutFetch = vi.fn((_input: URL | RequestInfo, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
       init?.signal?.addEventListener("abort", () => reject(new DOMException("timed out", "TimeoutError")));
