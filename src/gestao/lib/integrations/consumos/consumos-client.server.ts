@@ -1,11 +1,12 @@
 import "server-only";
 
-import { getStayAccount, listStayAccounts } from "@/lib/integration/stay-accounts";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { ConsumptionReadError, readAccountsFor, readBillById, readBillsPage } from "./consumos-direct-reader.server";
 
 // A área de gestão mora dentro do sistema principal: as contas de consumo são lidas
-// direto do banco (schema public), no servidor, com as mesmas funções que alimentam
-// a API /api/integration/v1. Não há mais chamada HTTP nem token de serviço.
+// direto do banco (schema public), no servidor. Não há chamada HTTP nem token de serviço.
+// A leitura é feita em lote (consumos-direct-reader.server.ts): 3 consultas por página de
+// contas, em vez de 2 consultas por conta, e erro na leitura dos itens nunca vira conta zerada.
 // Somente leitura: nada aqui grava em tabela do sistema principal.
 const PAGE_SIZE = 50;
 const MAX_PAGES = 200;
@@ -94,8 +95,18 @@ function parseAccount(value: unknown, reportIssue?: (issue: string) => void): Co
 
 type DirectClient = ReturnType<typeof createAdminClient>;
 
-function directClient(): DirectClient | null {
-  if (!process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || !process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return null;
+const sameAddress = (a: string, b: string) => a.trim().replace(/\/+$/, "").toLowerCase() === b.trim().replace(/\/+$/, "").toLowerCase();
+
+/**
+ * As contas são lidas pelo endereço do sistema principal (NEXT_PUBLIC_SUPABASE_URL) e as cobranças
+ * da área são gravadas pelo endereço SUPABASE_URL. Se os dois existirem e apontarem para bancos
+ * diferentes, a leitura é recusada: ler de um banco e gravar em outro nunca pode passar em silêncio.
+ */
+function directClient(): DirectClient | "mismatch" | null {
+  const address = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  if (!address || !process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return null;
+  const writeAddress = process.env.SUPABASE_URL?.trim();
+  if (writeAddress && !sameAddress(writeAddress, address)) return "mismatch";
   return createAdminClient();
 }
 
@@ -103,16 +114,19 @@ export async function getConsumptionAccount(accountId: string): Promise<Consumpt
   if (!/^[0-9a-f-]{36}$/i.test(accountId)) return null;
   try {
     const client = directClient();
-    if (!client) return null;
-    // O contrato da API passava por JSON; repetir isso garante exatamente o mesmo formato.
-    return parseAccount(JSON.parse(JSON.stringify(await getStayAccount(client, accountId))));
+    if (!client || client === "mismatch") return null;
+    const bill = await readBillById(client, accountId);
+    if (!bill) return null;
+    const [account] = await readAccountsFor(client, [bill]);
+    // Passar por JSON garante exatamente o mesmo formato que as telas já recebiam.
+    return parseAccount(JSON.parse(JSON.stringify(account)));
   } catch { return null; }
 }
 
 export async function listConsumptionRooms(): Promise<ConsumptionRoom[] | null> {
   try {
     const client = directClient();
-    if (!client) return null;
+    if (!client || client === "mismatch") return null;
     const { data, error } = await client.from("rooms").select("id, number, stays_listing_id").order("position");
     if (error || !Array.isArray(data)) return null;
     const rooms: ConsumptionRoom[] = [];
@@ -125,24 +139,24 @@ export async function listConsumptionRooms(): Promise<ConsumptionRoom[] | null> 
   } catch { return null; }
 }
 
-export async function listConsumptionAccounts(): Promise<ConsumptionResult> {
+async function scanConsumptionAccounts(): Promise<ConsumptionResult> {
   const unavailable = (issue: string): ConsumptionResult => ({ state: "unavailable", source: SOURCE, issue });
   try {
     const client = directClient();
+    if (client === "mismatch") return unavailable("database_mismatch");
     if (!client) return unavailable("database_unconfigured");
-    // A listagem do sistema principal devolve lista vazia quando a consulta falha.
-    // A contagem prévia impede que uma falha seja exibida como "nenhuma conta".
+    // A contagem prévia impede que uma listagem cortada seja exibida como completa.
     const { count, error } = await client.from("room_bills").select("id", { count: "exact", head: true })
       .not("room_id", "is", null);
     if (error || typeof count !== "number") return unavailable("database_error");
     const accounts: ConsumptionAccount[] = [];
     const ids = new Set<string>();
-    const cursors = new Set<string>();
     let cursor: string | null = null;
     for (let page = 0; page < MAX_PAGES; page += 1) {
-      const body: unknown = JSON.parse(JSON.stringify(await listStayAccounts(client, { cursor, limit: PAGE_SIZE })));
-      if (!isRecord(body) || !Array.isArray(body.data) || typeof body.has_more !== "boolean") return unavailable("page_shape");
-      for (const raw of body.data) {
+      const bills = await readBillsPage(client, cursor, PAGE_SIZE);
+      const raws: unknown = JSON.parse(JSON.stringify(await readAccountsFor(client, bills)));
+      if (!Array.isArray(raws) || raws.length !== bills.length) return unavailable("page_shape");
+      for (const raw of raws) {
         let issue = "account_unknown";
         const account = parseAccount(raw, value => { issue = value; });
         if (!account) return unavailable(issue);
@@ -150,15 +164,25 @@ export async function listConsumptionAccounts(): Promise<ConsumptionResult> {
         ids.add(account.account_id);
         accounts.push(account);
       }
-      if (!body.has_more) return accounts.length < count ? unavailable("accounts_incomplete")
+      if (bills.length < PAGE_SIZE) return accounts.length < count ? unavailable("accounts_incomplete")
         : { state: "ready", source: SOURCE, accounts };
-      if (typeof body.next_cursor !== "string" || !body.next_cursor || cursors.has(body.next_cursor)) return unavailable("pagination_cursor");
-      cursors.add(body.next_cursor);
-      cursor = body.next_cursor;
+      const next = bills[bills.length - 1].id;
+      if (typeof next !== "string" || !next || next === cursor) return unavailable("pagination_cursor");
+      cursor = next;
     }
     return unavailable("pagination_limit");
-  } catch {
+  } catch (error) {
     // Não registre dados das contas nem detalhes da conexão em logs.
-    return unavailable("database_error");
+    return unavailable(error instanceof ConsumptionReadError ? error.issue : "database_error");
   }
+}
+
+let scanInFlight: Promise<ConsumptionResult> | null = null;
+
+/** Pedidos que chegam enquanto uma leitura completa está em andamento aproveitam a mesma leitura. */
+export function listConsumptionAccounts(): Promise<ConsumptionResult> {
+  if (scanInFlight) return scanInFlight;
+  const scan = scanConsumptionAccounts().finally(() => { if (scanInFlight === scan) scanInFlight = null; });
+  scanInFlight = scan;
+  return scan;
 }

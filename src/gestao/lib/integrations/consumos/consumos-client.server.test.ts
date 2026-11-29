@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 const mock = vi.hoisted(() => ({ createAdminClient: vi.fn() }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: mock.createAdminClient }));
-// As funções de consulta do sistema principal (stay-accounts) rodam de verdade:
+// A matemática de totais do sistema principal (room-bills) roda de verdade:
 // só o cliente do banco é simulado.
+import { buildIntegrationAccount } from "@/lib/integration/stay-accounts";
 import { getConsumptionAccount, listConsumptionAccounts, listConsumptionRooms } from "./consumos-client.server";
 
 type Row = Record<string, unknown>;
@@ -20,10 +21,12 @@ function fakeDatabase(tables: Tables, failing: string[] = []) {
     let rows = [...(tables[table] ?? [])];
     let head = false;
     let limit: number | null = null;
+    let window: [number, number] | null = null;
     const record = (method: string, args: unknown[]) => { calls.push({ table, method, args }); };
     const result = () => {
       if (failing.includes(table)) return { data: null, error: { message: "synthetic failure" }, count: null };
-      const data = limit === null ? rows : rows.slice(0, limit);
+      const limited = limit === null ? rows : rows.slice(0, limit);
+      const data = window ? limited.slice(window[0], window[1] + 1) : limited;
       return head ? { data: null, error: null, count: rows.length } : { data, error: null, count: rows.length };
     };
     const builder = {
@@ -37,6 +40,9 @@ function fakeDatabase(tables: Tables, failing: string[] = []) {
       order(column: string, options?: { ascending?: boolean }) { record("order", [column, options]);
         const direction = options?.ascending === false ? -1 : 1;
         rows = [...rows].sort((a, b) => String(read(a, column)).localeCompare(String(read(b, column))) * direction); return builder; },
+      in(column: string, values: unknown[]) { record("in", [column, values]);
+        rows = rows.filter(row => values.includes(read(row, column))); return builder; },
+      range(start: number, end: number) { record("range", [start, end]); window = [start, end]; return builder; },
       limit(value: number) { record("limit", [value]); limit = value; return builder; },
       maybeSingle() { record("maybeSingle", []); const value = result();
         return Promise.resolve({ data: value.data?.[0] ?? null, error: value.error }); },
@@ -133,11 +139,11 @@ describe("leitura direta das contas de consumo", () => {
     await listConsumptionAccounts();
     await getConsumptionAccount(billId(1));
     await listConsumptionRooms();
-    const allowed = new Set(["select", "eq", "neq", "gt", "not", "order", "limit", "maybeSingle"]);
+    const allowed = new Set(["select", "eq", "neq", "gt", "not", "in", "range", "order", "limit", "maybeSingle"]);
     expect(database.calls.length).toBeGreaterThan(0);
     expect(database.calls.filter(call => !allowed.has(call.method))).toEqual([]);
     expect(new Set(database.calls.map(call => call.table))).toEqual(new Set([
-      "room_bills", "room_bill_minibar_items", "bar_comanda_items", "room_bill_change_events", "rooms"]));
+      "room_bills", "room_bill_minibar_items", "bar_comanda_items", "rooms"]));
   });
 
   it("percorre todas as páginas sem repetir nem perder conta", async () => {
@@ -164,9 +170,9 @@ describe("leitura direta das contas de consumo", () => {
     const database = fakeDatabase({ room_bills: [bill(1), bill(2)] });
     const from = database.client.from;
     let reads = 0;
-    // A contagem enxerga as duas contas; a listagem seguinte falha e volta vazia.
+    // A contagem enxerga as duas contas; a listagem seguinte volta só com uma, sem erro.
     mock.createAdminClient.mockReturnValue({ from: (table: string) => {
-      if (table === "room_bills") { reads += 1; if (reads > 1) return fakeDatabase({}, ["room_bills"]).client.from(table); }
+      if (table === "room_bills") { reads += 1; if (reads > 1) return fakeDatabase({ room_bills: [bill(1)] }).client.from(table); }
       return from(table);
     } });
     expect(await listConsumptionAccounts()).toEqual({ state: "unavailable", source: "production", issue: "accounts_incomplete" });
@@ -202,5 +208,113 @@ describe("leitura direta das contas de consumo", () => {
     ]);
     useDatabase({ rooms }, ["rooms"]);
     expect(await listConsumptionRooms()).toBeNull();
+  });
+  it("lê os itens em lote: 3 consultas por página, e não 2 por conta", async () => {
+    const total = 120;
+    const database = useDatabase({ room_bills: Array.from({ length: total }, (_, index) => bill(index + 1)),
+      room_bill_minibar_items: Array.from({ length: total }, (_, index) => minibar(index + 1)) });
+    const result = await listConsumptionAccounts();
+    expect(result.state).toBe("ready");
+    if (result.state !== "ready") return;
+    expect(result.accounts.every(account => account.totals.total_cents === 1000)).toBe(true);
+    const queries = database.calls.filter(call => call.method === "select");
+    // 1 contagem + 3 páginas de contas + 3 leituras de frigobar + 3 de bar (antes: 1 + 3 + 240 + 1).
+    expect(queries).toHaveLength(10);
+    expect(queries.filter(call => call.table !== "room_bills")).toHaveLength(6);
+  });
+
+  it.each(["room_bill_minibar_items", "bar_comanda_items"])(
+    "falha na leitura de %s derruba a leitura, em vez de mostrar conta fechada com valor zero", async (table) => {
+      useDatabase({ room_bills: [bill(1, { status: "fechada" })], room_bill_minibar_items: [minibar(1)],
+        bar_comanda_items: [poolbar(1)] }, [table]);
+      expect(await listConsumptionAccounts()).toEqual({ state: "unavailable", source: "production", issue: "items_error" });
+      expect(await getConsumptionAccount(billId(1))).toBeNull();
+    });
+
+  it("segue lendo os itens em faixas quando o banco corta a resposta", async () => {
+    const many = Array.from({ length: 2_300 }, (_, index) => ({ ...minibar(1, 1, 1), id: `m-${String(index).padStart(5, "0")}` }));
+    const database = useDatabase({ room_bills: [bill(1)], room_bill_minibar_items: many });
+    const result = await listConsumptionAccounts();
+    expect(result.state === "ready" && result.accounts[0].totals.total_cents).toBe(230_000);
+    expect(database.calls.filter(call => call.table === "room_bill_minibar_items" && call.method === "range")
+      .map(call => call.args)).toEqual([[0, 999], [1000, 1999], [2000, 2999]]);
+  });
+
+  it("recusa a leitura quando o banco entrega menos itens do que ele mesmo contou", async () => {
+    const base = fakeDatabase({ room_bills: [bill(1)] });
+    let itemReads = 0;
+    mock.createAdminClient.mockReturnValue({ from: (table: string) => {
+      if (table !== "room_bill_minibar_items") return base.client.from(table);
+      itemReads += 1;
+      const data = itemReads === 1 ? [minibar(1), minibar(1)] : [];
+      const chain: Record<string, unknown> = {};
+      for (const method of ["select", "in", "gt", "order", "range"]) chain[method] = () => chain;
+      chain.then = (resolve: (value: unknown) => unknown) => Promise.resolve({ data, error: null, count: 3 }).then(resolve);
+      return chain;
+    } });
+    expect(await listConsumptionAccounts()).toEqual({ state: "unavailable", source: "production", issue: "items_incomplete" });
+  });
+
+  it("monta a conta igual à função do sistema principal (mesmos campos, mesmos valores)", async () => {
+    const tables: Tables = {
+      room_bills: [
+        bill(1),
+        bill(2, { status: "paga", stays_reservation_id: "stays-2", version: 4, payment_method: "pix",
+          closed_at: "2026-09-21T10:00:00Z", paid_at: "2026-09-21T11:00:00Z" }),
+        bill(3, { status: "fechada", service_charge_waived: true }),
+        bill(4, { status: "paga", paid_at: "2026-09-21T11:00:00Z" }),
+        bill(5, { status: "reaberta", rooms: null }),
+      ],
+      room_bill_minibar_items: [minibar(1), minibar(2, 1, 8), minibar(3, 3, 7.5), minibar(5, 0, 9)],
+      bar_comanda_items: [poolbar(2), poolbar(2, "cancelada", 5, 100), poolbar(3, "editada", 2, 42.5),
+        { ...poolbar(4, "original", 3, 19.9), poolbar_item_id: "suco", poolbar_items: { name: "Suco" } }, poolbar(4)],
+    };
+    const database = useDatabase(tables);
+    const result = await listConsumptionAccounts();
+    expect(result.state).toBe("ready");
+    if (result.state !== "ready") return;
+    expect(result.accounts).toHaveLength(5);
+    for (const account of result.accounts) {
+      const row = tables.room_bills.find(item => item.id === account.account_id)!;
+      const reference = JSON.parse(JSON.stringify(await buildIntegrationAccount(database.client as never, row as never)));
+      // Todo campo que a área devolve tem o mesmo valor na conta montada pelo sistema principal.
+      expect(reference).toMatchObject(account);
+      expect(account.items).toHaveLength(reference.items.length);
+    }
+  });
+
+  it("leva a diferença de arredondamento da taxa de serviço para os itens, sem mudar o total da conta", async () => {
+    // Dois itens de R$ 12,95: taxa por item 1,30 + 1,30 = 2,60; taxa sobre o total do bar = 2,59.
+    useDatabase({ room_bills: [bill(1, { status: "fechada" })], bar_comanda_items: [
+      { ...poolbar(1, "original", 1, 12.95), poolbar_item_id: "a", poolbar_items: { name: "A" } },
+      { ...poolbar(1, "original", 1, 12.95), poolbar_item_id: "b", poolbar_items: { name: "B" } }] });
+    const result = await listConsumptionAccounts();
+    expect(result.state).toBe("ready");
+    if (result.state !== "ready") return;
+    const [account] = result.accounts;
+    expect(account.totals).toEqual({ gross_cents: 2590, service_charge_cents: 259, total_cents: 2849, reported_paid_cents: null });
+    expect(account.items.map(item => [item.service_charge_cents, item.total_cents])).toEqual([[129, 1424], [130, 1425]]);
+    expect(account.items.reduce((sum, item) => sum + item.total_cents, 0)).toBe(2849);
+    expect((await getConsumptionAccount(billId(1)))?.totals.total_cents).toBe(2849);
+  });
+
+  it("recusa ler de um banco quando as gravações da área apontam para outro", async () => {
+    vi.stubEnv("SUPABASE_URL", "https://outro-banco.invalid");
+    expect(await listConsumptionAccounts()).toEqual({ state: "unavailable", source: "production", issue: "database_mismatch" });
+    expect(await getConsumptionAccount(billId(1))).toBeNull();
+    expect(await listConsumptionRooms()).toBeNull();
+    expect(mock.createAdminClient).not.toHaveBeenCalled();
+    vi.stubEnv("SUPABASE_URL", "https://SYNTHETIC.invalid/");
+    useDatabase({ room_bills: [] });
+    expect((await listConsumptionAccounts()).state).toBe("ready");
+  });
+
+  it("pedidos simultâneos aproveitam a mesma leitura completa", async () => {
+    const database = useDatabase({ room_bills: [bill(1)], room_bill_minibar_items: [minibar(1)] });
+    const [first, second] = await Promise.all([listConsumptionAccounts(), listConsumptionAccounts()]);
+    expect(second).toBe(first);
+    expect(database.calls.filter(call => call.table === "room_bills" && call.method === "select")).toHaveLength(2);
+    await listConsumptionAccounts();
+    expect(database.calls.filter(call => call.table === "room_bills" && call.method === "select")).toHaveLength(4);
   });
 });
