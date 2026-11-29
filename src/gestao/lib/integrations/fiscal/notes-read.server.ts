@@ -1,0 +1,429 @@
+import "server-only";
+import { createClient } from "@supabase/supabase-js";
+import type { InvoiceSummary } from "./invoice";
+import { listInvoices } from "./invoice.server";
+import { decryptAdnOriginal } from "./adn-payload.server";
+import { unsealNfcePayload } from "./nfce/sealed-payload.server";
+import type { NfceSealedPayload } from "./nfce/types";
+import {
+  DFE_DOCUMENT_COLUMNS, DFE_MIN_INTERVAL_MS, DFE_RUN_STALE_MS, FISCAL_COLLECTION_SOURCES, FISCAL_SOURCE_LABELS,
+  NFCE_DOCUMENT_COLUMNS, consumptionAccountNoteState, consumptionNoteState, dfeDocumentFromRow, lodgingNoteState,
+  nfceDocumentFromRow,
+  type ConsumptionCategory, type DfeDocumentKind, type DfeDocumentRow, type DfeDocumentSummary, type DfeRunStatus,
+  type DfeSituation, type DfeSource, type DfeSourceStatus, type FiscalCollectionSource, type NfceDocumentEvent,
+  type NfceDocumentRow, type NfceDocumentRowWithPayload, type NfceDocumentStatus, type NfceDocumentSummary,
+  type NfceEnvironment, type NoteState, type ProductMapEntry, type ProductMapRow, type ReservationNotesResult,
+  type ReservationNotesSummary,
+} from "./notes-contract";
+
+/**
+ * LEITURAS das notas fiscais da área. Nada aqui escreve, chama a SEFAZ ou abre conteúdo cifrado, com duas
+ * exceções marcadas no nome: getNfceDocumentPayload e getDfeDocumentXml (uso interno de rota, nunca de lista).
+ * Falha de leitura nunca vira "não existe": as listas devolvem available=false e os "get" lançam FISCAL_UNAVAILABLE.
+ */
+
+const PROPERTY_NAME = "Vila Corada";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CHARGE_ACCOUNT = /^consumption-account:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const CHUNK = 100;
+
+async function context() {
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) throw new Error("FISCAL_UNAVAILABLE");
+  const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY,
+    { db: { schema: "gestao" }, auth: { persistSession: false, autoRefreshToken: false } });
+  const { data, error } = await db.from("properties").select("id").eq("name", PROPERTY_NAME).single();
+  if (error || !data) throw new Error("FISCAL_UNAVAILABLE");
+  return { db, property: data.id as string };
+}
+
+/** Ambiente das NFC-e mostradas nas telas: o configurado para emissão; sem configuração, produção. */
+export function nfceReadEnvironment(env: Record<string, string | undefined> = process.env): NfceEnvironment {
+  return env.FISCAL_NFCE_ENVIRONMENT === "homologation" ? "homologation" : "production";
+}
+
+function chunks<T>(items: readonly T[], size: number): T[][] {
+  return Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size));
+}
+function pageWindow(page: number | undefined, pageSize: number | undefined, fallbackSize: number) {
+  const size = Number.isInteger(pageSize) && pageSize! >= 1 && pageSize! <= 200 ? pageSize! : fallbackSize;
+  const current = Number.isInteger(page) && page! >= 1 && page! <= 100000 ? page! : 1;
+  return { page: current, pageSize: size, from: (current - 1) * size, to: current * size - 1 };
+}
+/** Só letras, números, espaço e pontuação comum: o texto entra num filtro do PostgREST. */
+function searchText(value: string | undefined): string {
+  return (value ?? "").normalize("NFC").replace(/[^\p{L}\p{N} _.&/-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+}
+function isoDay(value: string | undefined): string | null {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const parsed = new Date(`${value}T12:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value ? value : null;
+}
+/** Início do dia seguinte, no fuso da pousada (-03:00). */
+function nextDayStart(day: string): string {
+  const next = new Date(Date.parse(`${day}T12:00:00Z`) + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return `${next}T00:00:00-03:00`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Selos por reserva
+// ---------------------------------------------------------------------------------------------------------------
+
+type InvoiceStore = { available: boolean; invoices: Map<string, InvoiceSummary> };
+type ConsumptionRead = {
+  available: boolean;
+  /** reserva -> conta -> cobrança ativa e documentos */
+  accounts: Map<string, Map<string, { charge: boolean; documents: NfceDocumentSummary[] }>>;
+};
+
+async function readConsumption(ids: readonly string[], environment: NfceEnvironment): Promise<ConsumptionRead> {
+  const accounts: ConsumptionRead["accounts"] = new Map();
+  const account = (reservation: string, id: string) => {
+    const byAccount = accounts.get(reservation) ?? new Map<string, { charge: boolean; documents: NfceDocumentSummary[] }>();
+    accounts.set(reservation, byAccount);
+    const entry = byAccount.get(id) ?? { charge: false, documents: [] };
+    byAccount.set(id, entry);
+    return entry;
+  };
+  try {
+    const { db, property } = await context();
+    const pages = await Promise.all(chunks(ids, CHUNK).map(part => Promise.all([
+      db.from("stay_charges").select("reservation_external_id,source_key", { count: "exact" })
+        .eq("property_id", property).eq("status", "active").eq("kind", "consumption").eq("source", "consumption_api")
+        .in("reservation_external_id", part),
+      db.from("nfce_documents").select(NFCE_DOCUMENT_COLUMNS, { count: "exact" })
+        .eq("property_id", property).eq("environment", environment).in("reservation_external_id", part),
+    ])));
+    for (const [charges, documents] of pages) {
+      // Página cortada pelo limite do servidor não pode virar "sem consumo": a leitura inteira fica indisponível.
+      if (charges.error || documents.error || !charges.data || !documents.data
+        || charges.count !== charges.data.length || documents.count !== documents.data.length) throw new Error("FISCAL_UNAVAILABLE");
+      for (const row of charges.data as { reservation_external_id: string; source_key: string }[]) {
+        const match = CHARGE_ACCOUNT.exec(row.source_key);
+        if (match) account(row.reservation_external_id, match[1].toLowerCase()).charge = true;
+      }
+      for (const row of documents.data as unknown as NfceDocumentRow[]) {
+        account(row.reservation_external_id, row.account_id.toLowerCase()).documents.push(nfceDocumentFromRow(row));
+      }
+    }
+    return { available: true, accounts };
+  } catch {
+    return { available: false, accounts: new Map() };
+  }
+}
+
+/**
+ * Os dois selos (hospedagem e consumo) de cada reserva, em lote: a leitura de notas de hospedagem que já existia
+ * mais uma consulta às cobranças de consumo importado e uma às NFC-e. Passe options.invoices quando a página já
+ * tiver chamado listInvoices para os mesmos ids.
+ * Consumo: "pendente" = há cobrança ativa de consumo importado sem NFC-e emitida; "não se aplica" = sem consumo.
+ */
+export async function listReservationNotes(externalIds: readonly string[], options: { invoices?: InvoiceStore } = {}): Promise<ReservationNotesResult> {
+  const ids = [...new Set(externalIds.filter(id => typeof id === "string" && id.length > 0 && id.length <= 120))];
+  const environment = nfceReadEnvironment();
+  const notes = new Map<string, ReservationNotesSummary>();
+  if (!ids.length) return { available: true, lodgingAvailable: true, consumptionAvailable: true, environment, notes };
+  const [invoiceStore, consumption] = await Promise.all([
+    options.invoices ?? listInvoices(ids),
+    readConsumption(ids, environment),
+  ]);
+  for (const id of ids) {
+    const invoice = invoiceStore.invoices.get(id);
+    const lodging: ReservationNotesSummary["lodging"] = !invoiceStore.available ? { state: "unavailable" }
+      : !invoice ? { state: "pending" }
+      : { state: lodgingNoteState(invoice.status), amountCents: Number(invoice.amount_cents), invoiceId: invoice.id, scope: invoice.scope,
+          ...(invoice.number ? { number: invoice.number } : {}) };
+    let consumptionNote: ReservationNotesSummary["consumption"] = { state: "unavailable", count: 0, issuedCount: 0, pendingCount: 0 };
+    if (consumption.available) {
+      const states: NoteState[] = [];
+      let issuedCents = 0;
+      for (const entry of consumption.accounts.get(id)?.values() ?? []) {
+        const state = consumptionAccountNoteState(entry.charge, entry.documents);
+        if (!state) continue;
+        states.push(state);
+        if (state === "issued") issuedCents += entry.documents.filter(document => document.status === "issued").reduce((sum, document) => sum + document.amountCents, 0);
+      }
+      const issuedCount = states.filter(state => state === "issued").length;
+      consumptionNote = {
+        state: consumptionNoteState(states), count: states.length, issuedCount,
+        pendingCount: states.filter(state => state === "pending" || state === "rejected" || state === "cancelled").length,
+        ...(issuedCount ? { amountCents: issuedCents } : {}),
+      };
+    }
+    notes.set(id, { lodging, consumption: consumptionNote });
+  }
+  return { available: invoiceStore.available && consumption.available, lodgingAvailable: invoiceStore.available,
+    consumptionAvailable: consumption.available, environment, notes };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// NFC-e emitidas pelo sistema
+// ---------------------------------------------------------------------------------------------------------------
+
+export type NfceDocumentFilters = {
+  /** Padrão: o ambiente configurado (nfceReadEnvironment). */
+  environment?: NfceEnvironment | "all";
+  statuses?: readonly NfceDocumentStatus[];
+  reservationExternalId?: string;
+  accountId?: string;
+  /** Número da nota, trecho da chave ou código da reserva. */
+  search?: string;
+  /** Dias (AAAA-MM-DD) da gravação da nota, no fuso da pousada. */
+  from?: string;
+  to?: string;
+  page?: number;
+  pageSize?: number;
+};
+export type NfceDocumentList = { available: boolean; documents: NfceDocumentSummary[]; total: number; page: number; pageSize: number };
+
+export async function listNfceDocuments(filters: NfceDocumentFilters = {}): Promise<NfceDocumentList> {
+  const window = pageWindow(filters.page, filters.pageSize, 50);
+  try {
+    const { db, property } = await context();
+    let query = db.from("nfce_documents").select(NFCE_DOCUMENT_COLUMNS, { count: "exact" }).eq("property_id", property);
+    const environment = filters.environment ?? nfceReadEnvironment();
+    if (environment !== "all") query = query.eq("environment", environment);
+    if (filters.statuses?.length) query = query.in("status", [...filters.statuses]);
+    if (filters.reservationExternalId) query = query.eq("reservation_external_id", filters.reservationExternalId);
+    if (filters.accountId) {
+      if (!UUID.test(filters.accountId)) return { available: true, documents: [], total: 0, page: window.page, pageSize: window.pageSize };
+      query = query.eq("account_id", filters.accountId.toLowerCase());
+    }
+    const from = isoDay(filters.from); const to = isoDay(filters.to);
+    if (from) query = query.gte("created_at", `${from}T00:00:00-03:00`);
+    if (to) query = query.lt("created_at", nextDayStart(to));
+    const search = searchText(filters.search).replace(/[ .&/]/g, "");
+    if (search) {
+      query = /^\d+$/.test(search)
+        ? (search.length <= 9 ? query.or(`number.eq.${Number(search)},access_key.ilike.%${search}%`) : query.ilike("access_key", `%${search}%`))
+        : query.ilike("reservation_reference", `%${search}%`);
+    }
+    const { data, error, count } = await query.order("created_at", { ascending: false }).order("id").range(window.from, window.to);
+    if (error || !data) throw new Error("FISCAL_UNAVAILABLE");
+    return { available: true, documents: (data as unknown as NfceDocumentRow[]).map(nfceDocumentFromRow), total: count ?? data.length,
+      page: window.page, pageSize: window.pageSize };
+  } catch {
+    return { available: false, documents: [], total: 0, page: window.page, pageSize: window.pageSize };
+  }
+}
+
+/** Uma NFC-e pelo id. null = não existe; erro de leitura lança FISCAL_UNAVAILABLE. */
+export async function getNfceDocument(id: string): Promise<NfceDocumentSummary | null> {
+  if (!UUID.test(id)) return null;
+  const { db, property } = await context();
+  const { data, error } = await db.from("nfce_documents").select(NFCE_DOCUMENT_COLUMNS).eq("property_id", property).eq("id", id.toLowerCase()).maybeSingle();
+  if (error) throw new Error("FISCAL_UNAVAILABLE");
+  return data ? nfceDocumentFromRow(data as unknown as NfceDocumentRow) : null;
+}
+
+/**
+ * A NFC-e com o conteúdo cifrado aberto (XML assinado, nfeProc, CPF do consumidor). Só para rota de XML/PDF,
+ * consulta e cancelamento; nunca devolver o payload inteiro a uma tela nem registrar em log.
+ */
+export async function getNfceDocumentPayload(id: string): Promise<{ document: NfceDocumentSummary; payload: NfceSealedPayload } | null> {
+  if (!UUID.test(id)) return null;
+  const { db, property } = await context();
+  const { data, error } = await db.from("nfce_documents").select("*").eq("property_id", property).eq("id", id.toLowerCase()).maybeSingle();
+  if (error) throw new Error("FISCAL_UNAVAILABLE");
+  if (!data) return null;
+  const row = data as NfceDocumentRowWithPayload;
+  if (row.property_id !== property) throw new Error("FISCAL_SCOPE_INVALID");
+  return { document: nfceDocumentFromRow(row), payload: unsealNfcePayload(row) };
+}
+
+/** Histórico de uma NFC-e (sem conteúdo cifrado), do mais recente para o mais antigo. */
+export async function listNfceDocumentEvents(id: string): Promise<NfceDocumentEvent[]> {
+  if (!UUID.test(id)) return [];
+  const { db, property } = await context();
+  const { data, error } = await db.from("nfce_document_events").select("status,revision,actor,rejection_code,rejection_message,protocol,created_at")
+    .eq("property_id", property).eq("document_id", id.toLowerCase()).order("revision", { ascending: false }).limit(100);
+  if (error || !data) throw new Error("FISCAL_UNAVAILABLE");
+  return (data as { status: NfceDocumentStatus; revision: number; actor: string; rejection_code: string | null; rejection_message: string | null; protocol: string | null; created_at: string }[])
+    .map(row => ({ status: row.status, revision: Number(row.revision), actor: row.actor, rejectionCode: row.rejection_code,
+      rejectionMessage: row.rejection_message, protocol: row.protocol, createdAt: row.created_at }));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Documentos recebidos (NF-e e CT-e da Distribuição DFe)
+// ---------------------------------------------------------------------------------------------------------------
+
+export type DfeDocumentFilters = {
+  source: DfeSource;
+  /** Mês de emissão, AAAA-MM. */
+  month?: string;
+  /** Nome do fornecedor, CNPJ/CPF ou trecho da chave. */
+  search?: string;
+  issuerDocument?: string;
+  minAmountCents?: number;
+  maxAmountCents?: number;
+  situation?: DfeSituation;
+  /** Padrão: notas (resumo e completa). "event" lista os eventos. */
+  kind?: "notes" | Extract<DfeDocumentKind, "summary" | "full" | "event">;
+};
+export type DfePagination = { page?: number; pageSize?: number };
+export type DfeDocumentList = { available: boolean; documents: DfeDocumentSummary[]; total: number; page: number; pageSize: number };
+
+function monthRange(month: string | undefined): { from: string; to: string } | null {
+  if (!month || !/^20\d{2}-(0[1-9]|1[0-2])$/.test(month)) return null;
+  const [year, index] = month.split("-").map(Number);
+  const next = index === 12 ? `${year + 1}-01` : `${year}-${String(index + 1).padStart(2, "0")}`;
+  return { from: `${month}-01T00:00:00-03:00`, to: `${next}-01T00:00:00-03:00` };
+}
+const cents = (value: number | undefined) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+/** Uma linha por nota recebida (a completa vence o resumo), da mais recente para a mais antiga. */
+export async function listDfeDocuments(filters: DfeDocumentFilters, pagination: DfePagination = {}): Promise<DfeDocumentList> {
+  const window = pageWindow(pagination.page, pagination.pageSize, 50);
+  const unavailable = { available: false, documents: [], total: 0, page: window.page, pageSize: window.pageSize };
+  if (filters.source !== "nfe" && filters.source !== "cte") return unavailable;
+  try {
+    const { db, property } = await context();
+    let query = db.from("fiscal_dfe_documents").select(DFE_DOCUMENT_COLUMNS, { count: "exact" })
+      .eq("property_id", property).eq("source", filters.source);
+    const kind = filters.kind ?? "notes";
+    if (kind === "event") query = query.eq("kind", "event");
+    else {
+      query = (kind === "notes" ? query.in("kind", ["summary", "full"]) : query.eq("kind", kind)).eq("is_current", true);
+      if (filters.situation) query = query.eq("situation", filters.situation);
+    }
+    const range = monthRange(filters.month);
+    if (range) query = query.gte("issued_at", range.from).lt("issued_at", range.to);
+    const issuer = (filters.issuerDocument ?? "").replace(/\D/g, "");
+    if (issuer.length === 11 || issuer.length === 14) query = query.eq("issuer_document", issuer);
+    const minimum = cents(filters.minAmountCents); const maximum = cents(filters.maxAmountCents);
+    if (minimum !== null) query = query.gte("amount_cents", minimum);
+    if (maximum !== null) query = query.lte("amount_cents", maximum);
+    const search = searchText(filters.search);
+    const digits = search.replace(/[ ./-]/g, "");
+    if (/^\d{3,44}$/.test(digits)) query = query.or(`access_key.ilike.%${digits}%,issuer_document.ilike.%${digits}%`);
+    else if (search) query = query.ilike("issuer_name", `%${search}%`);
+    const { data, error, count } = await query.order("issued_at", { ascending: false, nullsFirst: false })
+      .order("nsu", { ascending: false }).range(window.from, window.to);
+    if (error || !data) throw new Error("FISCAL_UNAVAILABLE");
+    return { available: true, documents: (data as unknown as DfeDocumentRow[]).map(dfeDocumentFromRow), total: count ?? data.length,
+      page: window.page, pageSize: window.pageSize };
+  } catch {
+    return unavailable;
+  }
+}
+
+/** Um documento recebido pelo id. null = não existe; erro de leitura lança FISCAL_UNAVAILABLE. */
+export async function getDfeDocument(id: string): Promise<DfeDocumentSummary | null> {
+  if (!UUID.test(id)) return null;
+  const { db, property } = await context();
+  const { data, error } = await db.from("fiscal_dfe_documents").select(DFE_DOCUMENT_COLUMNS).eq("property_id", property).eq("id", id.toLowerCase()).maybeSingle();
+  if (error) throw new Error("FISCAL_UNAVAILABLE");
+  return data ? dfeDocumentFromRow(data as unknown as DfeDocumentRow) : null;
+}
+
+/**
+ * O XML original de um documento recebido, aberto com FISCAL_ARCHIVE_KEY_BASE64 e conferido pelo SHA-256.
+ * Só para rota de download/PDF; nunca registrar o conteúdo em log.
+ */
+export async function getDfeDocumentXml(id: string): Promise<{ document: DfeDocumentSummary; xml: Buffer } | null> {
+  if (!UUID.test(id)) return null;
+  const { db, property } = await context();
+  const { data, error } = await db.from("fiscal_dfe_documents")
+    .select(`${DFE_DOCUMENT_COLUMNS},payload_sha256,payload_ciphertext,payload_iv,payload_tag`)
+    .eq("property_id", property).eq("id", id.toLowerCase()).maybeSingle();
+  if (error) throw new Error("FISCAL_UNAVAILABLE");
+  if (!data) return null;
+  const row = data as unknown as DfeDocumentRow & { payload_sha256: string; payload_ciphertext: string; payload_iv: string; payload_tag: string };
+  const archiveKey = Buffer.from(process.env.FISCAL_ARCHIVE_KEY_BASE64 ?? "", "base64");
+  if (archiveKey.length !== 32) throw new Error("FISCAL_ARCHIVE_KEY_MISSING");
+  try {
+    return { document: dfeDocumentFromRow(row), xml: decryptAdnOriginal(row, archiveKey) };
+  } catch {
+    throw new Error("FISCAL_PAYLOAD_INVALID");
+  } finally {
+    archiveKey.fill(0);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Situação da coleta por fonte
+// ---------------------------------------------------------------------------------------------------------------
+
+type DfeCursorRow = {
+  source: FiscalCollectionSource; ult_nsu: string; max_nsu: string; blocked_until: string | null; last_checked_at: string | null;
+  last_status: DfeRunStatus | null; last_status_code: string | null; last_message: string | null; gaps: unknown; running_since: string | null;
+};
+const latest = (...values: (string | null | undefined)[]) => values.filter((value): value is string => !!value && Number.isFinite(Date.parse(value)))
+  .sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null;
+
+/**
+ * Última coleta, bloqueio e próxima consulta permitida de cada fonte, sempre na ordem NFS-e, NF-e, CT-e.
+ * A NFS-e junta o cursor do ADN (produção) com a linha de trava em fiscal_dfe_cursors, quando existir.
+ */
+export async function getDfeSourceStatuses(now: Date = new Date()): Promise<DfeSourceStatus[]> {
+  const empty = (source: FiscalCollectionSource, available: boolean): DfeSourceStatus => ({
+    source, label: FISCAL_SOURCE_LABELS[source], available, lastCheckedAt: null, lastStatus: null, lastStatusCode: null, lastMessage: null,
+    blockedUntil: null, nextAllowedAt: null, running: false, runningSince: null, ultNsu: null, maxNsu: null, pendingGaps: 0, due: available,
+  });
+  let cursors: { ok: boolean; rows: DfeCursorRow[] } = { ok: false, rows: [] };
+  let adn: { ok: boolean; row: { last_nsu: number | string; last_checked_at: string | null } | null } = { ok: false, row: null };
+  try {
+    const { db, property } = await context();
+    const [cursorResult, adnResult] = await Promise.all([
+      db.from("fiscal_dfe_cursors").select("source,ult_nsu,max_nsu,blocked_until,last_checked_at,last_status,last_status_code,last_message,gaps,running_since").eq("property_id", property),
+      db.from("fiscal_adn_cursors").select("last_nsu,last_checked_at").eq("property_id", property).eq("environment", "production").maybeSingle(),
+    ]);
+    if (!cursorResult.error && cursorResult.data) cursors = { ok: true, rows: cursorResult.data as DfeCursorRow[] };
+    if (!adnResult.error) adn = { ok: true, row: adnResult.data as { last_nsu: number | string; last_checked_at: string | null } | null };
+  } catch {
+    return FISCAL_COLLECTION_SOURCES.map(source => empty(source, false));
+  }
+  const time = now.getTime();
+  return FISCAL_COLLECTION_SOURCES.map(source => {
+    const available = source === "nfse" ? adn.ok : cursors.ok;
+    const row = cursors.rows.find(cursor => cursor.source === source);
+    const status = empty(source, available);
+    if (!available) return status;
+    status.lastCheckedAt = latest(row?.last_checked_at, source === "nfse" ? adn.row?.last_checked_at : null);
+    status.lastStatus = row?.last_status ?? null;
+    status.lastStatusCode = row?.last_status_code ?? null;
+    status.lastMessage = row?.last_message ?? null;
+    status.ultNsu = source === "nfse" ? (adn.row ? String(adn.row.last_nsu) : null) : row?.ult_nsu ?? null;
+    status.maxNsu = source === "nfse" ? null : row?.max_nsu ?? null;
+    status.pendingGaps = source !== "nfse" && Array.isArray(row?.gaps) ? row.gaps.length : 0;
+    const runningSince = row?.running_since && time - Date.parse(row.running_since) < DFE_RUN_STALE_MS ? row.running_since : null;
+    status.running = runningSince !== null;
+    status.runningSince = runningSince;
+    status.blockedUntil = row?.blocked_until && Date.parse(row.blocked_until) > time ? row.blocked_until : null;
+    const intervalEnd = status.lastCheckedAt ? new Date(Date.parse(status.lastCheckedAt) + DFE_MIN_INTERVAL_MS).toISOString() : null;
+    const next = latest(status.blockedUntil, intervalEnd);
+    status.nextAllowedAt = next && Date.parse(next) > time ? next : null;
+    status.due = !status.running && status.nextAllowedAt === null;
+    return status;
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Vínculo de produtos
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * Vínculos entre produto real e linha do catálogo contábil. Por padrão só os APROVADOS (é o que a emissão pode
+ * usar); includeRemoved traz também os removidos, para a tela de Produtos.
+ */
+export async function listProductMap(options: { includeRemoved?: boolean } = {}): Promise<{ available: boolean; entries: ProductMapEntry[] }> {
+  try {
+    const { db, property } = await context();
+    const entries: ProductMapEntry[] = [];
+    for (let start = 0; ; start += 500) {
+      let query = db.from("fiscal_product_map")
+        .select("category,product_id,catalog_version,catalog_source_row,product_name,status,revision,actor,note,updated_at").eq("property_id", property);
+      if (!options.includeRemoved) query = query.eq("status", "approved");
+      const { data, error } = await query.order("category").order("product_id").range(start, start + 499);
+      if (error || !data) throw new Error("FISCAL_UNAVAILABLE");
+      for (const row of data as Omit<ProductMapRow, "property_id" | "created_at">[]) {
+        entries.push({ category: row.category as ConsumptionCategory, productId: row.product_id, catalogVersion: row.catalog_version,
+          catalogSourceRow: Number(row.catalog_source_row), productName: row.product_name, status: row.status, revision: Number(row.revision),
+          actor: row.actor, note: row.note, updatedAt: row.updated_at });
+      }
+      if (data.length < 500) break;
+    }
+    return { available: true, entries };
+  } catch {
+    return { available: false, entries: [] };
+  }
+}

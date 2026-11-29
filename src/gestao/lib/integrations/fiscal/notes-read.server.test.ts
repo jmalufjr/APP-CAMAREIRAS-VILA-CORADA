@@ -1,0 +1,486 @@
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
+import { gzipSync } from "node:zlib";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+
+type Row = Record<string, unknown>;
+type Filter = (row: Row) => boolean;
+const state = vi.hoisted(() => ({
+  tables: {} as Record<string, Record<string, unknown>[]>,
+  failing: new Set<string>(),
+  truncated: new Map<string, number>(),
+  reads: [] as string[],
+  listInvoices: vi.fn(),
+}));
+
+// Banco em memória: respeita os filtros que as leituras usam, para o teste provar o que realmente é pedido.
+vi.mock("@supabase/supabase-js", () => ({ createClient: () => ({ from: (table: string) => {
+  const filters: Filter[] = [];
+  const orders: { column: string; ascending: boolean }[] = [];
+  let window: [number, number] | null = null;
+  let maximum: number | null = null;
+  const text = (value: unknown) => value === null || value === undefined ? "" : String(value);
+  const compare = (left: unknown, right: unknown) => {
+    if (typeof left === "number" || typeof right === "number") return Number(left) - Number(right);
+    const [a, b] = [Date.parse(text(left)), Date.parse(text(right))];
+    return Number.isFinite(a) && Number.isFinite(b) && /T/.test(text(right)) ? a - b : text(left).localeCompare(text(right));
+  };
+  const like = (value: unknown, pattern: string) => text(value).toLowerCase().includes(pattern.replaceAll("%", "").toLowerCase());
+  const condition = (column: string, operator: string, value: string): Filter => row =>
+    operator === "eq" ? text(row[column]) === value : operator === "ilike" ? like(row[column], value) : false;
+  const run = () => {
+    state.reads.push(table);
+    if (state.failing.has(table)) return { data: null, error: { message: "synthetic failure" }, count: null };
+    let rows = (state.tables[table] ?? []).filter(row => filters.every(filter => filter(row)));
+    for (const order of [...orders].reverse()) {
+      rows = [...rows].sort((a, b) => {
+        if (a[order.column] === null || b[order.column] === null) return a[order.column] === b[order.column] ? 0 : a[order.column] === null ? 1 : -1;
+        return (order.ascending ? 1 : -1) * compare(a[order.column], b[order.column]);
+      });
+    }
+    const count = rows.length;
+    if (window) rows = rows.slice(window[0], window[1] + 1);
+    if (maximum !== null) rows = rows.slice(0, maximum);
+    if (state.truncated.has(table)) rows = rows.slice(0, state.truncated.get(table));
+    return { data: structuredClone(rows), error: null, count };
+  };
+  const query = {
+    select: () => query,
+    eq: (column: string, value: unknown) => { filters.push(row => text(row[column]) === text(value)); return query; },
+    in: (column: string, values: unknown[]) => { filters.push(row => values.map(text).includes(text(row[column]))); return query; },
+    gte: (column: string, value: unknown) => { filters.push(row => row[column] !== null && compare(row[column], value) >= 0); return query; },
+    lte: (column: string, value: unknown) => { filters.push(row => row[column] !== null && compare(row[column], value) <= 0); return query; },
+    lt: (column: string, value: unknown) => { filters.push(row => row[column] !== null && compare(row[column], value) < 0); return query; },
+    ilike: (column: string, pattern: string) => { filters.push(row => like(row[column], pattern)); return query; },
+    or: (expression: string) => {
+      const options = expression.split(",").map(part => { const [column, operator, ...rest] = part.split("."); return condition(column, operator, rest.join(".")); });
+      filters.push(row => options.some(option => option(row)));
+      return query;
+    },
+    order: (column: string, options?: { ascending?: boolean }) => { orders.push({ column, ascending: options?.ascending !== false }); return query; },
+    range: (from: number, to: number) => { window = [from, to]; return query; },
+    limit: (value: number) => { maximum = value; return query; },
+    maybeSingle: async () => { const result = run(); return { data: result.data?.[0] ?? null, error: result.error }; },
+    single: async () => { const result = run(); return result.data?.[0] ? { data: result.data[0], error: null } : { data: null, error: { message: "not found" } }; },
+    then: (resolve: (value: ReturnType<typeof run>) => unknown, reject?: (reason: unknown) => unknown) => Promise.resolve(run()).then(resolve, reject),
+  };
+  return query;
+} }) }));
+vi.mock("./invoice.server", () => ({ listInvoices: (...args: unknown[]) => state.listInvoices(...args) }));
+
+import { sealNfcePayload } from "./nfce/sealed-payload.server";
+import {
+  getDfeDocument, getDfeDocumentXml, getDfeSourceStatuses, getNfceDocument, getNfceDocumentPayload, listDfeDocuments,
+  listNfceDocumentEvents, listNfceDocuments, listProductMap, listReservationNotes, nfceReadEnvironment,
+} from "./notes-read.server";
+
+const PROPERTY = "0d9f1d2c-0000-4000-8000-000000000001";
+const ACCOUNT_A = "11111111-1111-4111-8111-111111111111";
+const ACCOUNT_B = "22222222-2222-4222-8222-222222222222";
+const ACCOUNT_C = "33333333-3333-4333-8333-333333333333";
+let sequence = 0;
+const uuid = () => `aaaaaaaa-0000-4000-8000-${String(++sequence).padStart(12, "0")}`;
+
+function nfce(overrides: Row = {}): Row {
+  const id = uuid();
+  return {
+    id, property_id: PROPERTY, environment: "production", series: 1, number: sequence, access_key: `24${String(sequence).padStart(42, "0")}`,
+    account_id: ACCOUNT_A, reservation_external_id: "res-1", reservation_reference: "QA01", status: "issued", revision: 4,
+    amount_cents: 1500, service_fee_cents: 100, service_fee_mode: "excluded", item_count: 2, items_hash: "a".repeat(64), account_version: 7,
+    consumer_identified: false, sealed_payload: "sealed", transmission_started_at: "2026-11-20T12:00:00Z", rejection_code: null,
+    rejection_message: null, protocol: "1".repeat(15), issued_at: "2026-11-20T12:00:05Z", cancelled_at: null, cancellation_protocol: null,
+    cancellation_reason: null, number_released_at: null, actor: "synthetic-actor", request_id: uuid(),
+    created_at: `2026-11-20T12:00:${String(sequence % 60).padStart(2, "0")}Z`, updated_at: "2026-11-20T12:00:05Z", ...overrides,
+  };
+}
+const unsent = { access_key: null, transmission_started_at: null, protocol: null, issued_at: null };
+function charge(reservation: string, account: string, overrides: Row = {}): Row {
+  return { property_id: PROPERTY, reservation_external_id: reservation, source_key: `consumption-account:${account}`,
+    status: "active", kind: "consumption", source: "consumption_api", ...overrides };
+}
+function invoice(reservation: string, status: string, overrides: Row = {}) {
+  return { id: uuid(), reservation_external_id: reservation, status, revision: 1, amount_cents: 50000,
+    number: status === "issued" || status === "cancelled" ? "77" : null, scope: "lodging_only", updated_at: "2026-11-20T12:00:00Z", ...overrides };
+}
+function dfe(overrides: Row = {}): Row {
+  const id = uuid();
+  return {
+    id, property_id: PROPERTY, source: "nfe", nsu: String(sequence).padStart(15, "0"), schema_name: "procNFe_v4.00.xsd", kind: "full",
+    access_key: `24${String(sequence).padStart(42, "1")}`, model: "55", number: sequence, series: 1, issuer_document: "11222333000181",
+    issuer_name: "Fornecedor Sintético", recipient_document: null, recipient_name: null, taker_document: null, taker_name: null,
+    issued_at: "2026-11-10T10:00:00-03:00", amount_cents: 12345, situation: "authorized", event_type: null, event_description: null,
+    cancels_document: false, company_roles: ["recipient"], is_current: true, manifestation_state: "none", manifestation_code: null,
+    manifestation_at: null, manifestation_attempts: 0, full_fetch_attempts: 0, full_fetch_at: null, imported_at: "2026-11-11T09:00:00Z",
+    payload_sha256: "a".repeat(64), payload_ciphertext: "x", payload_iv: "x", payload_tag: "x", ...overrides,
+  };
+}
+
+beforeEach(() => {
+  sequence = 0;
+  state.tables = { properties: [{ id: PROPERTY, name: "Vila Corada" }], stay_charges: [], nfce_documents: [], nfce_document_events: [],
+    fiscal_dfe_documents: [], fiscal_dfe_cursors: [], fiscal_adn_cursors: [], fiscal_product_map: [] };
+  state.failing.clear(); state.truncated.clear(); state.reads = [];
+  state.listInvoices.mockReset().mockResolvedValue({ available: true, invoices: new Map() });
+  vi.stubEnv("SUPABASE_URL", "https://example.supabase.co");
+  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "synthetic");
+  vi.stubEnv("FISCAL_ISSUANCE_KEY_BASE64", Buffer.alloc(32, 1).toString("base64"));
+  vi.stubEnv("FISCAL_ARCHIVE_KEY_BASE64", Buffer.alloc(32, 2).toString("base64"));
+  vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "");
+});
+afterEach(() => vi.unstubAllEnvs());
+
+describe("ambiente das NFC-e mostradas", () => {
+  it("usa produção quando nada está configurado e só troca com o valor exato de homologação", () => {
+    expect(nfceReadEnvironment({})).toBe("production");
+    expect(nfceReadEnvironment({ FISCAL_NFCE_ENVIRONMENT: "homologation" })).toBe("homologation");
+    expect(nfceReadEnvironment({ FISCAL_NFCE_ENVIRONMENT: "Homologation " })).toBe("production");
+  });
+});
+
+describe("selos por reserva", () => {
+  it("devolve uma entrada para cada reserva pedida, com os estados da nota de hospedagem", async () => {
+    state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([
+      ["res-draft", invoice("res-draft", "draft")], ["res-unknown", invoice("res-unknown", "unknown")],
+      ["res-issued", invoice("res-issued", "issued")], ["res-cancelled", invoice("res-cancelled", "cancelled")],
+      ["res-rejected", invoice("res-rejected", "rejected")],
+    ]) });
+    const result = await listReservationNotes(["res-none", "res-draft", "res-unknown", "res-issued", "res-cancelled", "res-rejected", "res-issued"]);
+    expect(result.available).toBe(true);
+    expect([...result.notes.keys()]).toEqual(["res-none", "res-draft", "res-unknown", "res-issued", "res-cancelled", "res-rejected"]);
+    expect(result.notes.get("res-none")!.lodging).toEqual({ state: "pending" });
+    expect(result.notes.get("res-draft")!.lodging.state).toBe("pending");
+    expect(result.notes.get("res-unknown")!.lodging.state).toBe("processing");
+    expect(result.notes.get("res-issued")!.lodging).toMatchObject({ state: "issued", number: "77", amountCents: 50000, scope: "lodging_only" });
+    expect(result.notes.get("res-cancelled")!.lodging.state).toBe("cancelled");
+    expect(result.notes.get("res-rejected")!.lodging.state).toBe("rejected");
+    expect(state.listInvoices).toHaveBeenCalledWith(["res-none", "res-draft", "res-unknown", "res-issued", "res-cancelled", "res-rejected"]);
+  });
+
+  it("consumo: sem cobrança não se aplica; cobrança ativa sem NFC-e emitida fica pendente", async () => {
+    state.tables.stay_charges = [
+      charge("res-pending", ACCOUNT_A),
+      charge("res-cancelled-charge", ACCOUNT_B, { status: "cancelled" }),
+      charge("res-manual", ACCOUNT_C, { source: "manual", source_key: "manual:1" }),
+    ];
+    const result = await listReservationNotes(["res-empty", "res-pending", "res-cancelled-charge", "res-manual"]);
+    expect(result.notes.get("res-empty")!.consumption).toEqual({ state: "not_applicable", count: 0, issuedCount: 0, pendingCount: 0 });
+    expect(result.notes.get("res-pending")!.consumption).toEqual({ state: "pending", count: 1, issuedCount: 0, pendingCount: 1 });
+    expect(result.notes.get("res-cancelled-charge")!.consumption.state).toBe("not_applicable");
+    expect(result.notes.get("res-manual")!.consumption.state).toBe("not_applicable");
+  });
+
+  it("consumo: junta as contas da reserva e mostra primeiro o que pede atenção", async () => {
+    state.tables.stay_charges = [
+      charge("res-issued", ACCOUNT_A), charge("res-mixed", ACCOUNT_A), charge("res-mixed", ACCOUNT_B),
+      charge("res-processing", ACCOUNT_A), charge("res-processing", ACCOUNT_B),
+      charge("res-rejected", ACCOUNT_A), charge("res-cancelled", ACCOUNT_A), charge("res-reissued", ACCOUNT_A),
+    ];
+    state.tables.nfce_documents = [
+      nfce({ reservation_external_id: "res-issued", amount_cents: 1500 }),
+      nfce({ reservation_external_id: "res-mixed", account_id: ACCOUNT_A, amount_cents: 900 }),
+      nfce({ reservation_external_id: "res-processing", account_id: ACCOUNT_A, status: "unknown", protocol: null, issued_at: null }),
+      nfce({ reservation_external_id: "res-rejected", status: "rejected", ...unsent, rejection_code: "878", rejection_message: "Rejeição sintética" }),
+      nfce({ reservation_external_id: "res-cancelled", status: "cancelled", cancelled_at: "2026-11-21T10:00:00Z" }),
+      nfce({ reservation_external_id: "res-reissued", status: "cancelled", cancelled_at: "2026-11-21T10:00:00Z", created_at: "2026-11-20T10:00:00Z" }),
+      nfce({ reservation_external_id: "res-reissued", status: "issued", amount_cents: 700, created_at: "2026-11-22T10:00:00Z" }),
+      // nota emitida de uma conta cuja cobrança já não está ativa continua contando
+      nfce({ reservation_external_id: "res-orphan", account_id: ACCOUNT_C, amount_cents: 300 }),
+      // nota rejeitada de conta sem cobrança ativa não pede nada
+      nfce({ reservation_external_id: "res-dead", account_id: ACCOUNT_C, status: "rejected", ...unsent, rejection_code: "1", rejection_message: "x" }),
+    ];
+    const result = await listReservationNotes(["res-issued", "res-mixed", "res-processing", "res-rejected", "res-cancelled", "res-reissued", "res-orphan", "res-dead"]);
+    const consumption = (id: string) => result.notes.get(id)!.consumption;
+    expect(consumption("res-issued")).toEqual({ state: "issued", count: 1, issuedCount: 1, pendingCount: 0, amountCents: 1500 });
+    expect(consumption("res-mixed")).toEqual({ state: "pending", count: 2, issuedCount: 1, pendingCount: 1, amountCents: 900 });
+    expect(consumption("res-processing")).toMatchObject({ state: "processing", count: 2, issuedCount: 0, pendingCount: 1 });
+    expect(consumption("res-rejected")).toMatchObject({ state: "rejected", pendingCount: 1 });
+    expect(consumption("res-cancelled")).toMatchObject({ state: "cancelled", pendingCount: 1 });
+    expect(consumption("res-reissued")).toEqual({ state: "issued", count: 1, issuedCount: 1, pendingCount: 0, amountCents: 700 });
+    expect(consumption("res-orphan")).toEqual({ state: "issued", count: 1, issuedCount: 1, pendingCount: 0, amountCents: 300 });
+    expect(consumption("res-dead")).toEqual({ state: "not_applicable", count: 0, issuedCount: 0, pendingCount: 0 });
+  });
+
+  it("só considera as NFC-e do ambiente configurado", async () => {
+    state.tables.stay_charges = [charge("res-1", ACCOUNT_A)];
+    state.tables.nfce_documents = [nfce({ environment: "homologation" })];
+    expect((await listReservationNotes(["res-1"])).notes.get("res-1")!.consumption.state).toBe("pending");
+    vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "homologation");
+    const result = await listReservationNotes(["res-1"]);
+    expect(result.environment).toBe("homologation");
+    expect(result.notes.get("res-1")!.consumption.state).toBe("issued");
+  });
+
+  it("lê em lote: uma consulta por tabela a cada 100 reservas, sem consulta por reserva", async () => {
+    await listReservationNotes(Array.from({ length: 40 }, (_, index) => `res-${index}`));
+    expect(state.reads.filter(table => table === "nfce_documents")).toHaveLength(1);
+    expect(state.reads.filter(table => table === "stay_charges")).toHaveLength(1);
+    expect(state.listInvoices).toHaveBeenCalledTimes(1);
+    state.reads = [];
+    await listReservationNotes(Array.from({ length: 150 }, (_, index) => `res-${index}`));
+    expect(state.reads.filter(table => table === "nfce_documents")).toHaveLength(2);
+    expect(state.reads.filter(table => table === "properties")).toHaveLength(1);
+  });
+
+  it("reaproveita as notas de hospedagem que a página já leu e não toca no banco sem reservas", async () => {
+    const invoices = { available: true, invoices: new Map([["res-1", invoice("res-1", "issued")]]) };
+    const result = await listReservationNotes(["res-1"], { invoices: invoices as never });
+    expect(result.notes.get("res-1")!.lodging.state).toBe("issued");
+    expect(state.listInvoices).not.toHaveBeenCalled();
+    state.reads = [];
+    expect(await listReservationNotes([])).toMatchObject({ available: true, environment: "production" });
+    expect(await listReservationNotes(["", "x".repeat(121)])).toMatchObject({ available: true });
+    expect(state.reads).toHaveLength(0);
+  });
+
+  it("falha de leitura vira indisponível, nunca 'sem nota' ou 'sem consumo'", async () => {
+    state.tables.stay_charges = [charge("res-1", ACCOUNT_A)];
+    state.failing.add("nfce_documents");
+    let result = await listReservationNotes(["res-1"]);
+    expect(result).toMatchObject({ available: false, lodgingAvailable: true, consumptionAvailable: false });
+    expect(result.notes.get("res-1")).toEqual({ lodging: { state: "pending" }, consumption: { state: "unavailable", count: 0, issuedCount: 0, pendingCount: 0 } });
+
+    state.failing.clear();
+    state.listInvoices.mockResolvedValue({ available: false, invoices: new Map() });
+    result = await listReservationNotes(["res-1"]);
+    expect(result).toMatchObject({ available: false, lodgingAvailable: false, consumptionAvailable: true });
+    expect(result.notes.get("res-1")!.lodging).toEqual({ state: "unavailable" });
+    expect(result.notes.get("res-1")!.consumption.state).toBe("pending");
+
+    state.listInvoices.mockResolvedValue({ available: true, invoices: new Map() });
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "");
+    expect((await listReservationNotes(["res-1"])).consumptionAvailable).toBe(false);
+  });
+
+  it("página cortada pelo limite do servidor não é tratada como leitura completa", async () => {
+    state.tables.stay_charges = [charge("res-1", ACCOUNT_A), charge("res-2", ACCOUNT_B)];
+    state.truncated.set("stay_charges", 1);
+    const result = await listReservationNotes(["res-1", "res-2"]);
+    expect(result.consumptionAvailable).toBe(false);
+    expect(result.notes.get("res-2")!.consumption.state).toBe("unavailable");
+  });
+});
+
+describe("NFC-e emitidas pelo sistema", () => {
+  beforeEach(() => {
+    state.tables.nfce_documents = [
+      nfce({ number: 10, reservation_reference: "QA01", created_at: "2026-11-10T12:00:00Z" }),
+      nfce({ number: 11, reservation_reference: "QB02", account_id: ACCOUNT_B, status: "cancelled", cancelled_at: "2026-11-12T12:00:00Z", created_at: "2026-11-12T12:00:00Z" }),
+      nfce({ number: 12, reservation_reference: "QC03", account_id: ACCOUNT_C, status: "rejected", ...unsent, rejection_code: "878", rejection_message: "Rejeição sintética", number_released_at: "2026-11-15T12:00:00Z", created_at: "2026-11-15T02:30:00Z" }),
+      nfce({ number: 1, environment: "homologation", created_at: "2026-11-16T12:00:00Z" }),
+      nfce({ number: 99, property_id: "other-property", created_at: "2026-11-17T12:00:00Z" }),
+    ];
+  });
+
+  it("lista só o ambiente configurado e a propriedade, da mais recente para a mais antiga, sem o conteúdo cifrado", async () => {
+    const result = await listNfceDocuments();
+    expect(result).toMatchObject({ available: true, total: 3, page: 1, pageSize: 50 });
+    expect(result.documents.map(document => document.number)).toEqual([12, 11, 10]);
+    expect(result.documents[0]).toMatchObject({ status: "rejected", state: "rejected", rejectionCode: "878", numberReleased: true, accessKey: null });
+    expect(result.documents[2]).toMatchObject({ state: "issued", amountCents: 1500, serviceFeeCents: 100, serviceFeeMode: "excluded", accountId: ACCOUNT_A });
+    expect(JSON.stringify(result.documents)).not.toContain("sealed");
+    expect((await listNfceDocuments({ environment: "all" })).total).toBe(4);
+    expect((await listNfceDocuments({ environment: "homologation" })).documents.map(document => document.number)).toEqual([1]);
+  });
+
+  it("filtra por situação, conta, reserva, busca e dias no fuso da pousada", async () => {
+    expect((await listNfceDocuments({ statuses: ["issued", "cancelled"] })).documents.map(document => document.number)).toEqual([11, 10]);
+    expect((await listNfceDocuments({ accountId: ACCOUNT_B.toUpperCase() })).documents.map(document => document.number)).toEqual([11]);
+    expect((await listNfceDocuments({ accountId: "not-a-uuid" })).documents).toEqual([]);
+    expect((await listNfceDocuments({ reservationExternalId: "res-1" })).total).toBe(3);
+    expect((await listNfceDocuments({ search: "11" })).documents.map(document => document.number)).toEqual([11]);
+    expect((await listNfceDocuments({ search: " qc03 " })).documents.map(document => document.number)).toEqual([12]);
+    expect((await listNfceDocuments({ search: "%,)(" })).total).toBe(3);
+    // 15/11 02:30 UTC ainda é dia 14 na pousada
+    expect((await listNfceDocuments({ from: "2026-11-12", to: "2026-11-14" })).documents.map(document => document.number)).toEqual([12, 11]);
+    expect((await listNfceDocuments({ from: "2026-11-15" })).documents).toEqual([]);
+    expect((await listNfceDocuments({ from: "2026-13-45" })).total).toBe(3);
+  });
+
+  it("pagina e informa o total", async () => {
+    const page = await listNfceDocuments({ page: 2, pageSize: 2 });
+    expect(page).toMatchObject({ total: 3, page: 2, pageSize: 2 });
+    expect(page.documents.map(document => document.number)).toEqual([10]);
+    expect(await listNfceDocuments({ page: -1, pageSize: 100000 })).toMatchObject({ page: 1, pageSize: 50 });
+  });
+
+  it("falha de leitura devolve indisponível", async () => {
+    state.failing.add("nfce_documents");
+    expect(await listNfceDocuments()).toMatchObject({ available: false, documents: [], total: 0 });
+  });
+
+  it("busca uma nota pelo id sem aceitar id malformado nem nota de outra propriedade", async () => {
+    const target = state.tables.nfce_documents[0];
+    expect(await getNfceDocument(String(target.id).toUpperCase())).toMatchObject({ id: target.id, number: 10 });
+    expect(await getNfceDocument(String(state.tables.nfce_documents[4].id))).toBeNull();
+    state.reads = [];
+    expect(await getNfceDocument("1 or 1=1")).toBeNull();
+    expect(state.reads).toHaveLength(0);
+    state.failing.add("nfce_documents");
+    await expect(getNfceDocument(String(target.id))).rejects.toThrow("FISCAL_UNAVAILABLE");
+  });
+
+  it("abre o conteúdo cifrado só da própria linha", async () => {
+    const identity = { property_id: PROPERTY, environment: "production" as const, account_id: ACCOUNT_A, request_id: uuid() };
+    const payload = { version: 1 as const, consumer: { cpf: "52998224725" }, account: { id: ACCOUNT_A, version: 7, paidAt: null, paymentMethod: "pix", paidCents: 1600 },
+      items: [], payments: [{ tPag: "17", amountCents: 1500 }], nfeProcXml: "<nfeProc>synthetic</nfeProc>" };
+    const row = nfce({ ...identity, sealed_payload: sealNfcePayload(payload, identity) });
+    state.tables.nfce_documents = [row];
+    const opened = await getNfceDocumentPayload(String(row.id));
+    expect(opened?.document.id).toBe(row.id);
+    expect(opened?.payload).toEqual(payload);
+    expect(String(row.sealed_payload)).not.toContain("52998224725");
+    // o mesmo conteúdo colado em outra conta não abre
+    state.tables.nfce_documents = [{ ...row, account_id: ACCOUNT_B }];
+    await expect(getNfceDocumentPayload(String(row.id))).rejects.toThrow("FISCAL_PAYLOAD_INVALID");
+    expect(await getNfceDocumentPayload(uuid())).toBeNull();
+  });
+
+  it("lista o histórico da nota do mais recente para o mais antigo", async () => {
+    const document = String(state.tables.nfce_documents[0].id);
+    state.tables.nfce_document_events = [
+      { property_id: PROPERTY, document_id: document, status: "submitting", revision: 1, actor: "synthetic-actor", rejection_code: null, rejection_message: null, protocol: null, created_at: "2026-11-10T12:00:00Z" },
+      { property_id: PROPERTY, document_id: document, status: "issued", revision: 3, actor: "synthetic-actor", rejection_code: null, rejection_message: null, protocol: "1".repeat(15), created_at: "2026-11-10T12:00:09Z" },
+      { property_id: PROPERTY, document_id: uuid(), status: "rejected", revision: 2, actor: "other", rejection_code: "1", rejection_message: "x", protocol: null, created_at: "2026-11-10T12:00:09Z" },
+    ];
+    expect((await listNfceDocumentEvents(document)).map(event => [event.revision, event.status])).toEqual([[3, "issued"], [1, "submitting"]]);
+    expect(await listNfceDocumentEvents("invalid")).toEqual([]);
+  });
+});
+
+describe("documentos recebidos", () => {
+  beforeEach(() => {
+    state.tables.fiscal_dfe_documents = [
+      dfe({ issuer_name: "Distribuidora Atlântica", amount_cents: 50000, issued_at: "2026-11-05T10:00:00-03:00" }),
+      dfe({ issuer_name: "Mercado Sintético", issuer_document: "11444777000161", amount_cents: 9000, issued_at: "2026-11-20T10:00:00-03:00", kind: "summary", schema_name: "resNFe_v1.01.xsd" }),
+      dfe({ issuer_name: "Mercado Sintético", issuer_document: "11444777000161", amount_cents: 7000, issued_at: "2026-10-31T23:30:00-03:00", situation: "cancelled" }),
+      dfe({ issuer_name: "Resumo Superado", kind: "summary", is_current: false, issued_at: "2026-11-21T10:00:00-03:00" }),
+      dfe({ kind: "event", situation: null, event_type: "110111", event_description: "Cancelamento", cancels_document: true, amount_cents: null, issued_at: "2026-11-22T10:00:00-03:00" }),
+      dfe({ source: "cte", model: "57", issuer_name: "Transportadora Sintética", taker_document: "11222333000181", company_roles: ["taker"], issued_at: null }),
+    ];
+  });
+
+  it("lista uma linha por nota, sem resumo superado nem evento, da mais recente para a mais antiga", async () => {
+    const result = await listDfeDocuments({ source: "nfe" });
+    expect(result).toMatchObject({ available: true, total: 3 });
+    expect(result.documents.map(document => document.issuerName)).toEqual(["Mercado Sintético", "Distribuidora Atlântica", "Mercado Sintético"]);
+    expect(result.documents[0]).toMatchObject({ kind: "summary", hasFullXml: false, current: true, amountCents: 9000, situation: "authorized" });
+    expect(result.documents[1]).toMatchObject({ kind: "full", hasFullXml: true, companyRoles: ["recipient"] });
+    expect(JSON.stringify(result.documents)).not.toContain("payload");
+    const freight = await listDfeDocuments({ source: "cte" });
+    expect(freight.documents).toHaveLength(1);
+    expect(freight.documents[0]).toMatchObject({ source: "cte", model: "57", issuedAt: null, takerDocument: "11222333000181" });
+  });
+
+  it("filtra por mês, fornecedor, valor, situação e busca", async () => {
+    const names = async (filters: Parameters<typeof listDfeDocuments>[0]) => (await listDfeDocuments(filters)).documents.map(document => `${document.issuerName}:${document.amountCents}`);
+    expect(await names({ source: "nfe", month: "2026-11" })).toEqual(["Mercado Sintético:9000", "Distribuidora Atlântica:50000"]);
+    expect(await names({ source: "nfe", month: "2026-10" })).toEqual(["Mercado Sintético:7000"]);
+    expect(await names({ source: "nfe", month: "2026-1" })).toHaveLength(3);
+    expect(await names({ source: "nfe", issuerDocument: "11.444.777/0001-61" })).toEqual(["Mercado Sintético:9000", "Mercado Sintético:7000"]);
+    expect(await names({ source: "nfe", minAmountCents: 8000, maxAmountCents: 20000 })).toEqual(["Mercado Sintético:9000"]);
+    expect(await names({ source: "nfe", situation: "cancelled" })).toEqual(["Mercado Sintético:7000"]);
+    expect(await names({ source: "nfe", search: "atlântica" })).toEqual(["Distribuidora Atlântica:50000"]);
+    expect(await names({ source: "nfe", search: "11.444.777" })).toEqual(["Mercado Sintético:9000", "Mercado Sintético:7000"]);
+    expect(await names({ source: "nfe", kind: "full" })).toEqual(["Distribuidora Atlântica:50000", "Mercado Sintético:7000"]);
+    const events = await listDfeDocuments({ source: "nfe", kind: "event" });
+    expect(events.documents.map(document => document.eventType)).toEqual(["110111"]);
+  });
+
+  it("pagina, recusa fonte desconhecida e sinaliza falha de leitura", async () => {
+    expect(await listDfeDocuments({ source: "nfe" }, { page: 2, pageSize: 2 })).toMatchObject({ total: 3, page: 2, pageSize: 2, documents: [expect.objectContaining({ amountCents: 7000 })] });
+    expect(await listDfeDocuments({ source: "nfse" as never })).toMatchObject({ available: false, documents: [] });
+    state.failing.add("fiscal_dfe_documents");
+    expect(await listDfeDocuments({ source: "nfe" })).toMatchObject({ available: false, total: 0 });
+  });
+
+  it("abre o XML original cifrado e confere a integridade", async () => {
+    const xml = Buffer.from("<nfeProc><NFe><infNFe Id=\"NFe-sintetica\"/></NFe></nfeProc>");
+    const archiveKey = Buffer.alloc(32, 2);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", archiveKey, iv);
+    const ciphertext = Buffer.concat([cipher.update(gzipSync(xml)), cipher.final()]);
+    const row = dfe({ payload_sha256: createHash("sha256").update(xml).digest("hex"), payload_ciphertext: ciphertext.toString("base64"),
+      payload_iv: iv.toString("base64"), payload_tag: cipher.getAuthTag().toString("base64") });
+    state.tables.fiscal_dfe_documents = [row];
+    const opened = await getDfeDocumentXml(String(row.id));
+    expect(opened?.xml.equals(xml)).toBe(true);
+    expect(opened?.document).toMatchObject({ id: row.id, hasFullXml: true });
+    expect(await getDfeDocument(String(row.id))).toMatchObject({ id: row.id, nsu: row.nsu });
+    expect(await getDfeDocument("invalid")).toBeNull();
+    expect(await getDfeDocumentXml(uuid())).toBeNull();
+
+    state.tables.fiscal_dfe_documents = [{ ...row, payload_sha256: "b".repeat(64) }];
+    await expect(getDfeDocumentXml(String(row.id))).rejects.toThrow("FISCAL_PAYLOAD_INVALID");
+    vi.stubEnv("FISCAL_ARCHIVE_KEY_BASE64", Buffer.alloc(32, 3).toString("base64"));
+    state.tables.fiscal_dfe_documents = [row];
+    await expect(getDfeDocumentXml(String(row.id))).rejects.toThrow("FISCAL_PAYLOAD_INVALID");
+    vi.stubEnv("FISCAL_ARCHIVE_KEY_BASE64", "");
+    await expect(getDfeDocumentXml(String(row.id))).rejects.toThrow("FISCAL_ARCHIVE_KEY_MISSING");
+  });
+});
+
+describe("situação da coleta por fonte", () => {
+  const now = new Date("2026-11-29T15:00:00Z");
+  const cursor = (source: string, overrides: Row = {}): Row => ({ property_id: PROPERTY, source, ult_nsu: "000000000000050", max_nsu: "000000000000090",
+    blocked_until: null, last_checked_at: null, last_status: null, last_status_code: null, last_message: null, gaps: [], running_since: null, ...overrides });
+
+  it("devolve sempre NFS-e, NF-e e CT-e; fonte nunca coletada já pode rodar", async () => {
+    const statuses = await getDfeSourceStatuses(now);
+    expect(statuses.map(status => status.source)).toEqual(["nfse", "nfe", "cte"]);
+    expect(statuses.map(status => status.label)).toEqual(["Notas de serviço (NFS-e)", "Notas de compra (NF-e)", "Fretes (CT-e)"]);
+    for (const status of statuses) expect(status).toMatchObject({ available: true, lastCheckedAt: null, nextAllowedAt: null, running: false, due: true });
+  });
+
+  it("respeita o bloqueio da SEFAZ, o intervalo de 65 minutos e a execução em andamento", async () => {
+    state.tables.fiscal_adn_cursors = [{ property_id: PROPERTY, environment: "production", last_nsu: 321, last_checked_at: "2026-11-29T14:30:00Z" },
+      { property_id: PROPERTY, environment: "restricted", last_nsu: 5, last_checked_at: "2026-11-29T14:59:00Z" }];
+    state.tables.fiscal_dfe_cursors = [
+      cursor("nfe", { last_checked_at: "2026-11-29T13:00:00Z", last_status: "blocked", last_status_code: "656", last_message: "Consumo indevido",
+        blocked_until: "2026-11-29T15:40:00Z", gaps: [{ from: "000000000000010", to: "000000000000012" }] }),
+      cursor("cte", { last_checked_at: "2026-11-29T10:00:00Z", last_status: "ok", running_since: "2026-11-29T14:58:00Z", blocked_until: "2026-11-29T11:05:00Z" }),
+    ];
+    const [nfse, nfe, cte] = await getDfeSourceStatuses(now);
+    expect(nfse).toMatchObject({ lastCheckedAt: "2026-11-29T14:30:00Z", ultNsu: "321", maxNsu: null, nextAllowedAt: "2026-11-29T15:35:00.000Z", due: false });
+    expect(nfe).toMatchObject({ lastStatus: "blocked", lastStatusCode: "656", blockedUntil: "2026-11-29T15:40:00Z", nextAllowedAt: "2026-11-29T15:40:00Z",
+      ultNsu: "000000000000050", maxNsu: "000000000000090", pendingGaps: 1, due: false });
+    expect(cte).toMatchObject({ running: true, runningSince: "2026-11-29T14:58:00Z", blockedUntil: null, nextAllowedAt: null, due: false });
+  });
+
+  it("execução parada há mais de 10 minutos não segura a fonte; passados 65 minutos a coleta volta a ser devida", async () => {
+    state.tables.fiscal_dfe_cursors = [cursor("nfe", { last_checked_at: "2026-11-29T13:50:00Z", running_since: "2026-11-29T14:40:00Z" }),
+      cursor("nfse", { last_checked_at: "2026-11-29T14:50:00Z", last_status: "empty" })];
+    const [nfse, nfe] = await getDfeSourceStatuses(now);
+    expect(nfe).toMatchObject({ running: false, runningSince: null, nextAllowedAt: null, due: true });
+    expect(nfse).toMatchObject({ lastCheckedAt: "2026-11-29T14:50:00Z", lastStatus: "empty", due: false });
+  });
+
+  it("tabela nova ainda ausente deixa NF-e e CT-e indisponíveis sem derrubar a NFS-e", async () => {
+    state.failing.add("fiscal_dfe_cursors");
+    const [nfse, nfe, cte] = await getDfeSourceStatuses(now);
+    expect(nfse).toMatchObject({ available: true, due: true });
+    expect(nfe).toMatchObject({ available: false, due: false });
+    expect(cte).toMatchObject({ available: false, due: false });
+    vi.stubEnv("SUPABASE_URL", "");
+    expect((await getDfeSourceStatuses(now)).every(status => !status.available && !status.due)).toBe(true);
+  });
+});
+
+describe("vínculo de produtos", () => {
+  const product = (overrides: Row = {}): Row => ({ property_id: PROPERTY, category: "minibar", product_id: uuid(), catalog_version: "2026-11-08",
+    catalog_source_row: 7, product_name: "Água sem gás", status: "approved", revision: 1, actor: "synthetic-actor", note: null, updated_at: "2026-11-20T12:00:00Z", ...overrides });
+
+  it("por padrão só entrega vínculos aprovados; removidos só quando pedidos", async () => {
+    state.tables.fiscal_product_map = [product(), product({ category: "pool_bar", catalog_source_row: 31, status: "removed", revision: 2 }),
+      product({ property_id: "other-property" })];
+    const approved = await listProductMap();
+    expect(approved.available).toBe(true);
+    expect(approved.entries).toEqual([expect.objectContaining({ category: "minibar", catalogSourceRow: 7, catalogVersion: "2026-11-08", status: "approved", revision: 1 })]);
+    expect((await listProductMap({ includeRemoved: true })).entries.map(entry => entry.status)).toEqual(["approved", "removed"]);
+  });
+
+  it("falha de leitura nunca vira lista vazia confiável", async () => {
+    state.failing.add("fiscal_product_map");
+    expect(await listProductMap()).toEqual({ available: false, entries: [] });
+  });
+});

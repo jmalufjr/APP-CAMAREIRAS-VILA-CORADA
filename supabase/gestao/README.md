@@ -201,3 +201,145 @@ Se os testes rodaram num banco que ainda vai receber dados, recrie o schema ante
 `02`): as sequences voltam ao início.
 
 Nenhum teste concede nada a `anon` ou `authenticated`.
+
+## Notas fiscais (04)
+
+O `04-gestao-notas-fiscais.sql` é a primeira mudança no schema depois do baseline. Ele **não sai do gerador**: foi
+escrito à mão, é aditivo e roda num banco em que `gestao` já tem dados. Tudo o que está acima neste arquivo descreve
+o baseline (`00` a `03` e `99`), que continua intocado; as contagens da tabela "O que há no schema" são as do
+baseline, e as de depois do `04` estão logo abaixo.
+
+| Arquivo | O que faz | Escreve? |
+|---|---|---|
+| `04-gestao-notas-fiscais.sql` | Cria as tabelas, funções e gatilhos das notas de consumo (NFC-e), do vínculo de produtos e da coleta de NF-e e CT-e; troca o corpo de uma função da nota de hospedagem (D4) | sim, só em `gestao` |
+| `04-gestao-notas-fiscais-verificacao.sql` | Confere tabelas, RLS, privilégios e funções depois do `04` | não (transação somente leitura, termina em `rollback`) |
+| `tests/notas-fiscais.sql` | Prova o comportamento do `04` em banco de ensaio | só em ensaio; termina em `rollback` |
+
+### O que o 04 cria
+
+| Objeto | Baseline | Depois do 04 |
+|---|---|---|
+| Tabelas (todas com RLS ligado, 0 políticas) | 38 | 46 |
+| Sequences | 4 | 6 |
+| Constraints (PK, UNIQUE, CHECK e FK) | 307 | 421 |
+| Chaves estrangeiras (todas entre tabelas de `gestao`) | 55 | 64 |
+| Índices | 107 | 131 |
+| Funções (`security definer`) | 48 (41) | 59 (52) |
+| Funções que o `service_role` executa | 41 | 47 |
+| Gatilhos | 19 | 27 |
+
+Tabelas novas:
+
+| Tabela | Para que serve | Acesso do `service_role` |
+|---|---|---|
+| `nfce_numbering` | Último número de NFC-e reservado por propriedade, ambiente e série | só leitura |
+| `nfce_documents` | Uma linha por tentativa de emissão de NFC-e de uma conta de consumo | só leitura |
+| `nfce_document_events` | Histórico imutável de `nfce_documents`, gravado por gatilho | só leitura |
+| `fiscal_product_map` | Vínculo aprovado por pessoa: produto do bar/frigobar → linha do catálogo contábil | leitura, inserção e alteração |
+| `fiscal_product_map_history` | Histórico imutável do vínculo, gravado por gatilho | só leitura |
+| `fiscal_dfe_cursors` | Coleta da SEFAZ: cursor, bloqueio e trava de execução por fonte (`nfe`, `cte`, `nfse`) | só leitura |
+| `fiscal_dfe_documents` | NF-e e CT-e recebidos, um por NSU, com o XML original cifrado | leitura; alteração só das 6 colunas de manifestação e de busca do XML completo |
+| `fiscal_dfe_runs` | Diário das execuções da coleta | só leitura |
+
+Onde o acesso é "só leitura", a escrita acontece apenas pelas funções abaixo. Nenhuma tabela nova referencia
+`public`, `auth` ou `storage`: `account_id` (conta de consumo) e `product_id` (produto) guardam ids do sistema
+principal sem chave estrangeira, como o resto de `gestao`.
+
+Funções que o servidor chama (`security definer`, `search_path` fixo em `gestao`, `EXECUTE` só para o `service_role`,
+e todas recusam com `FISCAL_FORBIDDEN` quem chega com outro papel):
+
+| Função | O que garante |
+|---|---|
+| `reserve_nfce_document(target_property, target_environment, target_series, request_key, snapshot, actor_name)` | Reserva o próximo número e grava o documento `submitting` na mesma transação, antes de qualquer envio. A mesma `request_key` devolve a mesma linha. No máximo uma nota viva por conta e ambiente (`NFCE_ACCOUNT_BUSY`). Reaproveita número liberado antes de avançar o contador |
+| `transition_nfce_document(target_property, target_document, expected_revision, next_status, changes, actor_name)` | Única porta de mudança de estado. Só vence quem traz a revisão atual (`NFCE_CHANGED`) |
+| `configure_nfce_numbering(target_property, target_environment, target_series, next_number, actor_name)` | Ajusta o próximo número de uma série; só anda para a frente (`NFCE_NUMBERING_BACKWARDS`) |
+| `acquire_fiscal_dfe_run(target_property, target_source, trigger_name, actor_name)` | Uma execução por fonte por vez; respeita `blocked_until`; toma trava parada há mais de 10 minutos |
+| `release_fiscal_dfe_run(target_property, target_source, run_token, outcome)` | Solta a trava, fecha a execução e grava o resultado; `blocked_until` nunca encurta |
+| `ingest_fiscal_dfe_batch(target_property, target_source, run_token, expected_ult_nsu, cursor_changes, payload)` | Grava o lote e move o cursor na mesma transação; só quem tem a trava grava; `ult_nsu` nunca volta; nota completa nunca volta a resumo; nota cancelada nunca volta a válida |
+
+Estados da NFC-e (o gatilho `nfce_document_guard` vale para qualquer escrita, inclusive a das funções):
+
+| De | Para | Observação |
+|---|---|---|
+| (inserção) | `submitting` | revisão 1, sem chave de acesso |
+| `submitting` | `submitting` | uma vez só: grava a chave e marca o início da transmissão |
+| `submitting`, `unknown` | `unknown`, `rejected`, `issued` | `issued` exige protocolo e data |
+| `issued` | `issued`, `cancelled` | `issued` → `issued` só troca o conteúdo cifrado |
+| `rejected` | `rejected` | só para liberar o número, uma vez |
+| `cancelled` | — | final |
+
+O número de uma nota rejeitada só volta a ficar livre em dois casos: nada chegou a ser transmitido (o banco libera
+sozinho), ou a aplicação informa `release_number` depois de a consulta de protocolo confirmar que a nota não consta
+na SEFAZ. Homologação e produção têm numeração e linhas separadas (coluna `environment`). CPF do consumidor, itens,
+XML assinado e `nfeProc` ficam só em `sealed_payload`, cifrados pela aplicação.
+
+### D4: nota de hospedagem sem o consumo
+
+A única mudança em objeto do baseline é o corpo de `gestao.audit_reservation_invoice` (o gatilho
+`reservation_invoice_guard` e os privilégios ficam como estavam):
+
+- ao reabrir uma nota cancelada (`cancelled` → `draft`) o `scope` **não** é mais forçado para `'total'`: vale o que a
+  aplicação gravar (`'lodging_only'` quando o consumo sai em NFC-e). Número novo de DPS e `number` nulo continuam;
+- depois de enviada (`submitting`, `unknown`, `issued`) o `scope` passa a ser imutável, como o valor e o hash.
+
+Nenhuma nota existente é lida ou alterada. A guarda de md5 do `02` só roda na aplicação original do baseline; trocar
+uma função de `gestao` numa migration nova é permitido. O `04` só faz a troca se a função atual for exatamente a do
+baseline (senão aborta com `GESTAO_04_FUNCAO_INESPERADA`).
+
+### Como aplicar o 04
+
+1. Extrair os dois arquivos do git para uma pasta fora do repositório e conferir o SHA-256 (mesma regra de "Fim de
+   linha" acima). Nunca aplicar a cópia de trabalho de um clone do Windows.
+
+   | Arquivo | SHA-256 (conteúdo com LF) |
+   |---|---|
+   | `04-gestao-notas-fiscais.sql` | `ca0da2e1b29c771cf0eb3ccdcc5ae79da870ac4d1c704895bf513aa30b34f7d0` |
+   | `04-gestao-notas-fiscais-verificacao.sql` | `1d60c07d841400167957b7dc445192efbe5ba5bacdef9d3c05d16108e7035fd6` |
+   | `tests/notas-fiscais.sql` | `f53fbbb0044c815e815bfed87d313304fc3958a3b6a24fd4d496573535df144d` |
+
+2. Aplicar o `04-gestao-notas-fiscais.sql` **como está**: ele já abre e fecha a própria transação (`begin; ... commit;`).
+   A migration entra **antes** do código que a usa: enquanto ela não está aplicada, as telas novas mostram a nota de
+   consumo como "Indisponível" em vez de quebrar.
+3. Rodar o `04-gestao-notas-fiscais-verificacao.sql`. Toda linha com `ok = false` é motivo para parar. As linhas 40 a
+   42 são só registro.
+4. Conferir que nada fora de `gestao` mudou, com as mesmas fotografias usadas no baseline (elas deixam `gestao` de
+   fora de propósito, então têm de sair idênticas às de antes).
+
+Guardas dentro do arquivo (uma guarda que aborta é motivo para parar e entender, nunca para contornar):
+
+- `GESTAO_BANCO_ERRADO (04)`: as mesmas sentinelas do `01` e do `02`.
+- `GESTAO_04_SEM_BASELINE`: o schema `gestao` não está aplicado.
+- `GESTAO_04_JA_APLICADA`: alguma tabela do `04` já existe. O arquivo não é idempotente de propósito.
+- `GESTAO_04_PAPEL_ERRADO`: a sessão não está como `postgres`, o dono de tudo em `gestao`.
+- `GESTAO_04_FUNCAO_INESPERADA`: `audit_reservation_invoice` não é a do baseline.
+- `GESTAO_04_FIM_DE_LINHA`: alguma função entrou com fim de linha do Windows; a transação inteira é desfeita.
+- `lock_timeout` de 10 segundos: se uma trava não sair nesse tempo, a migration desiste em vez de segurar o banco.
+
+Efeitos esperados: a Data API recarrega o cache de schema quando a transação confirma (como em qualquer comando de
+estrutura), e as novas tabelas e funções passam a existir para o `service_role`. O `04` não muda "Exposed schemas".
+
+### O 03 depois do 04
+
+O `03-gestao-verificacao.sql` espera só o baseline. Depois do `04` ele passa a acusar `ok = false` nas contagens
+(linhas 1, 2, 4, 5, 6, 7, 8, 22, 23, 27 e 28), no md5 das funções (linha 29), na matriz de privilégios (linha 33) e
+no md5 dos comentários (linha 35). Isso é esperado: a conferência válida passa a ser a do
+`04-gestao-notas-fiscais-verificacao.sql`, que repete as provas de segurança do `03` (nada para `anon`,
+`authenticated` e `PUBLIC`; dono; `search_path`; chaves estrangeiras só dentro de `gestao`) já com os totais novos.
+Não rodar `01` e `02` de novo, e não usar o `99` (ele apagaria os dados da área).
+
+### Desfazer o 04
+
+Não há arquivo de desfazer. Enquanto as tabelas novas estiverem vazias, desfazer é apagar as 8 tabelas, as 11
+funções novas e recriar `audit_reservation_invoice` com o corpo do `01`, numa transação, com as mesmas guardas.
+Depois da primeira nota de consumo emitida, **não se desfaz**: `nfce_documents` passa a ser o registro fiscal das
+notas autorizadas e do número já usado na SEFAZ. Para tirar a função do ar, desliga-se a chave de ambiente da
+emissão; o banco fica como está.
+
+### Teste do 04
+
+`tests/notas-fiscais.sql` segue as mesmas regras dos outros testes (seção "Testes"): só em banco de ensaio local, com
+`gestao` sem dados, `psql -v ON_ERROR_STOP=1`, e termina em `rollback`. Ele consome as sequences novas e o contador
+da DPS. Prova privilégios e RLS, numeração (ajuste só para a frente, reserva idempotente, uma nota viva por conta,
+reaproveitamento de número liberado), a máquina de estados e o histórico imutável, o vínculo de produtos, a coleta
+(trava, bloqueio, NSU que nunca volta, completa vence resumo, cancelada não volta) e a mudança D4. Os 5 testes
+gerados do baseline continuam passando depois do `04`.
