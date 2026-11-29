@@ -22,6 +22,11 @@ describe("read-only invoice PDF endpoint",()=>{
     expect(response.headers.get("content-disposition")).toBe('inline; filename="nfse-999.pdf"');
     expect((await GET(request("?download=1"),context)).headers.get("content-disposition")).toContain("attachment;");
   });
+  it("nota da reserva é sempre emitida pela pousada: pede a faixa com a logomarca acima do quadro",async()=>{
+    mocks.parse.mockResolvedValue({nNFSe:"999"});
+    expect((await GET(request(),context)).status).toBe(200);
+    expect(mocks.render).toHaveBeenCalledExactlyOnceWith({nNFSe:"999"},{brandStrip:true});
+  });
   it("does not create a document for a pending/missing invoice and redacts failures",async()=>{
     mocks.source.mockResolvedValueOnce(null);expect((await GET(request(),context)).status).toBe(404);
     mocks.source.mockRejectedValueOnce(new Error("sensitive upstream text"));const failed=await GET(request(),context);

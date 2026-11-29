@@ -4,6 +4,7 @@ import QRCode from "qrcode";
 import type { DanfeNfceData, RenderDanfeNfcePdf } from "./types";
 import { formatAccessKey, isValidAccessKey } from "./access-key";
 import { parseDanfeNfce } from "./danfe-data";
+import { embedBrandLogo } from "../brand-logo.server";
 
 /**
  * DANFE NFC-e em PDF, no formato de bobina de 80 mm com altura sob medida (uma página só, do tamanho do conteúdo).
@@ -167,6 +168,24 @@ class Roll {
   }
 }
 
+const LOGO_HEIGHT = 17 * MM;
+/**
+ * Logomarca da pousada no topo do cupom, centralizada, acima do nome fantasia. Entra como mais um bloco da bobina:
+ * a altura da página e tudo o que vem abaixo acompanham. Se a imagem não carregar, o cupom sai sem ela.
+ */
+async function drawBrandLogo(pdf: PDFDocument, roll: Roll) {
+  try {
+    const logo = await embedBrandLogo(pdf, "mono");
+    if (!logo) return;
+    const size = logo.scaleToFit(CONTENT, LOGO_HEIGHT);
+    const top = roll.y;
+    roll.overlay((page, height) => page.drawImage(logo, { x: (PAGE_WIDTH - size.width) / 2, y: height - top - size.height, width: size.width, height: size.height }));
+    roll.space(size.height + 2 * MM);
+  } catch {
+    // Sem logomarca; o DANFE continua completo.
+  }
+}
+
 /** Monta o PDF a partir dos dados já extraídos. */
 async function render(data: DanfeNfceData): Promise<Uint8Array> {
   if (!isValidAccessKey(data.accessKey) || !data.items.length || !data.payments.length || !/^https?:\/\/\S+$/.test(data.qrCodeUrl)) throw new Error("NFCE_DANFE_INVALID");
@@ -186,6 +205,7 @@ async function render(data: DanfeNfceData): Promise<Uint8Array> {
   pdf.setProducer("Gestão - DANFE NFC-e");
 
   // I. Emitente
+  await drawBrandLogo(pdf, roll);
   const tradeName = emitter.xFant && emitter.xFant !== emitter.xNome ? emitter.xFant : "";
   roll.text(tradeName || emitter.xNome, { font: bold, size: 10.5, align: "center" });
   if (tradeName) roll.text(emitter.xNome, { font: normal, size: 7.5, align: "center" });
