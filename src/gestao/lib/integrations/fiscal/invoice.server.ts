@@ -6,7 +6,7 @@ import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server"
 import { listStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
 import type { InvoiceSummary, Recipient } from "./invoice";
-import { invoiceCheckoutPassed, invoiceServiceDescription } from "./invoice";
+import { invoiceCheckoutPassed, invoiceServiceDescription, isImportedConsumptionCharge, lodgingInvoiceAmount } from "./invoice";
 import { parseInvoiceParticipants, type InvoiceParticipants } from "./invoice-participants";
 import type { DpsInput } from "./invoice-transport.server";
 import type { SessionIdentity } from "@/gestao/lib/auth/session-auth.server";
@@ -79,17 +79,21 @@ export async function invoiceSource(reference: string) {
   if (detail.state!=="connected" || detail.detail.externalId!==listed.externalId) throw new Error("SOURCE_UNAVAILABLE");
   const reservation=detail.detail;
   const [prices,charges] = await Promise.all([listPriceBooks([reservation.externalId]),listStayCharges(reservation.externalId)]);
-  const financial = reservationFinancialSnapshot(reservation,charges.state === "connected" ? charges.charges : [],[],prices,charges.state === "connected");
+  const stayCharges = charges.state === "connected" ? charges.charges : [];
+  const financial = reservationFinancialSnapshot(reservation,stayCharges,[],prices,charges.state === "connected");
+  // Nota de hospedagem = hospedagem + extras + consumo lançado à mão. O consumo importado do app (conta de
+  // frigobar e bar) fica fora do valor, da descrição e do hash: ele sai em nota de consumo (NFC-e), conta por conta.
+  const {scope,amountCents,importedConsumptionCents} = lodgingInvoiceAmount(financial.summary.totalCents,stayCharges);
   if (!financial.pricesAvailable || !financial.chargesAvailable || financial.stale || reservation.currency !== "BRL"
-    || !["reserved","booked","contract"].includes(reservation.status) || financial.summary.totalCents < 1) throw new Error("TOTAL_UNAVAILABLE");
+    || !["reserved","booked","contract"].includes(reservation.status) || amountCents < 1) throw new Error("TOTAL_UNAVAILABLE");
   // Match the reservation header, including the already-loaded Stays client fallback.
   // The optional fiscal recipient must never replace the guest of the stay.
   const description = invoiceServiceDescription({...reservation, primaryGuestName:
-    reservation.client?.name ?? reservation.primaryGuestName ?? reservation.guestsList?.find(guest=>guest.primary)?.name ?? null});
+    reservation.client?.name ?? reservation.primaryGuestName ?? reservation.guestsList?.find(guest=>guest.primary)?.name ?? null},scope);
   const payload = {reservation:reservation.externalId,description,checkIn:reservation.checkInDate,checkout:reservation.checkOutDate,checkoutTime:reservation.checkOutTime,
-    book:financial.book,charges:(charges.state === "connected" ? charges.charges : []).filter(c => c.status === "active" && c.kind === "consumption").map(c => ({id:c.id,revision:c.revision,amount:c.amountCents})).sort((a,b)=>a.id.localeCompare(b.id)),total:financial.summary.totalCents};
+    book:financial.book,charges:stayCharges.filter(c => c.status === "active" && c.kind === "consumption" && !isImportedConsumptionCharge(c)).map(c => ({id:c.id,revision:c.revision,amount:c.amountCents})).sort((a,b)=>a.id.localeCompare(b.id)),total:amountCents,scope};
   const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
-  return {reservation,financial,hash,description};
+  return {reservation,financial,hash,description,scope,amountCents,importedConsumptionCents};
 }
 async function getRow(reference: string) {
   const current = await invoiceSource(reference); const {db,property} = await context();
@@ -101,14 +105,15 @@ export async function getInvoiceEditor(reference: string) {
   const {current,row,db,property} = await getRow(reference);
   const history = row ? await db.from("reservation_invoice_events").select("number,status,created_at").eq("property_id",property).eq("invoice_id",row.id).in("status",["issued","cancelled"]).order("revision",{ascending:false}).limit(20) : null;
   return {current,invoice:row ? {id:row.id,status:row.status,revision:row.revision,amount_cents:row.amount_cents,number:row.number,scope:row.scope} : null,
-    recipient:row ? unseal(row).recipient : {document:"",name:"",email:""}, changed:!!row && ["draft","rejected"].includes(row.status) && row.snapshot_hash!==current.hash,history:history?.data??[]};
+    recipient:row ? unseal(row).recipient : {document:"",name:"",email:""}, changed:!!row && ["draft","rejected"].includes(row.status) && (row.snapshot_hash!==current.hash || row.scope!==current.scope),history:history?.data??[]};
 }
 export async function prepareInvoice(reference: string, recipient: Recipient, expectedRevision: number, actor: string) {
   const {current,db,property,row} = await getRow(reference);
   if (row && (!["draft","rejected","cancelled"].includes(row.status) || row.revision!==expectedRevision)) throw new Error("INVOICE_LOCKED");
   if (!row && expectedRevision!==0) throw new Error("INVOICE_CHANGED");
   const description = current.description;
-  const changes = {status:"draft",number:null,revision:(row?.revision ?? 0)+1,amount_cents:current.financial.summary.totalCents,snapshot_hash:current.hash,actor,
+  // scope vai explícito em toda preparação: o banco não escolhe mais o scope sozinho (nem ao reabrir nota cancelada).
+  const changes = {status:"draft",number:null,revision:(row?.revision ?? 0)+1,amount_cents:current.amountCents,scope:current.scope,snapshot_hash:current.hash,actor,
     sealed_payload:sealFiscalPayload({recipient,description,competence:current.reservation.checkOutDate},`${property}:${current.reservation.externalId}`)};
   const result = row ? await db.from("reservation_invoices").update(changes).eq("property_id",property).eq("id",row.id).eq("revision",row.revision).select("id").single()
     : await db.from("reservation_invoices").insert({...changes,property_id:property,reservation_external_id:current.reservation.externalId}).select("id").single();
@@ -137,7 +142,8 @@ export async function authorizeInvoice(reference: string,revision: number,actor:
   if (!issuanceConfigured()) throw new Error("CERTIFICATE_MISSING");
   const {current,row} = await getRow(reference);
   if (!row || row.status!=="draft" || row.revision!==revision) throw new Error("INVOICE_CHANGED");
-  if (row.snapshot_hash!==current.hash || row.amount_cents!==current.financial.summary.totalCents) throw new Error("TOTAL_CHANGED");
+  // Rascunho antigo (com o consumo importado dentro, scope "total") nunca é enviado: pede nova preparação.
+  if (row.snapshot_hash!==current.hash || Number(row.amount_cents)!==current.amountCents || row.scope!==current.scope) throw new Error("TOTAL_CHANGED");
   if (!invoiceCheckoutPassed(current.reservation.checkOutDate,current.reservation.checkOutTime)) throw new Error("CHECKOUT_REQUIRED");
   const {signDps,fiscalRequest}=await import("./invoice-transport.server");
   const payload = unseal(row); payload.signedXml = signDps(expected(row,payload));
