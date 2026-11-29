@@ -233,25 +233,31 @@ export default function QuestoesRespostasPage() {
                 disponíveis pra qualquer uma escolher de novo, e tudo que já tinha sido preenchido
                 naquela tentativa (itens marcados, ocorrências, observação) é apagado.
               </P>
-              <SubHeading>Limpeza adicional (uma vez por semana, por suíte)</SubHeading>
+              <SubHeading>Limpeza adicional (a cada duas semanas, por suíte)</SubHeading>
               <P>
-                Uma vez por semana (de segunda a domingo), cada suíte recebe uma <strong>limpeza adicional</strong>:
+                A cada duas semanas, cada suíte recebe uma <strong>limpeza adicional</strong>:
                 quatro itens extras (filtro do ar condicionado, topo do armário, base da cama e espelho da cama)
-                acrescentados ao checklist de uma <strong>troca</strong>, de uma <strong>saída com chegada</strong> ou
-                de uma <strong>somente saída</strong>. No Planejamento Diário aparece uma etiqueta “+ Limpeza adicional”
+                acrescentados ao checklist de uma <strong>troca</strong> ou de uma <strong>somente saída</strong>
+                (a <strong>saída com chegada</strong> não recebe mais, desde 30/11/2026; até 29/11/2026 eram uma vez por semana
+                e a saída com chegada também recebia). No Planejamento Diário aparece uma etiqueta “+ Limpeza adicional”
                 e, nas telas da camareira, o nome fica, por exemplo, “Troca com Limpeza adicional”.
               </P>
               <P>
                 O sistema escolhe sozinho, a cada sincronização com a Stays, quais suítes recebem. Desde 11/11/2026 o limite
                 de cada dia depende de quantas suítes têm serviço nele: até 5 suítes, no máximo 3 limpezas adicionais; de
                 6 a 9 suítes, no máximo 2; com mais de 9 suítes, nenhuma — e nunca mais de 3 num mesmo dia. Nenhuma suíte
-                recebe mais de uma por semana, e quem ficou sem na semana anterior passa na frente. A ordem de prioridade
+                recebe outra limpeza adicional antes de 14 dias da anterior (conta também para a frente, se já houver uma
+                marcada), e quem ficou sem nas duas semanas anteriores passa na frente. A ordem de prioridade
                 dos dias é segunda, terça, quarta, quinta, sexta, domingo e, por último, sábado; se a semana começar com
                 feriados seguidos (só a segunda; segunda e terça; segunda a quarta…), esses dias passam a valer como o
                 domingo e a ordem normal recomeça no primeiro dia seguinte; o Carnaval (segunda a quarta) sempre conta
                 assim. Entre as suítes do
-                dia, a preferência é somente saída, depois saída com chegada, depois troca. Serviços
-                já escolhidos ou iniciados nunca são alterados.
+                dia, a preferência é somente saída, depois troca. Serviços
+                já escolhidos ou iniciados nunca são alterados. Nos serviços ainda não escolhidos e que você não editou à
+                mão, a sincronização também retira a marca que deixou de valer pela regra nova (por exemplo, uma saída com
+                chegada marcada antes de 30/11/2026, ou uma suíte que ficaria a menos de 14 dias da anterior) e escolhe
+                outra suíte no lugar. Você ainda pode incluir ou tirar a limpeza adicional de uma suíte à mão no
+                Planejamento Diário (inclusive em saída com chegada); a marca manual é respeitada.
               </P>
               <P>
                 Esse serviço é feito por <strong>duas camareiras</strong>. A primeira escolhe como sempre e é a única que
