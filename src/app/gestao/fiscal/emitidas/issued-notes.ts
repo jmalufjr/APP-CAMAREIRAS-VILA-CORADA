@@ -199,6 +199,38 @@ export function parseIssuedFilters(params: { tipo?: string; estado?: string; q?:
   };
 }
 
+/**
+ * Abas da lista: as três primeiras são notas de verdade (todas, só hospedagem, só consumo); a última é a das notas
+ * de teste, que nunca se misturam com as outras.
+ */
+export type IssuedTab = "todas" | IssuedNoteKind | "teste";
+export const ISSUED_TABS: ReadonlyArray<{ key: IssuedTab; label: string }> = [
+  { key: "todas", label: "Todas" }, { key: "nfse", label: ISSUED_KIND_LABELS.nfse }, { key: "nfce", label: ISSUED_KIND_LABELS.nfce },
+  { key: "teste", label: "Notas de teste" },
+];
+
+export function issuedTab(filters: Pick<IssuedFilters, "test" | "kind">): IssuedTab {
+  return filters.test ? "teste" : filters.kind || "todas";
+}
+
+/**
+ * Parte do endereço depois de "?" para uma aba. Trocar de aba leva junto a situação, a busca e o período escolhidos
+ * (a página volta para a primeira); a paginação passa a página em "page".
+ */
+export function issuedQuery(tab: IssuedTab, keep: { state?: string; q?: string; period?: string; page?: number } = {}): string {
+  return new URLSearchParams({
+    ...(tab === "teste" ? { ambiente: "teste" } : tab !== "todas" ? { tipo: tab } : {}),
+    ...(keep.state ? { estado: keep.state } : {}), ...(keep.q ? { q: keep.q } : {}), ...(keep.period ? { periodo: keep.period } : {}),
+    ...(keep.page && keep.page > 1 ? { pagina: String(keep.page) } : {}),
+  }).toString();
+}
+
+/** Contadores das abas: quantas linhas de uma seleção (período, situação e busca já aplicados) há em cada tipo. */
+export function issuedTabCounts(rows: readonly IssuedNoteRow[]): { todas: number; nfse: number; nfce: number } {
+  const nfse = rows.filter(row => row.kind === "nfse").length;
+  return { todas: rows.length, nfse, nfce: rows.length - nfse };
+}
+
 /** true quando a busca tem letras: aí ela também procura no nome do hóspede e de quem recebeu a nota. */
 export function searchesNames(search: string): boolean {
   return /[a-z]/.test(search);

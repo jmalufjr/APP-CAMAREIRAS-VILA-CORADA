@@ -4,10 +4,13 @@ import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import type { NoteState } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { ActionBar, Button, ButtonLink, Field } from "../_ui";
 import { DocumentPreview } from "../document-preview";
 import { callFiscalApi } from "../fiscal-client";
-import styles from "../fiscal.module.css";
+import shared from "../fiscal.module.css";
+import styles from "./issued.module.css";
 import { cancelBlockedText, type NfceRowActions } from "./issued-notes";
+import { MenuItem, MenuLink, MenuNote, MoreMenu } from "./more-menu";
 
 const REASON_MIN = 15;
 const REASON_MAX = 255;
@@ -22,7 +25,9 @@ const QUERY_HINTS: Record<Exclude<NfceRowActions["query"], null>, string> = {
 };
 
 /**
- * Ações de uma nota de consumo na lista de emitidas: ver PDF, baixar XML, consultar o resultado e cancelar.
+ * Ações de uma nota de consumo na lista de emitidas. À vista ficam as de todo dia: ver o PDF e baixar o XML. As de
+ * uso raro (consultar o resultado, cancelar, XML do cancelamento) ficam no menu "Mais". Nota sem arquivo (recusada
+ * ou sem resposta) mostra a consulta à vista, porque é a única coisa a fazer nela.
  * "state" é sempre a situação real do documento; "test" só muda os textos (nota do ambiente de teste).
  * "actions" diz o que esta nota oferece (ver nfceRowActions): sem ela, nem consulta nem cancelamento aparecem.
  */
@@ -60,37 +65,46 @@ export function NfceActions({ id, number, state, canWrite, test = false, actions
 
   const blocked = cancelBlockedText(actions.cancel, test);
   const fileBase = test ? `nota-consumo-teste-${number}` : `nota-consumo-${number}`;
-  return <div className={styles.actions}>
-    {hasFile ? <DocumentPreview path={`${base}/pdf`} title={`Nota de consumo nº ${number}${test ? " (teste)" : ""}${state === "cancelled" ? " (cancelada)" : ""}`}
-      origin={test ? "Nota de consumo de teste, sem valor fiscal" : "Nota de consumo emitida pela pousada"} fileName={`${fileBase}.pdf`} xmlAvailable /> : null}
-    {hasFile ? <a className={styles.buttonQuiet} href={gestaoPath(`${base}/xml`)} download={`${fileBase}.xml`}>Baixar XML</a> : null}
-    {state === "cancelled" && canWrite ? <a className={styles.buttonQuiet} href={gestaoPath(`${base}/xml?tipo=cancelamento`)}
-      download={`${fileBase}-cancelamento.xml`}>Baixar XML do cancelamento</a> : null}
-    {actions.query ? <button type="button" className={styles.buttonQuiet} disabled={busy || !canWrite} title={QUERY_HINTS[actions.query]} onClick={() => run("query")}>
-      {busy ? "Consultando…" : QUERY_LABELS[actions.query]}</button> : null}
-    {actions.cancel === "allowed" ? <button type="button" className={styles.buttonDanger} disabled={busy || !canWrite}
-      onClick={() => { setFeedback(null); setCancelOpen(true); dialogRef.current?.showModal(); }}>Cancelar</button> : null}
-    {blocked ? <small>{blocked}</small> : null}
+  const cancellationFile = state === "cancelled" && canWrite;
+  const queryLabel = actions.query ? (busy ? "Consultando…" : QUERY_LABELS[actions.query]) : "";
+  // Com arquivo, a consulta é de uso raro e vai para o menu; sem arquivo, ela é a ação da linha.
+  const queryInMenu = !!actions.query && hasFile;
+  const hasMenu = queryInMenu || cancellationFile || actions.cancel === "allowed" || !!blocked;
+  const noteLabel = `nota de consumo nº ${number}${test ? " (teste)" : ""}`;
+  return <div className={styles.rowActions}>
+    <ActionBar label={`Ações da ${noteLabel}`}>
+      {hasFile ? <DocumentPreview path={`${base}/pdf`} title={`Nota de consumo nº ${number}${test ? " (teste)" : ""}${state === "cancelled" ? " (cancelada)" : ""}`}
+        origin={test ? "Nota de consumo de teste, sem valor fiscal" : "Nota de consumo emitida pela pousada"} fileName={`${fileBase}.pdf`} xmlAvailable /> : null}
+      {hasFile ? <ButtonLink size="sm" href={gestaoPath(`${base}/xml`)} download={`${fileBase}.xml`}>Baixar XML</ButtonLink> : null}
+      {actions.query && !queryInMenu ? <Button size="sm" disabled={busy || !canWrite} title={QUERY_HINTS[actions.query]} onClick={() => run("query")}>{queryLabel}</Button> : null}
+      {hasMenu ? <MoreMenu label={noteLabel}>
+        {actions.query && queryInMenu ? <MenuItem disabled={busy || !canWrite} title={QUERY_HINTS[actions.query]} onClick={() => run("query")}>{queryLabel}</MenuItem> : null}
+        {cancellationFile ? <MenuLink href={gestaoPath(`${base}/xml?tipo=cancelamento`)} download={`${fileBase}-cancelamento.xml`}>Baixar XML do cancelamento</MenuLink> : null}
+        {actions.cancel === "allowed" ? <MenuItem danger disabled={busy || !canWrite}
+          onClick={() => { setFeedback(null); setCancelOpen(true); dialogRef.current?.showModal(); }}>Cancelar</MenuItem> : null}
+        {blocked ? <MenuNote>{blocked}</MenuNote> : null}
+      </MoreMenu> : null}
+    </ActionBar>
     {feedback && !cancelOpen ? <p className={styles.feedback} data-tone={feedback.tone} role={feedback.tone === "bad" ? "alert" : "status"}>{feedback.text}</p> : null}
 
-    {actions.cancel === "allowed" ? <dialog ref={dialogRef} className={styles.dialog} data-size="small" aria-label={`Cancelar a nota de consumo nº ${number}`}
+    {actions.cancel === "allowed" ? <dialog ref={dialogRef} className={shared.dialog} data-size="small" aria-label={`Cancelar a nota de consumo nº ${number}`}
       onClose={() => setCancelOpen(false)}>
-      <div className={styles.dialogHead}><div><span>Nota de consumo</span><strong>Cancelar a nota nº {number}</strong></div></div>
-      <div className={styles.dialogBody}>
+      <div className={shared.dialogHead}><div><span>Nota de consumo</span><strong>Cancelar a nota nº {number}</strong></div></div>
+      <div className={shared.dialogBody}>
         <p>{test ? "Esta é uma nota de teste, sem valor fiscal. O cancelamento é enviado ao ambiente de teste da SEFAZ e não pode ser desfeito."
           : "O cancelamento é enviado à SEFAZ e não pode ser desfeito. Depois dele, a conta volta a ficar sem nota e pode receber uma nova."}</p>
-        <label className={styles.field}>Motivo do cancelamento
+        <Field label="Motivo do cancelamento">
           <textarea value={reason} maxLength={REASON_MAX} disabled={busy} onChange={event => setReason(event.target.value)}
             placeholder="Ex.: nota emitida com o CPF errado do consumidor" />
-          <span className={styles.fieldHint}>Entre {REASON_MIN} e {REASON_MAX} letras. Agora: {trimmed.length}.</span>
-        </label>
-        {feedback?.tone === "bad" ? <p className={styles.feedback} data-tone="bad" role="alert">{feedback.text}</p> : null}
-        {feedback?.tone === "bad" && actions.query ? <p className={styles.fieldHint}>Se ficou a dúvida se o cancelamento chegou à SEFAZ, feche esta janela e use “{QUERY_LABELS[actions.query]}” na linha da nota antes de tentar de novo.</p> : null}
+          <span className={styles.reasonHint}>Entre {REASON_MIN} e {REASON_MAX} letras. Agora: {trimmed.length}.</span>
+        </Field>
+        {feedback?.tone === "bad" ? <p className={styles.dialogError} role="alert">{feedback.text}</p> : null}
+        {feedback?.tone === "bad" && actions.query ? <p className={styles.dialogNote}>Se ficou a dúvida se o cancelamento chegou à SEFAZ, feche esta janela e use “{QUERY_LABELS[actions.query]}”, no menu “Mais” da linha da nota, antes de tentar de novo.</p> : null}
       </div>
-      <div className={styles.dialogFoot}>
-        <button type="button" className={styles.buttonSecondary} disabled={busy} onClick={() => dialogRef.current?.close()}>Voltar sem cancelar</button>
-        <button type="button" className={styles.buttonDanger} data-solid="true" disabled={busy || !reasonValid || !canWrite} onClick={() => run("cancel")}>
-          {busy ? "Enviando o cancelamento…" : "Cancelar esta nota"}</button>
+      <div className={shared.dialogFoot}>
+        <Button disabled={busy} onClick={() => dialogRef.current?.close()}>Voltar sem cancelar</Button>
+        <Button variant="danger" disabled={busy || !reasonValid || !canWrite} onClick={() => run("cancel")}>
+          {busy ? "Enviando o cancelamento…" : "Cancelar esta nota"}</Button>
       </div>
     </dialog> : null}
   </div>;

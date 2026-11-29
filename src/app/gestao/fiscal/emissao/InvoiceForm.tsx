@@ -3,9 +3,10 @@ import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { InvoiceState, Recipient } from "@/gestao/lib/integrations/fiscal/invoice";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import { Button, Field, InlineNotice } from "../_ui";
 import { money } from "../fiscal-format";
+import styles from "./emission.module.css";
 import { invoiceFailure, invoiceRequestBody, type InvoiceAction } from "./invoice-request";
-import styles from "./issuance.module.css";
 
 type Props = {
   invoiceId?: string; reference: string; revision: number; status: InvoiceState | null; recipient: Recipient;
@@ -58,47 +59,52 @@ export function InvoiceForm(props: Props) {
     }
   }
 
+  const messages = <>
+    {error ? <InlineNotice tone="bad">{error}</InlineNotice> : null}
+    {feedback ? <InlineNotice tone="ok">{feedback}</InlineNotice> : null}
+  </>;
+
   if (props.status === "issued") return <div className={styles.form} aria-busy={busy}>
     <div className={styles.approval}><strong>Cancelou esta nota no portal?</strong>
       <p className={styles.hint}>Consulte o cancelamento para liberar uma nova preparação. Esta ação só consulta o portal nacional: não cancela nem emite notas.</p>
-      <div><button className={styles.secondary} type="button" disabled={busy || !props.canWrite} onClick={() => action("check")}>{busy ? "Consultando cancelamento…" : "Verificar cancelamento no portal"}</button></div>
+      <div className={styles.formActions}><Button variant="secondary" icon="refresh" disabled={busy || !props.canWrite} onClick={() => action("check")}>{busy ? "Consultando cancelamento…" : "Verificar cancelamento no portal"}</Button></div>
       {!props.canWrite && <p className={styles.hint}>A consulta exige acesso de administrador.</p>}
-      {feedback && <p role="status" className={styles.success}>{feedback}</p>}{error && <p role="alert" className={styles.error}>{error}</p>}
+      {messages}
     </div>
     <p className={styles.hint}>Enquanto não houver cancelamento confirmado, outra emissão fica bloqueada para evitar duplicidade.</p>
   </div>;
 
   return <div className={styles.form} aria-busy={busy}>
-    {props.status === "cancelled" && <p className={styles.notice}>Cancelamento confirmado no portal nacional. A nota anterior permanece no histórico. Salvar uma nova preparação reserva um novo número de envio; nenhuma emissão será automática.</p>}
+    {props.status === "cancelled" && <InlineNotice tone="warn">Cancelamento confirmado no portal nacional. A nota anterior permanece no histórico. Salvar uma nova preparação reserva um novo número de envio; nenhuma emissão será automática.</InlineNotice>}
     {editable && <>
-      <div><strong>Quem recebe a nota <small>(opcional)</small></strong>
+      <div className={styles.formHead}><strong>Quem recebe a nota <small>(opcional)</small></strong>
         <p className={styles.hint}>Para a nota sair no nome de uma pessoa ou empresa, preencha CPF ou CNPJ e nome. Para sair sem identificação, deixe todos os campos vazios.</p></div>
       <div className={styles.fields}>
-        <label>CPF ou CNPJ<input autoComplete="off" inputMode="numeric" maxLength={18} disabled={!props.canWrite || busy} value={recipient.document} onChange={e => setRecipient({ ...recipient, document: e.target.value })} /></label>
-        <label>Nome ou razão social<input autoComplete="off" maxLength={150} disabled={!props.canWrite || busy} value={recipient.name} onChange={e => setRecipient({ ...recipient, name: e.target.value })} /></label>
-        <label>E-mail (opcional)<input type="email" autoComplete="off" maxLength={80} disabled={!props.canWrite || busy} value={recipient.email} onChange={e => setRecipient({ ...recipient, email: e.target.value })} /></label>
+        <Field label="CPF ou CNPJ"><input autoComplete="off" inputMode="numeric" maxLength={18} disabled={!props.canWrite || busy} value={recipient.document} onChange={e => setRecipient({ ...recipient, document: e.target.value })} /></Field>
+        <Field label="Nome ou razão social"><input autoComplete="off" maxLength={150} disabled={!props.canWrite || busy} value={recipient.name} onChange={e => setRecipient({ ...recipient, name: e.target.value })} /></Field>
+        <Field label="E-mail" hint="opcional"><input type="email" autoComplete="off" maxLength={80} disabled={!props.canWrite || busy} value={recipient.email} onChange={e => setRecipient({ ...recipient, email: e.target.value })} /></Field>
       </div>
-      {props.changed && <p className={styles.notice}>Os dados da reserva mudaram desde a preparação. Revise e salve novamente antes de autorizar.</p>}
-      <div className={styles.actions}>
-        <button className={styles.secondary} type="button" disabled={busy || !props.canWrite} onClick={() => action("prepare")}>{busy ? "Processando…" : props.status === "cancelled" ? "Preparar nova nota" : "Salvar preparação"}</button>
+      {props.changed && <InlineNotice tone="warn">Os dados da reserva mudaram desde a preparação. Revise e salve novamente antes de autorizar.</InlineNotice>}
+      <div className={styles.formActions}>
+        <Button variant="secondary" disabled={busy || !props.canWrite} onClick={() => action("prepare")}>{busy ? "Processando…" : props.status === "cancelled" ? "Preparar nova nota" : "Salvar preparação"}</Button>
         <span className={styles.hint}>Salvar não emite a nota.</span>
       </div>
     </>}
-    {!props.eligible && <p className={styles.notice}>Emissão bloqueada até o check-out. Sem horário informado, a liberação ocorre no dia seguinte.</p>}
-    {!props.configured && <p className={styles.notice}>A emissão ainda não foi ligada no servidor. Você pode revisar e preparar os dados.</p>}
+    {!props.eligible && <InlineNotice tone="warn">Emissão bloqueada até o check-out. Sem horário informado, a liberação ocorre no dia seguinte.</InlineNotice>}
+    {!props.configured && <InlineNotice tone="warn">A emissão ainda não foi ligada no servidor. Você pode revisar e preparar os dados.</InlineNotice>}
     {props.status === "draft" && <div className={styles.approval}>
       <strong>Autorizar a emissão{amountKnown ? ` · valor da nota ${money(props.amountCents)}` : ""}</strong>
-      <label><input type="checkbox" checked={notIssuedElsewhere} onChange={e => setNotIssuedElsewhere(e.target.checked)} disabled={busy || !props.canWrite} />Confirmei que não existe outra nota ativa para esta estadia, no portal ou em outro sistema.</label>
-      <label><input type="checkbox" checked={authorized} onChange={e => setAuthorized(e.target.checked)} disabled={busy || !props.canWrite} />Conferi quem recebe a nota e o valor{amountKnown ? ` de ${money(props.amountCents)}` : ""}, e autorizo a emissão desta nota de hospedagem, com valor fiscal.</label>
-      <div><button type="button" className={styles.button} disabled={busy || !props.canWrite || !props.eligible || !props.configured || props.changed || dirty || !authorized || !notIssuedElsewhere || !amountKnown} onClick={() => action("authorize")}>{busy ? "Consultando a emissão…" : "Autorizar e emitir a nota"}</button></div>
+      <label className={styles.check}><input type="checkbox" checked={notIssuedElsewhere} onChange={e => setNotIssuedElsewhere(e.target.checked)} disabled={busy || !props.canWrite} /><span>Confirmei que não existe outra nota ativa para esta estadia, no portal ou em outro sistema.</span></label>
+      <label className={styles.check}><input type="checkbox" checked={authorized} onChange={e => setAuthorized(e.target.checked)} disabled={busy || !props.canWrite} /><span>Conferi quem recebe a nota e o valor{amountKnown ? ` de ${money(props.amountCents)}` : ""}, e autorizo a emissão desta nota de hospedagem, com valor fiscal.</span></label>
+      <div className={styles.formActions}><Button variant="primary" disabled={busy || !props.canWrite || !props.eligible || !props.configured || props.changed || dirty || !authorized || !notIssuedElsewhere || !amountKnown} onClick={() => action("authorize")}>{busy ? "Consultando a emissão…" : "Autorizar e emitir a nota"}</Button></div>
       {dirty && <p className={styles.hint}>Salve as alterações de quem recebe a nota antes de autorizar.</p>}
       {!amountKnown && <p className={styles.hint}>O valor desta nota não pôde ser conferido agora. Atualize a página antes de autorizar.</p>}
       <p className={styles.hint}>Se o valor da reserva mudar entre a conferência e o envio, a nota não é emitida e esta tela pede a confirmação de novo com o valor atualizado.</p>
     </div>}
-    {(props.status === "unknown" || props.status === "submitting") && <div className={styles.approval}><p className={styles.hint}>O envio já foi iniciado. Consulte o resultado sem reenviar a nota.</p><button type="button" className={styles.secondary} disabled={busy || !props.canWrite} onClick={() => action("check")}>{busy ? "Consultando resultado…" : "Consultar resultado da emissão"}</button></div>}
-    {props.status === "rejected" && <p className={styles.notice}>O portal nacional não aceitou a nota e confirmou que ela não foi emitida. Revise os dados e salve a preparação para autorizar uma nova tentativa.</p>}
-    {!props.canWrite && <p className={styles.notice}>Seu acesso permite consultar. A autorização de emissão exige um administrador.</p>}
-    {error && <p className={styles.error} role="alert">{error}</p>}
-    {feedback && <p className={styles.success} role="status">{feedback}</p>}
+    {(props.status === "unknown" || props.status === "submitting") && <div className={styles.approval}><p className={styles.hint}>O envio já foi iniciado. Consulte o resultado sem reenviar a nota.</p>
+      <div className={styles.formActions}><Button variant="secondary" icon="refresh" disabled={busy || !props.canWrite} onClick={() => action("check")}>{busy ? "Consultando resultado…" : "Consultar resultado da emissão"}</Button></div></div>}
+    {props.status === "rejected" && <InlineNotice tone="warn">O portal nacional não aceitou a nota e confirmou que ela não foi emitida. Revise os dados e salve a preparação para autorizar uma nova tentativa.</InlineNotice>}
+    {!props.canWrite && <InlineNotice>Seu acesso permite consultar. A autorização de emissão exige um administrador.</InlineNotice>}
+    {messages}
   </div>;
 }

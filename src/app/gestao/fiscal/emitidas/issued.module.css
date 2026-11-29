@@ -1,0 +1,90 @@
+/*
+ * Notas emitidas: o desenho próprio desta seção, em cima do kit (../_ui).
+ * Não cria cor: usa os tokens --f-* de ../fiscal.module.css, ligados pelo FiscalPage. O único valor por extenso é a
+ * sombra do menu, em rgba do bordô, a mesma das janelas da área.
+ */
+
+/* ---------- Tipo da nota: ícone + nome ---------- */
+.kind { display: inline-flex; align-items: center; gap: 0.65rem; min-width: 0; }
+.kindIcon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 2.25rem; height: 2.25rem; border: 1px solid var(--f-line); border-radius: 50%; background: var(--f-soft); color: var(--f-wine); }
+.kind[data-kind="nfce"] .kindIcon { background: var(--f-paper); color: var(--f-gold-ink); }
+.kindText { display: grid; min-width: 0; line-height: 1.3; }
+.kindText strong { white-space: nowrap; }
+.nowrap { white-space: nowrap; }
+
+/*
+ * A tabela tem oito colunas e precisa caber ao lado do menu lateral aberto, que muda a largura que sobra. Por isso
+ * ela se arruma pela largura que TEM (contêiner), em três passos, e nunca deixa de mostrar nada:
+ *  - acima de 1100px: as oito colunas, com as células um pouco mais juntas do que o padrão do kit;
+ *  - de 900px a 1100px: as colunas "Número" e "Para quem" somem e o conteúdo delas desce para dentro das colunas
+ *    "Tipo" e "Reserva e hóspede"; o botão "Mais" fica só com o ícone;
+ *  - até 900px: cada linha vira um cartão, igual ao que o kit faz no celular (as regras abaixo repetem as do kit
+ *    para tabela em cartões, só que ligadas à largura do contêiner em vez da largura da janela).
+ */
+.tableFit { container-type: inline-size; min-width: 0; }
+.tableFit .recipientInline, .tableFit .numberInline { display: none; }
+@container (min-width: 1100.02px) {
+  .tableFit td span[data-wrap="true"] { white-space: nowrap; }
+}
+@container (min-width: 900.02px) {
+  .tableFit table th, .tableFit table td { padding-left: 0.6rem; padding-right: 0.6rem; }
+  .tableFit table th:first-child, .tableFit table td:first-child { padding-left: 1.35rem; }
+  .tableFit table th:last-child, .tableFit table td:last-child { padding-right: 1.35rem; }
+}
+@container (min-width: 900.02px) and (max-width: 1100px) {
+  .tableFit table th:nth-child(2), .tableFit table td:nth-child(2),
+  .tableFit table th:nth-child(5), .tableFit table td:nth-child(5) { display: none; }
+  .tableFit .recipientInline { display: block; }
+  .tableFit .numberInline { display: inline; }
+  .tableFit .moreText { display: none; }
+  .tableFit .moreIcon { margin: 0 -0.2rem; }
+}
+@container (max-width: 900px) {
+  .tableFit > div { overflow: visible; }
+  .tableFit table, .tableFit table tbody, .tableFit table td { display: block; }
+  .tableFit table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tableFit table tbody { display: grid; gap: 0.7rem; padding: 0.8rem 1rem 1rem; }
+  .tableFit table tr { display: grid; padding: 0.85rem 0.95rem; border: 1px solid var(--f-line); border-radius: 12px; background: #fff; }
+  .tableFit table tbody tr:hover td { background: transparent; }
+  .tableFit table td { display: grid; grid-template-columns: 6.4rem minmax(0, 1fr); align-items: start; gap: 0.6rem; width: auto; padding: 0.32rem 0; border: 0; text-align: left; white-space: normal; }
+  .tableFit table td::before { content: attr(data-label); padding-top: 0.12rem; color: var(--f-muted); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+  .tableFit table td[data-numeric="true"] { text-align: left; }
+  .tableFit table td[data-full="true"], .tableFit table td[data-actions="true"] { grid-template-columns: minmax(0, 1fr); width: auto; text-align: left; white-space: normal; }
+  .tableFit table td[data-full="true"]::before, .tableFit table td[data-actions="true"]::before { display: none; }
+  .tableFit table td[data-primary="true"] { order: -1; padding-bottom: 0.5rem; font-size: 0.98rem; }
+  .tableFit table td[data-actions="true"] { margin-top: 0.45rem; padding-top: 0.75rem; border-top: 1px solid var(--f-line-soft); }
+  .tableFit table td[data-actions="true"] [role="group"] { justify-content: flex-start; flex-wrap: wrap; }
+  .tableFit .rowActions { justify-items: start; }
+  .tableFit .feedback { max-width: none; text-align: left; }
+}
+
+/* ---------- Ações da linha: o que mais se usa à vista, o resto no menu "Mais" ---------- */
+.rowActions { display: grid; justify-items: end; gap: 0.4rem; }
+.feedback { margin: 0; max-width: 19rem; font-size: 0.8rem; line-height: 1.45; text-align: right; white-space: normal; }
+.feedback[data-tone="ok"] { color: var(--f-ok); }
+.feedback[data-tone="bad"] { color: var(--f-bad); }
+.moreIcon { flex: none; margin-right: -0.2rem; opacity: 0.8; }
+.menu { position: fixed; inset: auto; min-width: 14rem; max-width: min(20rem, calc(100vw - 1rem)); margin: 0; padding: 0.35rem; border: 1px solid var(--f-line); border-radius: 12px; background: var(--f-paper); color: var(--f-ink); font-size: 0.86rem; line-height: 1.4; text-align: left; white-space: normal; box-shadow: 0 18px 40px -18px rgba(40, 18, 27, 0.55); }
+.menu:popover-open { display: grid; gap: 0.1rem; }
+/* Navegador antigo, sem popover: o menu não abre nem fecha, então os itens ficam à vista, logo abaixo dos botões. */
+@supports not selector(:popover-open) {
+  .menu { position: static; display: grid; gap: 0.1rem; margin-top: 0.4rem; box-shadow: none; }
+}
+.menuItem { display: flex; align-items: center; width: 100%; min-height: 2.75rem; padding: 0.5rem 0.8rem; border: 0; border-radius: 8px; background: transparent; color: var(--f-wine); font: inherit; font-weight: 700; line-height: 1.3; text-align: left; text-decoration: none; cursor: pointer; }
+.menuItem:hover:not(:disabled) { background: var(--f-soft); }
+.menuItem:focus-visible { outline: 3px solid var(--f-gold); outline-offset: -2px; }
+.menuItem:disabled { opacity: 0.5; cursor: not-allowed; }
+.menuItem[data-danger="true"] { color: var(--f-bad); }
+.menuItem[data-danger="true"]:hover:not(:disabled) { background: var(--f-bad-bg); }
+.menuNote { margin: 0; padding: 0.5rem 0.8rem; color: var(--f-muted); font-size: 0.78rem; line-height: 1.45; }
+.menuItem + .menuNote, .menuNote + .menuItem { border-top: 1px solid var(--f-line-soft); border-radius: 0 0 8px 8px; }
+
+/* ---------- Janela de cancelamento ---------- */
+.reasonHint { color: var(--f-muted); font-size: 0.76rem; font-weight: 400; }
+.dialogNote { margin: 0; color: var(--f-muted); font-size: 0.8rem; line-height: 1.5; }
+.dialogError { margin: 0; color: var(--f-bad); font-size: 0.84rem; line-height: 1.5; }
+
+@media (max-width: 760px) {
+  .rowActions { justify-items: start; }
+  .feedback { max-width: none; text-align: left; }
+}

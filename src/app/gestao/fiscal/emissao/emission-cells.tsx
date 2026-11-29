@@ -1,14 +1,31 @@
+import type { ReactNode } from "react";
 import type { ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { StatusPill } from "../_ui";
 import { money, plural } from "../fiscal-format";
 import { hasTestNote } from "../fiscal-note-state";
-import { StatePill } from "../fiscal-ui";
-import shared from "../fiscal.module.css";
 import type { ConsumptionSplit } from "./emission-board";
+import styles from "./emission.module.css";
 
 /**
- * As duas células de nota de uma linha de "Emitir notas". O selo usa o mesmo estado e o mesmo nome dos selos da
- * reserva; a frase de baixo diz o que aquele estado quer dizer para quem vai emitir.
+ * As duas notas de uma reserva em "Emitir notas": cada uma é um bloco com o nome ("Hospedagem" ou "Consumo"), o
+ * selo, o valor em destaque e uma frase. O selo usa o mesmo estado e o mesmo nome dos selos da reserva; a frase diz
+ * o que aquele estado quer dizer para quem vai emitir. O botão de emitir fica logo abaixo, na linha (emission-row).
  */
+function NoteBlock({ title, state, pill, value, children }: {
+  title: string;
+  state: string;
+  /** Selo no lugar do padrão (ex.: emitida com diferença a conferir, que não fica verde). */
+  pill?: ReactNode;
+  /** Valor em destaque; sem ele o bloco mostra só o selo e a frase. */
+  value?: string | null;
+  children?: ReactNode;
+}) {
+  return <div className={styles.note}>
+    <div className={styles.noteHead}><span className={styles.noteTitle}>{title}</span>{pill ?? <StatusPill state={state} wrap />}</div>
+    {value ? <strong className={styles.noteValue}>{value}</strong> : null}
+    {children}
+  </div>;
+}
 
 export function LodgingCell({ notes, expectedCents, differenceCents }: {
   notes: ReservationNotesSummary;
@@ -25,10 +42,10 @@ export function LodgingCell({ notes, expectedCents, differenceCents }: {
   const differs = difference !== 0;
   // Estado que esta tela não conhece nunca vira "falta emitir": mostra o selo e manda conferir na reserva.
   if (!["issued", "processing", "pending", "rejected", "cancelled", "unavailable", "not_applicable"].includes(state))
-    return <div className={shared.noteCell}><StatePill state={state} /><small>Abra a reserva para ver a situação desta nota</small></div>;
-  return <div className={shared.noteCell}>
-    {differs ? <StatePill state={state} tone="pending" suffix="conferir diferença" /> : <StatePill state={state} />}
-    {state === "not_applicable" ? null : <strong className={shared.numeric}>{state === "unavailable" ? "—" : money(amount, "A conferir")}</strong>}
+    return <NoteBlock title="Hospedagem" state={state}><small>Abra a reserva para ver a situação desta nota</small></NoteBlock>;
+  return <NoteBlock title="Hospedagem" state={state}
+    pill={differs ? <StatusPill state={state} tone="pending" suffix="conferir diferença" wrap /> : undefined}
+    value={state === "not_applicable" ? null : state === "unavailable" ? "—" : money(amount, "A conferir")}>
     <small>{differs ? `Nota nº ${lodging.number ?? "—"} · a reserva hoje vale ${money(Math.abs(difference))} ${difference > 0 ? "a mais" : "a menos"} que a nota`
       : state === "issued" ? `Nota nº ${lodging.number ?? "—"}`
       : state === "processing" ? "Enviada, aguardando resposta"
@@ -37,7 +54,7 @@ export function LodgingCell({ notes, expectedCents, differenceCents }: {
       : state === "unavailable" ? "Consulta indisponível agora"
       : state === "not_applicable" ? "Esta reserva não tem nota de hospedagem a emitir"
       : "Valor previsto da nota"}</small>
-  </div>;
+  </NoteBlock>;
 }
 
 export function ConsumptionCell({ notes, split }: {
@@ -48,25 +65,34 @@ export function ConsumptionCell({ notes, split }: {
   const { consumption } = notes;
   const state: string = consumption.state;
   const adjusted = split && split.adjustedCents > 0 ? <small>Valor ajustado à mão: sai na nota de hospedagem ({money(split.adjustedCents)})</small> : null;
-  if (state === "not_applicable") return <div className={shared.noteCell}><StatePill state={state} /><small>Nada lançado pelo bar ou frigobar</small>{adjusted}</div>;
-  if (state === "unavailable") return <div className={shared.noteCell}><StatePill state={state} /><small>Consulta indisponível agora</small></div>;
-  if (state === "awaiting_payment") return <div className={shared.noteCell}><StatePill state={state} /><small>A nota de consumo sai depois que a conta for paga</small></div>;
-  if (state === "included_in_lodging") return <div className={shared.noteCell}><StatePill state={state} />
-    {split ? <strong className={shared.numeric}>{money(split.ownNoteCents + split.adjustedCents)}</strong> : null}
-    <small>O consumo sai junto na nota de hospedagem</small>
-    {hasTestNote(consumption) ? <small>Já existe nota de teste (sem valor fiscal)</small> : null}</div>;
-  if (state === "test") return <div className={shared.noteCell}><StatePill state={state} /><small>Nota emitida só em teste, sem valor fiscal</small>{adjusted}</div>;
+  const testNote = hasTestNote(consumption) ? <small>Já existe nota de teste (sem valor fiscal)</small> : null;
+  if (state === "not_applicable") return <NoteBlock title="Consumo" state={state}><small>Nada lançado pelo bar ou frigobar</small>{adjusted}</NoteBlock>;
+  if (state === "unavailable") return <NoteBlock title="Consumo" state={state}><small>Consulta indisponível agora</small></NoteBlock>;
+  if (state === "awaiting_payment") return <NoteBlock title="Consumo" state={state}><small>A nota de consumo sai depois que a conta for paga</small></NoteBlock>;
+  if (state === "included_in_lodging") return <NoteBlock title="Consumo" state={state} value={split ? money(split.ownNoteCents + split.adjustedCents) : null}>
+    <small>O consumo sai junto na nota de hospedagem</small>{testNote}</NoteBlock>;
+  if (state === "test") return <NoteBlock title="Consumo" state={state}><small>Nota emitida só em teste, sem valor fiscal</small>{adjusted}</NoteBlock>;
   // Estado que esta tela não conhece nunca vira "falta emitir": mostra o selo e manda conferir na reserva.
   if (!["issued", "processing", "pending", "rejected", "cancelled"].includes(state))
-    return <div className={shared.noteCell}><StatePill state={state} /><small>Abra a reserva para ver a situação desta nota</small></div>;
+    return <NoteBlock title="Consumo" state={state}><small>Abra a reserva para ver a situação desta nota</small></NoteBlock>;
   const issued = state === "issued";
-  return <div className={shared.noteCell}>
-    <StatePill state={state} />
-    <strong className={shared.numeric}>{issued ? money(consumption.amountCents) : money(split ? split.ownNoteCents : null, "A conferir")}</strong>
+  return <NoteBlock title="Consumo" state={state} value={issued ? money(consumption.amountCents) : money(split ? split.ownNoteCents : null, "A conferir")}>
     <small>{issued ? `${plural(consumption.issuedCount, "nota emitida", "notas emitidas")}`
       : state === "processing" ? "Enviada, aguardando resposta"
       : `Consumo lançado · ${plural(Math.max(1, consumption.pendingCount), "conta sem nota", "contas sem nota")}${consumption.issuedCount ? ` · ${plural(consumption.issuedCount, "já emitida", "já emitidas")}` : ""}`}</small>
-    {hasTestNote(consumption) ? <small>Já existe nota de teste (sem valor fiscal)</small> : null}
+    {testNote}
     {adjusted}
+  </NoteBlock>;
+}
+
+/** O vazio que é boa notícia: nada pendente no período. Ícone verde, título serifado, uma frase e as saídas. */
+export function AllIssued({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
+  return <div className={styles.done} role="status">
+    <span className={styles.doneIcon} aria-hidden="true">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" focusable="false"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+    </span>
+    <p className={styles.doneTitle}>{title}</p>
+    {children ? <p className={styles.doneText}>{children}</p> : null}
+    {action ? <div className={styles.doneActions}>{action}</div> : null}
   </div>;
 }
