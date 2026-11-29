@@ -291,12 +291,63 @@ describe("reservation notes panel (lodging note + each consumption account)", ()
     // o estado nunca é "Emitida"; a nota de teste aparece no cartão, com os arquivos e as ações do ambiente de teste
     expect(account).toMatchObject({ state: "included_in_lodging", hasTestNote: true, document: { status: "issued", environment: "homologation", state: "test" },
       actions: { query: true, cancel: true, download: true } });
-    // com o servidor de volta em produção, a nota de teste some do cartão e não pode ser cancelada por ali
+    // com o servidor de volta em produção, a nota de teste some do cartão, não pode ser cancelada por ali e não deixa
+    // marca nenhuma: nem na reserva, nem na conta
     vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "production");
     state.previews.set(PAID, preview(PAID));
     const production = await getReservationNotesPanel("QA01");
-    expect(production.consumption).toMatchObject({ state: "pending", hasTestNote: true, testMode: false });
-    expect(production.consumption.accounts[0]).toMatchObject({ state: "pending", document: null, history: [], actions: { issue: true, query: false, cancel: false } });
+    expect(production.consumption).toMatchObject({ state: "pending", hasTestNote: false, testMode: false, nfceProduction: true });
+    expect(production.consumption.accounts[0]).toMatchObject({ state: "pending", hasTestNote: false, document: null, history: [], actions: { issue: true, query: false, cancel: false } });
+  });
+
+  it("em produção, conta com nota de verdade emitida e nota de teste antiga: só a nota de verdade aparece, com protocolo e data", async () => {
+    state.bills = { state: "ready", accountIds: [PAID] };
+    const real = document(PAID, "issued", { number: 7, protocol: "124260000012345", issuedAt: "2026-11-28T17:30:00Z" });
+    const test = document(PAID, "issued", { id: "d-teste", number: 3, environment: "homologation", state: "test", createdAt: "2026-11-10T12:00:00Z" });
+    state.documents = { available: true, documents: [test, real] };
+    state.previews.set(PAID, preview(PAID, { canIssue: false, existing: real, blocks: [{ code: "ALREADY_ISSUED", message: "Esta conta já tem a nota de consumo nº 7 emitida." }] }));
+    const panel = await getReservationNotesPanel("QA01");
+    expect(panel.consumption).toMatchObject({ state: "issued", stateLabel: "Emitida", hasTestNote: false, testMode: false, nfceProduction: true });
+    const [account] = panel.consumption.accounts;
+    expect(account).toMatchObject({ state: "issued", hasTestNote: false,
+      document: { number: 7, environment: "production", protocol: "124260000012345", issuedAt: "2026-11-28T17:30:00Z" } });
+    // a nota de teste não entra no cartão nem no histórico da conta
+    expect(account.history.map(entry => entry.environment)).toEqual(["production"]);
+    expect(JSON.stringify(panel.consumption)).not.toContain("homologation");
+    // com a chave da nota de consumo desligada (fora de produção), a marca volta como sempre foi
+    vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "");
+    expect((await getReservationNotesPanel("QA01")).consumption).toMatchObject({ nfceProduction: false, hasTestNote: true });
+  });
+
+  it("diz o que compõe a nota de hospedagem: diárias + extras lançados na reserva (+ o consumo que sai dentro dela)", async () => {
+    const financial = (extrasCents: number, undifferentiated = false) => ({ book: { totalCents: 110000 }, split: { lodgingCents: 110000 - extrasCents, extrasCents, undifferentiated } });
+    const current = (amountCents: number, extra: Record<string, unknown>) => ({ reservation: { externalId: "stays-synthetic", checkOutDate: "2026-11-01", checkOutTime: "12:00" },
+      amountCents, importedConsumptionCents: 7600, scope: "lodging_only", ...extra });
+    // nota ainda não emitida: hospedagem R$ 950 + extras R$ 150 = valor da nota; o consumo do aplicativo fica de fora
+    state.editor = editor(null, { current: current(110000, { financial: financial(15000) }) });
+    let panel = await getReservationNotesPanel("QA01");
+    expect(panel.lodging).toMatchObject({ amountCents: 110000, consumptionOutsideCents: 7600,
+      breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false } });
+    // consumo lançado à mão na reserva (R$ 40) sai dentro desta nota: a composição continua somando o valor
+    state.editor = editor(null, { current: current(114000, { financial: financial(15000) }) });
+    panel = await getReservationNotesPanel("QA01");
+    expect(panel.lodging.breakdown).toEqual({ lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false });
+    const { lodgingCents, extrasCents, consumptionCents } = panel.lodging.breakdown!;
+    expect(lodgingCents + extrasCents + consumptionCents).toBe(panel.lodging.amountCents);
+    // a Stays não separou diárias de extras: a tela recebe os dois juntos, sem inventar "extras zero"
+    state.editor = editor(null, { current: current(110000, { financial: financial(0, true) }) });
+    expect((await getReservationNotesPanel("QA01")).lodging.breakdown).toEqual({ lodgingCents: 110000, extrasCents: 0, consumptionCents: 0, combined: true });
+    // nota já emitida que ainda bate com a reserva: a composição de hoje é a da nota
+    state.editor = editor({ id: "inv-1", status: "issued", revision: 3, amount_cents: 110000, number: "42", scope: "lodging_only" },
+      { current: current(110000, { financial: financial(15000) }), expectedCents: 110000 });
+    expect((await getReservationNotesPanel("QA01")).lodging.breakdown).toEqual({ lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false });
+    // nota emitida por outro valor: a composição de hoje não é a da nota, então não é mostrada (vale o aviso de diferença)
+    state.editor = editor({ id: "inv-1", status: "issued", revision: 3, amount_cents: 100000, number: "42", scope: "lodging_only" },
+      { current: current(110000, { financial: financial(15000) }), expectedCents: 110000 });
+    expect((await getReservationNotesPanel("QA01")).lodging).toMatchObject({ amountCents: 100000, amountMismatch: true, breakdown: null });
+    // sem os valores de hoje (leitura que falhou) não há composição
+    state.editor = null;
+    expect((await getReservationNotesPanel("QA01")).lodging.breakdown).toBeNull();
   });
 
   it("sem saber da nota de hospedagem, não diz se o consumo já saiu nela", async () => {

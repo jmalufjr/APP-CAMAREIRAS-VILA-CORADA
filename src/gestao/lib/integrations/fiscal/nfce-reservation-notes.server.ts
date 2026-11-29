@@ -8,7 +8,9 @@ import {
   lodgingNoteLive, nfceProductionActive, nfceStartDate, routingBillFacts,
   type ConsumptionRoute, type ConsumptionRouteReason, type RoutingBillFacts, type RoutingCharge,
 } from "./consumption-note-routing";
-import { invoiceCheckoutPassed, lodgingInvoiceDiffers, type InvoiceScope, type InvoiceState } from "./invoice";
+import {
+  invoiceCheckoutPassed, lodgingInvoiceDiffers, lodgingNoteBreakdown, type InvoiceScope, type InvoiceState, type LodgingNoteBreakdown,
+} from "./invoice";
 import { getInvoiceEditor, issuanceConfigured, listInvoices } from "./invoice.server";
 import { nfceIssuanceEnabled, nfceIssuanceEnvironment } from "./nfce-config.server";
 import { formatBrl } from "./nfce-items";
@@ -16,7 +18,7 @@ import { nfceErrorMessage } from "./nfce-errors";
 import { nfceIssuanceReadiness, previewNfce } from "./nfce-issuance.server";
 import {
   LODGING_BEFORE_CHECKOUT_DESCRIPTION, LODGING_CANCELLED_DESCRIPTION, NOTE_STATE_LABELS, consumptionNoteState, lodgingNoteState,
-  nfceRejectionCheckPending,
+  nfceRejectionCheckPending, testNoteSignal,
   type NfceBlock, type NfceDocumentSummary, type NfceEnvironment, type NfceIssuePreview, type NoteState,
 } from "./notes-contract";
 import { listNfceDocuments, nfceReadEnvironment } from "./notes-read.server";
@@ -27,7 +29,8 @@ import { listNfceDocuments, nfceReadEnvironment } from "./notes-read.server";
  * Só leitura: nada aqui emite, consulta a SEFAZ ou grava.
  *
  * O estado de cada conta vem de consumptionAccountState (consumption-note-routing.ts), a mesma regra dos selos da
- * lista, do mapa e do topo da reserva: só nota de produção conta; nota de teste só acende hasTestNote.
+ * lista, do mapa e do topo da reserva: só nota de produção conta; nota de teste só acende hasTestNote, e só enquanto
+ * a nota de consumo não está ligada em produção (testNoteSignal, a mesma regra dos selos).
  */
 
 const REFERENCE = /^[A-Za-z0-9_-]{1,80}$/;
@@ -41,6 +44,12 @@ export type LodgingNoteCard = {
   invoice: { id: string; status: InvoiceState; revision: number; number: string | null; amountCents: number; scope: InvoiceScope } | null;
   /** Valor da nota: o da nota já enviada, ou o que seria emitido agora. É o que a confirmação mostra e manda em expectedAmountCents. */
   amountCents: number | null;
+  /**
+   * O que compõe amountCents: diárias + extras lançados na reserva + consumo que sai dentro da nota (as partes somam
+   * o valor da nota). null quando não foi possível conferir, ou quando a nota já enviada vale diferente do que a
+   * reserva soma hoje (aí a composição de hoje não é a da nota).
+   */
+  breakdown: LodgingNoteBreakdown | null;
   /** Consumo do aplicativo que fica FORA desta nota (sai em nota de consumo). */
   consumptionOutsideCents: number | null;
   /** A nota leva algum consumo DENTRO (lançado à mão, ajustado à mão, conta sem nota de consumo); null quando não foi possível conferir. */
@@ -81,7 +90,7 @@ export type ConsumptionAccountCard = {
   routeMessage: string | null;
   /** Aviso quando o consumo "sai na nota de hospedagem" mas ela já foi emitida com outro valor. */
   routeWarning: string | null;
-  /** Existe nota de TESTE (homologação) emitida para esta conta. */
+  /** Existe nota de TESTE (homologação) emitida para esta conta. Com a nota de consumo ligada em produção, sempre false. */
   hasTestNote: boolean;
   /** Prévia ao vivo; null quando não foi possível ler a conta agora (ver previewError). */
   preview: NfceIssuePreview | null;
@@ -179,11 +188,18 @@ async function lodgingCard(reference: string, externalId: string): Promise<Lodgi
       + "para esta nota. Confira a diferença: a nota emitida não muda sozinha." });
     const named = editor.recipient.name.trim() && editor.recipient.document.trim();
     const downloadable = !!invoice && (invoice.status === "issued" || invoice.status === "cancelled");
+    const amountCents = sent ? Number(invoice!.amount_cents) : current.amountCents;
+    // Composição do valor, com os mesmos números que a nota usa (diárias e extras da reserva). Nota já enviada só
+    // ganha composição quando a reserva de hoje ainda soma o valor dela; senão vale o aviso de diferença.
+    const financial = (current as { financial?: Partial<typeof current.financial> }).financial;
+    const breakdown = financial?.book && financial.split && (!sent || editor.expectedCents === amountCents)
+      ? lodgingNoteBreakdown({ noteCents: amountCents, bookTotalCents: financial.book.totalCents, extrasCents: financial.split.extrasCents,
+        undifferentiated: financial.split.undifferentiated }) : null;
     return {
       available: true, state, stateLabel: NOTE_STATE_LABELS[state],
       invoice: invoice ? { id: invoice.id, status: invoice.status, revision: invoice.revision, number: invoice.number,
         amountCents: Number(invoice.amount_cents), scope: invoice.scope } : null,
-      amountCents: sent ? Number(invoice!.amount_cents) : current.amountCents,
+      amountCents, breakdown,
       // Nota antiga (scope "total") já levou o consumo junto: para ela não há consumo "de fora".
       consumptionOutsideCents: sent && invoice!.scope === "total" ? 0 : current.importedConsumptionCents,
       includesConsumption: sent && invoice!.scope === "total" ? true : current.includesConsumption,
@@ -209,7 +225,7 @@ async function lodgingCard(reference: string, externalId: string): Promise<Lodgi
     available: store.available, state, stateLabel: NOTE_STATE_LABELS[state],
     invoice: invoice ? { id: invoice.id, status: invoice.status, revision: invoice.revision, number: invoice.number,
       amountCents: Number(invoice.amount_cents), scope: invoice.scope } : null,
-    amountCents: invoice ? Number(invoice.amount_cents) : null, consumptionOutsideCents: null, includesConsumption: null, recipient: null,
+    amountCents: invoice ? Number(invoice.amount_cents) : null, breakdown: null, consumptionOutsideCents: null, includesConsumption: null, recipient: null,
     description: null, eligible: nothingToIssue ? false : null, configured, amountMismatch: false, currentAmountCents: null,
     blocks, manageHref, pdfHref: downloadable ? pdfHref(invoice!.id) : null, xmlHref: downloadable ? xmlHref(invoice!.id) : null,
   };
@@ -294,7 +310,8 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
     const sameEnvironment = !!document && configuredEnvironment === document.environment;
     const card: ConsumptionAccountCard = {
       accountId, suiteLabel: preview?.suiteLabel ?? null, state, stateLabel: NOTE_STATE_LABELS[state],
-      route: real.route, routeReason: real.reason, routeMessage, routeWarning, hasTestNote: real.hasTestNote,
+      // Em produção a marca de nota de teste não chega ao painel da reserva (regra única: testNoteSignal).
+      route: real.route, routeReason: real.reason, routeMessage, routeWarning, hasTestNote: testNoteSignal(real.hasTestNote, nfceProduction),
       preview, previewError, document, history,
       serviceFeeNote: preview ? serviceFeeNote(preview) : null,
       actions: {

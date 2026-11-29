@@ -17,10 +17,10 @@ import {
 } from "@/gestao/components/fiscal/note-state-display";
 import { ReservationInvoicePdf } from "./reservation-invoice-pdf";
 import {
-  CANCEL_REASON_MAX, CANCEL_REASON_MIN, COVERED_BY_LODGING_MESSAGE, TEST_NOTE_WARNING, UNREAD_FEEDBACK,
+  CANCEL_REASON_MAX, CANCEL_REASON_MIN, CONSUMPTION_NOTE_CONTENTS, COVERED_BY_LODGING_MESSAGE, LODGING_NOTE_CONTENTS, OFFICIAL_NOTE_LABEL, TEST_NOTE_WARNING, UNREAD_FEEDBACK,
   accountActionFeedback, accountStateNotes, courtesyLines, cancelReasonError, cleanCancelReason, consumptionAccountActions, consumptionCoveredByLodging, feedbackForState,
-  formatCents, formatDateTime, isOpenNoteState, isTestEnvironment, issuedAccountWarnings, lodgingActions, lodgingBlocks, lodgingXmlHref,
-  previewBlocks, recipientLabel, testOnlyIssue,
+  formatCents, formatDateTime, isOfficialConsumptionNote, isOfficialLodgingNote, isOpenNoteState, isTestEnvironment, issuedAccountWarnings, lodgingActions, lodgingBlocks,
+  lodgingBreakdownLines, lodgingContentsText, lodgingXmlHref, previewBlocks, recipientLabel, sefazAuthorizationText, testOnlyIssue,
   type ConsumptionAccountPanel, type LodgingNotePanel, type NoteFeedback, type ReservationNotesPanelData,
 } from "./reservation-notes-model";
 import ledger from "./reservation-ledger.module.css";
@@ -30,6 +30,11 @@ import styles from "./reservation-notes-panel.module.css";
 export { IssueConfirmation, NoteBlockList, NoteItemsTable, NoteStateBadge };
 
 const sentenceCase = (value: string) => value.charAt(0).toLocaleUpperCase("pt-BR") + value.slice(1);
+
+/** Nota de verdade já emitida: em verde, para ninguém ficar em dúvida se ela vale. */
+function OfficialNote() {
+  return <p className={styles.official} role="note"><i aria-hidden="true"/>{OFFICIAL_NOTE_LABEL}</p>;
+}
 
 function TestWarning() {
   return <p className={styles.testWarning} role="note"><strong>{TEST_NOTE_WARNING}.</strong> Este sistema está no ambiente de teste das notas de consumo: o que for emitido aqui serve só para conferência.</p>;
@@ -117,20 +122,22 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
   const issuedCents = lodging.invoiceAmountCents ?? lodging.amountCents;
   const differs = lodging.status === "issued" && lodgingNoteDiffers({ state: "issued", amountCents: issuedCents, scope: lodging.scope }, expected);
   const currentCents = lodging.scope === "lodging_only" ? expected?.lodgingOnlyCents : expected?.totalCents;
-  const outside = typeof lodging.consumptionOutsideCents === "number" && lodging.consumptionOutsideCents > 0 ? lodging.consumptionOutsideCents : null;
   const explained = lodging.blocks.map(entry => entry.message);
+  // "Hospedagem R$ X" e "Extras R$ Y" antes do valor da nota, quando a rota trouxe a composição.
+  const parts = lodgingBreakdownLines(lodging.breakdown, lodging.amountCents).filter(line => !line.total);
   return <article className={styles.card} aria-labelledby={`${fieldId}-title`} aria-busy={busy}>
     <header className={styles.cardHeader}>
       <div><p className={styles.eyebrow}>Hospedagem</p><h3 id={`${fieldId}-title`}>{NOTE_KIND_DOCUMENT_LABELS.lodging}</h3></div>
       <NoteStateBadge kind="lodging" state={shown}/>
     </header>
     <dl className={styles.facts}>
+      {parts.map(line => <div key={line.label}><dt>{line.label}</dt><dd>{line.value}</dd></div>)}
       <div><dt>Valor da nota</dt><dd>{formatCents(lodging.amountCents, shown === "not_applicable" ? "—" : "A conferir")}</dd></div>
       <div><dt>Quem recebe a nota</dt><dd>{lodging.recipient ? sentenceCase(recipientLabel(lodging.recipient)) : "Não informado"}</dd></div>
       {lodging.number && (lodging.status === "issued" || lodging.status === "cancelled") ? <div><dt>Número</dt><dd>NFS-e {lodging.number}</dd></div> : null}
     </dl>
-    <p className={styles.hint}>{outside !== null ? `Diárias e extras da estadia. O consumo do bar e do frigobar (${formatCents(outside)}) fica fora desta nota e sai na nota de consumo, ao lado.`
-      : lodging.scope === "total" ? "Diárias, extras e consumo da estadia." : "Diárias e extras da estadia."}</p>
+    {isOfficialLodgingNote(lodging) ? <OfficialNote/> : null}
+    <p className={styles.hint}>{lodgingContentsText(lodging)}</p>
 
     {differs ? <p className={styles.notice} role="note"><strong>Confira a diferença de valor.</strong> Esta nota foi emitida por {formatCents(issuedCents)}, mas a reserva hoje daria uma nota de {formatCents(currentCents)}.
       {" "}A nota emitida não muda sozinha: confira com a contabilidade se é preciso cancelar no portal e emitir de novo.</p> : null}
@@ -197,6 +204,9 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
   const startable = openState || testOnly;
   const canStart = startable && canWrite && !!preview && !covered;
   const stateNotes = accountStateNotes(account);
+  // Nota de verdade (produção) emitida: vale, e mostra a autorização da SEFAZ quando a rota trouxe.
+  const official = !testNote && isOfficialConsumptionNote(note);
+  const authorization = official ? sefazAuthorizationText(note) : null;
 
   async function confirmCancel() {
     if (!note || reasonError) return;
@@ -215,8 +225,10 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
       {note && !openState ? <div><dt>Consumidor</dt><dd>{note.consumerIdentified ? "Com CPF na nota" : "Sem CPF na nota"}</dd></div> : null}
       {preview?.paymentLabel ? <div><dt>Pagamento</dt><dd>{preview.paymentLabel}{formatDateTime(preview.paidAt) ? ` · ${formatDateTime(preview.paidAt)}` : ""}</dd></div> : null}
       {number && (note?.status === "issued" || note?.status === "cancelled") ? <div><dt>Número</dt><dd>NFC-e {number}</dd></div> : null}
+      {authorization ? <div><dt>Autorização da SEFAZ</dt><dd>{authorization}</dd></div> : null}
     </dl>
 
+    {official ? <OfficialNote/> : null}
     {testNote ? <p className={styles.testWarning} role="note"><strong>{TEST_NOTE_WARNING}.</strong> Esta nota foi emitida no ambiente de teste e não vale como nota do consumo.</p> : null}
     {account.state === "unavailable" ? <p className={styles.notice}>{noteStateDescription("consumption", "unavailable")}. Isso não quer dizer que a nota não existe.</p> : null}
     {account.state === "rejected" ? <p className={styles.notice}>A última tentativa foi recusada e a nota não foi emitida{note?.rejectionMessage ? `: ${note.rejectionMessage.replace(/[.\s]+$/, "")}.` : "."} Depois de corrigir, emita de novo.</p> : null}
@@ -299,7 +311,7 @@ export function ConsumptionNoteCard({ consumption, lodging, canWrite, busyKey, f
       <NoteStateBadge kind="consumption" state={shown}/>
     </header>
     {test ? <TestWarning/> : null}
-    <p className={styles.hint}>Bar e frigobar. Cada conta de consumo paga recebe a sua própria nota.</p>
+    <p className={styles.hint}>{CONSUMPTION_NOTE_CONTENTS}. Cada conta de consumo paga recebe a sua própria nota.</p>
     <NoteBlockList blocks={consumption.blocks}/>
     {waiting && covered ? <p className={styles.notice} role="note">{COVERED_BY_LODGING_MESSAGE}</p> : null}
     {consumption.hasTestNote && !test && shown !== TEST_NOTE_STATE ? <p className={styles.testWarning} role="note"><strong>Há nota de teste para este consumo.</strong> Ela não tem valor fiscal e não conta como nota emitida.</p> : null}
@@ -440,11 +452,14 @@ export function ReservationNotesPanel({ reference, initial, checkoutPassed, stag
   const startIssue = (target: NonNullable<typeof issuing>) => { if (busyKey === null) setIssuing(target); };
   const initialTest = testNoteContext(initial, environment);
   const initialState = (kind: NoteKind) => initial ? shownNoteState(kind, initial[kind].state, { stage, checkoutPassed, testEnvironment: initialTest.testEnvironment }) : null;
+  // No ambiente de teste o consumo ainda sai na nota de hospedagem: a regra das duas notas só é afirmada fora dele.
+  const intro = data && isTestEnvironment(data.consumption.environment) ? "Uma nota para a hospedagem e outra para o consumo do bar e do frigobar."
+    : `${LODGING_NOTE_CONTENTS}. ${CONSUMPTION_NOTE_CONTENTS}.`;
 
   return <section className={`${ledger.section} ${styles.panel}`} id="notas" aria-labelledby="reservation-notes-title" aria-busy={loading && !data}>
     <header className={ledger.heading}>
       <div><span>Notas fiscais da reserva</span><h2 id="reservation-notes-title">Hospedagem e consumo</h2></div>
-      <p>Uma nota para a hospedagem e outra para o consumo do bar e do frigobar. Nada é emitido sozinho: cada nota só sai depois que você confirma.</p>
+      <p>{intro} Nada é emitido sozinho: cada nota só sai depois que você confirma.</p>
     </header>
     <div className={styles.toolbar}>
       <span className={styles.hint} role="status">{loading ? "Conferindo a situação das notas…" : error ? "" : "Situação conferida agora."}</span>

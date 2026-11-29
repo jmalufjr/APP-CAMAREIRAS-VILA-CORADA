@@ -5,6 +5,8 @@ import {
   fiscalFailureMessage, formatTaxDocument, issueConfirmationSentence, issuedAccountWarnings, lodgingActions, lodgingAlreadyCoversConsumption, lodgingBlocks, lodgingXmlHref,
   newRequestId, normalizeNoteDocument, normalizeNotePreview, normalizeReservationNotesPanel, panelConsumptionState, parseConsumerCpf, previewBlocks, recipientLabel,
   safeAreaHref, serviceFeeLine, testOnlyIssue, courtesyLines, HAND_ADJUSTED_MESSAGE, UNCERTAIN_MESSAGE,
+  CONSUMPTION_NOTE_CONTENTS, LODGING_NOTE_CONTENTS, OFFICIAL_NOTE_LABEL, isOfficialConsumptionNote, isOfficialLodgingNote, lodgingBreakdownLines, lodgingContentsText,
+  sefazAuthorizationText,
   type ConsumptionAccountPanel, type LodgingNotePanel,
 } from "./reservation-notes-model";
 
@@ -30,6 +32,79 @@ const response = (extra: Record<string, unknown> = {}) => ({ ok: true, canWrite:
     recipient: { document: "", name: "", email: "" }, eligible: true, configured: true, blocks: [] },
   consumption: { state: "pending", environment: "production", accounts: [{ accountId: ACCOUNT, label: "Suíte 03", state: "pending", preview: preview(), document: null }] },
   ...extra });
+
+describe("nota oficial: quando a tela afirma que a nota vale", () => {
+  it("só nota de consumo emitida em produção é oficial; a de teste e a sem ambiente informado nunca são", () => {
+    expect(OFFICIAL_NOTE_LABEL).toBe("Nota oficial, com validade fiscal");
+    expect(isOfficialConsumptionNote(normalizeNoteDocument(document())!)).toBe(true);
+    for (const extra of [{ environment: "homologation" }, { environment: undefined }, { status: "cancelled" }, { status: "rejected" }, { status: "unknown" }])
+      expect(isOfficialConsumptionNote(normalizeNoteDocument(document(extra))!)).toBe(false);
+    expect(isOfficialConsumptionNote(null)).toBe(false);
+    expect(isOfficialLodgingNote({ status: "issued" })).toBe(true);
+    for (const status of ["draft", "submitting", "unknown", "rejected", "cancelled", null] as const) expect(isOfficialLodgingNote({ status })).toBe(false);
+  });
+
+  it("mostra o protocolo de autorização da SEFAZ e a data e hora, com o que a rota trouxer", () => {
+    expect(sefazAuthorizationText(normalizeNoteDocument(document())!)).toBe("Protocolo 123456789012345 · 20/11/2026, 15:00");
+    expect(sefazAuthorizationText(normalizeNoteDocument(document({ issuedAt: null }))!)).toBe("Protocolo 123456789012345");
+    expect(sefazAuthorizationText(normalizeNoteDocument(document({ protocol: null }))!)).toBe("20/11/2026, 15:00");
+    expect(sefazAuthorizationText(normalizeNoteDocument(document({ protocol: null, issuedAt: null }))!)).toBeNull();
+    // Nota de teste tem protocolo, mas nunca aparece como autorização de nota oficial.
+    expect(sefazAuthorizationText(normalizeNoteDocument(document({ environment: "homologation" }))!)).toBeNull();
+    expect(sefazAuthorizationText(null)).toBeNull();
+  });
+});
+
+describe("o que entra em cada nota", () => {
+  const lodgingPart = (extra: Partial<LodgingNotePanel> = {}) => ({ scope: "lodging_only" as const, includesConsumption: false, consumptionOutsideCents: 0, breakdown: null, ...extra });
+
+  it("diz a regra em português simples: hospedagem = diárias + extras; consumo = bar e frigobar do aplicativo", () => {
+    expect(LODGING_NOTE_CONTENTS).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva");
+    expect(CONSUMPTION_NOTE_CONTENTS).toBe("Nota de consumo (NFC-e): bar e frigobar do aplicativo");
+    for (const text of [LODGING_NOTE_CONTENTS, CONSUMPTION_NOTE_CONTENTS]) expect(text).not.toMatch(/quarto|scope|homologa/i);
+    expect(lodgingContentsText(lodgingPart())).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva.");
+    expect(plain(lodgingContentsText(lodgingPart({ consumptionOutsideCents: 8450 }))))
+      .toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. O consumo do bar e do frigobar do aplicativo (R$ 84,50) fica fora desta nota e sai na nota de consumo, ao lado.");
+    // Consumo lançado à mão na reserva não tem nota de consumo: entra nesta nota, e a tela diz quanto.
+    const carried = lodgingContentsText(lodgingPart({ includesConsumption: true, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false } }));
+    expect(plain(carried)).toContain("Também entra aqui o consumo da reserva que não tem nota de consumo própria (R$ 40,00), como o lançado à mão.");
+    // Nota antiga, com o consumo junto.
+    expect(lodgingContentsText(lodgingPart({ scope: "total", consumptionOutsideCents: 0 }))).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + consumo da estadia.");
+  });
+
+  it("mostra Hospedagem, Extras e Valor da nota, e as linhas sempre somam o valor", () => {
+    const lines = (breakdown: LodgingNotePanel["breakdown"], amountCents: number | null) =>
+      lodgingBreakdownLines(breakdown, amountCents).map(line => `${line.label} ${line.value.replace(/\s/g, " ")}${line.total ? " (total)" : ""}`);
+    expect(lines({ lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false }, 110000))
+      .toEqual(["Hospedagem R$ 950,00", "Extras R$ 150,00", "Valor da nota R$ 1.100,00 (total)"]);
+    // Sem extras lançados, a linha continua lá: é ela que mostra que os extras entram nesta nota.
+    expect(lines({ lodgingCents: 110000, extrasCents: 0, consumptionCents: 0, combined: false }, 110000))
+      .toEqual(["Hospedagem R$ 1.100,00", "Extras R$ 0,00", "Valor da nota R$ 1.100,00 (total)"]);
+    expect(lines({ lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false }, 114000))
+      .toEqual(["Hospedagem R$ 950,00", "Extras R$ 150,00", "Consumo que sai nesta nota R$ 40,00", "Valor da nota R$ 1.140,00 (total)"]);
+    // Desconto lançado como extra: valor negativo, com o nome certo.
+    expect(lines({ lodgingCents: 120000, extrasCents: -10000, consumptionCents: 0, combined: false }, 110000))
+      .toEqual(["Hospedagem R$ 1.200,00", "Extras e descontos -R$ 100,00", "Valor da nota R$ 1.100,00 (total)"]);
+    // A origem não separou diárias de extras: uma linha só, sem "Extras R$ 0,00" enganoso.
+    expect(lines({ lodgingCents: 110000, extrasCents: 0, consumptionCents: 0, combined: true }, 110000))
+      .toEqual(["Hospedagem e extras R$ 1.100,00", "Valor da nota R$ 1.100,00 (total)"]);
+    // Composição que não soma o valor mostrado (valor mudou na confirmação) ou ausente: nenhuma linha.
+    expect(lines({ lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false }, 120000)).toEqual([]);
+    expect(lines(null, 110000)).toEqual([]);
+    expect(lines({ lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false }, null)).toEqual([]);
+  });
+
+  it("lê a composição da rota e descarta a que não fecha com o valor da nota", () => {
+    const read = (lodgingExtra: Record<string, unknown>) => normalizeReservationNotesPanel(response({ lodging: { state: "pending", amountCents: 110000, ...lodgingExtra } }))!.lodging;
+    expect(read({ breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false } }).breakdown)
+      .toEqual({ lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false });
+    expect(read({ breakdown: { lodgingCents: 120000, extrasCents: -10000, consumptionCents: 0, combined: false } }).breakdown?.extrasCents).toBe(-10000);
+    for (const breakdown of [undefined, null, "x", { lodgingCents: 95000 }, { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 100, combined: false },
+      { lodgingCents: -1, extrasCents: 110001, consumptionCents: 0 }, { lodgingCents: 95000.5, extrasCents: 14999.5, consumptionCents: 0 }])
+      expect(read({ breakdown }).breakdown).toBeNull();
+    expect(read({ amountCents: null, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0 } }).breakdown).toBeNull();
+  });
+});
 
 describe("leitura da resposta da rota de notas da reserva", () => {
   it("lê hospedagem e contas de consumo com prévia", () => {
@@ -430,7 +505,9 @@ describe("textos da tela", () => {
   });
 
   it("depois do pedido, fala do estado em que a nota ficou", () => {
-    expect(feedbackForState("lodging", "issued")).toEqual({ tone: "success", message: "Nota de hospedagem emitida." });
+    // Nota de verdade emitida: verde, e a frase diz que ela vale.
+    expect(feedbackForState("lodging", "issued")).toEqual({ tone: "success", message: "Nota de hospedagem emitida. Nota oficial, com validade fiscal." });
+    expect(feedbackForState("consumption", "issued")).toEqual({ tone: "success", message: "Nota de consumo emitida. Nota oficial, com validade fiscal." });
     // Nota de teste: tom de aviso (nunca verde) e frase que não diz "emitida".
     expect(feedbackForState("consumption", "issued", { test: true })).toEqual({ tone: "pending", message: "Nota de teste registrada no ambiente de teste. Sem valor fiscal." });
     expect(feedbackForState("consumption", "cancelled", { test: true })).toEqual({ tone: "pending", message: "Nota de teste cancelada no ambiente de teste." });
@@ -443,7 +520,13 @@ describe("textos da tela", () => {
   });
 
   it("na nota de consumo, usa a frase da rota com o tom do estado e nunca esquece o aviso de teste", () => {
-    expect(consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida." })).toEqual({ tone: "success", message: "Nota de consumo nº 12 emitida." });
+    expect(consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida." }))
+      .toEqual({ tone: "success", message: "Nota de consumo nº 12 emitida. Nota oficial, com validade fiscal." });
+    // A frase que já fala da validade não é repetida; aviso de outra ação numa nota emitida fica como veio.
+    expect(consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida. Nota oficial, com validade fiscal." }).message)
+      .toBe("Nota de consumo nº 12 emitida. Nota oficial, com validade fiscal.");
+    expect(consumptionFeedback("issued", { serverMessage: "A SEFAZ não confirmou o cancelamento. A nota continua valendo." }).message)
+      .toBe("A SEFAZ não confirmou o cancelamento. A nota continua valendo.");
     // Frase de servidor que diz "emitida" nunca é repetida para nota de teste; a frase nova do servidor passa como veio.
     expect(consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida.", test: true }))
       .toEqual({ tone: "pending", message: "Nota de teste registrada no ambiente de teste. Sem valor fiscal." });
@@ -451,7 +534,11 @@ describe("textos da tela", () => {
       .toEqual({ tone: "pending", message: "Nota de teste nº 12 registrada no ambiente de teste. Sem valor fiscal." });
     expect(consumptionFeedback("processing", { serverMessage: "A SEFAZ ainda não confirmou a nota." })).toEqual({ tone: "pending", message: "A SEFAZ ainda não confirmou a nota." });
     expect(consumptionFeedback("rejected", { serverMessage: "A SEFAZ recusou a nota: CPF inválido." }).tone).toBe("danger");
-    expect(consumptionFeedback("issued", { serverMessage: "   " }).message).toBe("Nota de consumo emitida.");
+    expect(consumptionFeedback("issued", { serverMessage: "   " }).message).toBe("Nota de consumo emitida. Nota oficial, com validade fiscal.");
+    // Nota de teste nunca é chamada de oficial.
+    for (const message of [feedbackForState("consumption", "issued", { test: true }).message,
+      consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida.", test: true }).message])
+      expect(message).not.toMatch(/oficial|validade fiscal/i);
     expect(consumptionFeedback("cancelled").message).toBe("Nota de consumo cancelada.");
   });
 });
@@ -574,7 +661,10 @@ describe("retorno de uma ação na nota de consumo", () => {
     // Em produção nada muda: vale o estado da conta.
     const real = panel({ state: "issued", document: document({ environment: "production" }) });
     expect(real.consumption.accounts[0].document?.state).toBe("issued");
-    expect(accountActionFeedback(ACCOUNT, real, classifyFiscalResponse(200, { ok: true, outcome: "issued" }, "falhou"))).toEqual({ tone: "success", message: "Nota de consumo emitida." });
+    expect(accountActionFeedback(ACCOUNT, real, classifyFiscalResponse(200, { ok: true, outcome: "issued" }, "falhou")))
+      .toEqual({ tone: "success", message: "Nota de consumo emitida. Nota oficial, com validade fiscal." });
+    expect(accountActionFeedback(ACCOUNT, real, classifyFiscalResponse(200, { ok: true, outcome: "issued", message: "Nota de consumo nº 12 emitida." }, "falhou")))
+      .toEqual({ tone: "success", message: "Nota de consumo nº 12 emitida. Nota oficial, com validade fiscal." });
   });
 
   it("recusa sem nota junto vale a frase da rota; sem reler, avisa que não foi possível conferir", () => {

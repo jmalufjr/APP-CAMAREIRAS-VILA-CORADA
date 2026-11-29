@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { normalizeNotePreview, parseConsumerCpf, type ConsumptionAccountPanel } from "@/gestao/components/reservations/reservation-notes-model";
+import {
+  consumptionFeedback, feedbackForState, normalizeNotePreview, parseConsumerCpf, type ConsumptionAccountPanel,
+} from "@/gestao/components/reservations/reservation-notes-model";
 import DefaultNoteIssueDialog, {
   AccountChoiceContent, ConsumptionConfirmContent, LodgingConfirmContent, NoteIssueDialog, NotReadyContent, ResultContent, paymentDay,
 } from "./note-issue-dialog";
@@ -54,18 +56,31 @@ describe("confirmação da nota de hospedagem", () => {
 
   it("diz quanto de consumo fica fora da nota", () => {
     const outside = lodgingConfirm({ consumptionOutsideCents: 8450 });
-    expect(outside).toContain("Diárias e extras da estadia. O consumo do bar e do frigobar com nota própria (R$ 84,50, com a taxa de serviço) fica fora desta nota: "
+    expect(outside).toContain("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. O consumo do bar e do frigobar com nota própria (R$ 84,50, com a taxa de serviço) fica fora desta nota: "
       + "os produtos saem na nota de consumo de cada conta, que mostra como a taxa de serviço foi tratada.");
     // Nota só de hospedagem que leva algum consumo dentro (lançado ou ajustado à mão): a confirmação diz isso.
     const carried = lodgingConfirm({ carriesConsumption: true, consumptionOutsideCents: 8450 });
-    expect(carried).toContain("Diárias, extras e o consumo que sai nesta nota (lançado ou ajustado à mão na reserva, ou de conta sem nota de consumo).");
+    expect(carried).toContain("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + o consumo que sai nesta nota (lançado ou ajustado à mão na reserva, ou de conta sem nota de consumo).");
     expect(carried).toContain("fica fora desta nota");
     expect(lodgingConfirm({ carriesConsumption: true, consumptionOutsideCents: 0 })).not.toContain("fica fora desta nota");
     expect(lodgingConfirm({ consumptionOutsideCents: 0 })).not.toContain("fica fora desta nota");
     // Enquanto a nota de consumo de verdade não está ligada, a nota de hospedagem leva o consumo junto.
     const total = lodgingConfirm({ includesConsumption: true, consumptionOutsideCents: 8450 });
-    expect(total).toContain("Diárias, extras e consumo da estadia.");
+    expect(total).toContain("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + consumo da estadia.");
     expect(total).not.toContain("fica fora desta nota");
+  });
+
+  it("mostra Hospedagem, Extras e Valor da nota antes de a pessoa confirmar", () => {
+    const html = lodgingConfirm({ amountCents: 110000, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false } });
+    expect(html).toContain('aria-label="O que compõe o valor da nota"');
+    expect(html).toMatch(/<dt>Hospedagem<\/dt><dd>R\$ 950,00<\/dd>.*<dt>Extras<\/dt><dd>R\$ 150,00<\/dd>.*<div data-total="true"><dt>Valor da nota<\/dt><dd>R\$ 1\.100,00<\/dd>/);
+    expect(html).toContain("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva.");
+    // Consumo lançado à mão: linha própria, e o total continua sendo o valor confirmado.
+    const carried = lodgingConfirm({ amountCents: 114000, carriesConsumption: true, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false } });
+    expect(carried).toMatch(/<dt>Consumo que sai nesta nota<\/dt><dd>R\$ 40,00<\/dd>.*<dt>Valor da nota<\/dt><dd>R\$ 1\.140,00<\/dd>/);
+    // Valor que mudou na confirmação (a composição lida não soma o valor novo) ou leitura sem composição: só a frase.
+    expect(lodgingConfirm({ amountCents: 120000, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false } })).not.toContain("<dl");
+    expect(lodgingConfirm()).not.toContain("<dl");
   });
 
   it("dados de quem recebe pela metade pedem correção em vez de sair sem identificação", () => {
@@ -115,6 +130,12 @@ describe("confirmação da nota de consumo", () => {
     expect(paymentDay(null)).toBeNull();
   });
 
+  it("diz o que entra na nota de consumo e onde saem as diárias e os extras", () => {
+    const html = consumptionConfirm();
+    expect(html).toContain("Nota de consumo (NFC-e): bar e frigobar do aplicativo. As diárias e os extras lançados na reserva saem na nota de hospedagem.");
+    expect(html).not.toMatch(/\bquartos?\b/i);
+  });
+
   it("CPF inválido avisa e não entra na frase", () => {
     const cpf = parseConsumerCpf("123");
     expect(cpf.ok).toBe(false);
@@ -160,9 +181,12 @@ describe("quando não há o que emitir e o resultado", () => {
   });
 
   it("mostra o resultado com o tom certo; nota de teste emitida leva o aviso de teste", () => {
-    const issued = plain(renderToStaticMarkup(<ResultContent feedback={{ tone: "success", message: "Nota de hospedagem emitida." }}/>));
-    expect(issued).toMatch(/data-tone="success" role="status">Nota de hospedagem emitida\./);
+    const issued = plain(renderToStaticMarkup(<ResultContent feedback={feedbackForState("lodging", "issued")}/>));
+    // Nota de verdade: verde, e a frase diz que ela vale.
+    expect(issued).toMatch(/data-tone="success" role="status">Nota de hospedagem emitida\. Nota oficial, com validade fiscal\./);
     expect(issued).not.toContain("Nota de teste");
+    const consumptionIssued = plain(renderToStaticMarkup(<ResultContent feedback={consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida." })}/>));
+    expect(consumptionIssued).toMatch(/data-tone="success" role="status">Nota de consumo nº 12 emitida\. Nota oficial, com validade fiscal\./);
     // Nota de teste aceita: tom de aviso (nunca verde), frase que não diz "emitida" e o aviso de teste.
     const test = plain(renderToStaticMarkup(<ResultContent test feedback={{ tone: "pending", message: "Nota de teste registrada no ambiente de teste. Sem valor fiscal." }}/>));
     expect(test).toMatch(/data-tone="pending" role="status">Nota de teste registrada no ambiente de teste\. Sem valor fiscal\./);

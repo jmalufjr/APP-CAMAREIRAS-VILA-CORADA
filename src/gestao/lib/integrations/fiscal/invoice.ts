@@ -30,6 +30,34 @@ export function lodgingInvoiceAmount(stayTotalCents: number, charges: readonly I
   return { scope, importedConsumptionCents, amountCents };
 }
 /**
+ * O que compõe o valor de uma nota de hospedagem (NFS-e), em partes que SOMAM o valor da nota:
+ * diárias + extras lançados na reserva + o consumo que sai dentro dela. O consumo do aplicativo que sai em nota de
+ * consumo (NFC-e) não aparece aqui: ele fica fora desta nota.
+ */
+export type LodgingNoteBreakdown = {
+  /** Diárias. Com combined = true, diárias e extras juntos (a origem não separou os dois). */
+  lodgingCents: number;
+  /** Extras lançados na reserva (taxas, serviços e descontos; pode ser negativo quando há desconto). */
+  extrasCents: number;
+  /** Consumo que sai DENTRO desta nota: lançado ou ajustado à mão, conta sem nota de consumo, ou todo o consumo na nota antiga. */
+  consumptionCents: number;
+  /** A origem não separou diárias de extras: lodgingCents traz os dois e extrasCents é 0. */
+  combined: boolean;
+};
+/**
+ * Monta a composição a partir do que a nota de hospedagem já usa para calcular o valor: o total de diárias e extras
+ * da reserva (bookTotalCents), quanto dele é extra (extrasCents) e o valor da nota (noteCents). O que passar do
+ * total de diárias e extras é consumo dentro da nota. null quando os números não fecham: a tela mostra só o valor.
+ */
+export function lodgingNoteBreakdown(input: { noteCents: number; bookTotalCents: number; extrasCents: number; undifferentiated?: boolean }): LodgingNoteBreakdown | null {
+  const { noteCents, bookTotalCents, extrasCents } = input;
+  if (![noteCents, bookTotalCents, extrasCents].every(value => Number.isSafeInteger(value))) return null;
+  const lodgingCents = bookTotalCents - extrasCents;
+  const consumptionCents = noteCents - bookTotalCents;
+  if (noteCents < 1 || lodgingCents < 0 || consumptionCents < 0) return null;
+  return { lodgingCents, extrasCents, consumptionCents, combined: input.undifferentiated === true };
+}
+/**
  * A nota emitida ficou diferente do que a reserva cobra hoje? expectedCents é o valor que a nota deveria ter
  * conforme o scope dela (lodgingNoteExpectedCents). Só nota emitida é comparada.
  */

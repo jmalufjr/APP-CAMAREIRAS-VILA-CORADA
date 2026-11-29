@@ -73,7 +73,7 @@ describe("emissão da nota de hospedagem: só sai o valor que a pessoa confirmou
   it("manda o valor confirmado nos dois pedidos e autoriza com a revisão do rascunho que acabou de reler", async () => {
     const net = fakeTransport({ loads: [panel(draft(100000, 7)), panel(issuedLodging(100000))], posts: [ok(), ok()] });
     const result = await issueLodgingNote(net.transport, input);
-    expect(result).toMatchObject({ kind: "done", issued: true, feedback: { tone: "success", message: "Nota de hospedagem emitida." } });
+    expect(result).toMatchObject({ kind: "done", issued: true, feedback: { tone: "success", message: "Nota de hospedagem emitida. Nota oficial, com validade fiscal." } });
     expect(net.calls).toEqual([
       { path: "/api/fiscal/issuance", payload: { action: "prepare", reference: "R1", revision: 0, recipient: NO_RECIPIENT, expectedAmountCents: 100000 } },
       { path: "/api/fiscal/issuance", payload: { action: "authorize", reference: "R1", revision: 7, authorized: true, notIssuedElsewhere: true, expectedAmountCents: 100000 } },
@@ -139,7 +139,7 @@ describe("emissão da nota de consumo: o pedido leva o que a pessoa viu", () => 
   it("envia o valor e a identificação do conteúdo da prévia, e o CPF só quando informado", async () => {
     const net = fakeTransport({ loads: [panel({}, issuedAccount)], posts: [ok({ outcome: "issued", document: nfce(), message: "Nota de consumo emitida." })] });
     const result = await issueConsumptionNote(net.transport, input);
-    expect(result).toMatchObject({ kind: "done", issued: true, answered: true, feedback: { tone: "success", message: "Nota de consumo emitida." } });
+    expect(result).toMatchObject({ kind: "done", issued: true, answered: true, feedback: { tone: "success", message: "Nota de consumo emitida. Nota oficial, com validade fiscal." } });
     expect(net.calls).toEqual([{ path: "/api/fiscal/nfce/issue", payload: { accountId: ACCOUNT, requestId: input.requestId, accountVersion: 4, itemsHash: HASH,
       expectedAmountCents: 3000, expectedItemsHash: HASH } }]);
     const withCpf = fakeTransport({ loads: [panel({}, issuedAccount)], posts: [ok({ document: nfce() })] });
@@ -208,6 +208,14 @@ describe("o que a confirmação mostra", () => {
     expect(plan).toMatchObject({ ready: true, amountCents: 100000, revision: 0, consumptionOutsideCents: 8450, includesConsumption: false, recipient: { name: "Empresa Sintética Ltda" } });
     // Enquanto a nota de consumo de verdade não está ligada, a nota de hospedagem leva o consumo junto.
     expect(lodgingIssuePlan(panel({ scope: "total", amountCents: 108450 }))).toMatchObject({ ready: true, amountCents: 108450, includesConsumption: true });
+  });
+
+  it("hospedagem pronta leva a composição do valor (hospedagem, extras e consumo dentro da nota) para a confirmação", () => {
+    const breakdown = { lodgingCents: 85000, extrasCents: 15000, consumptionCents: 0, combined: false };
+    expect(lodgingIssuePlan(panel({ breakdown }))).toMatchObject({ ready: true, amountCents: 100000, breakdown });
+    // Sem a composição, ou com uma que não fecha com o valor, a confirmação mostra só a frase.
+    expect(lodgingIssuePlan(panel())).toMatchObject({ ready: true, breakdown: null });
+    expect(lodgingIssuePlan(panel({ breakdown: { ...breakdown, extrasCents: 1 } }))).toMatchObject({ ready: true, breakdown: null });
   });
 
   it("consumo incluído na nota de hospedagem: em teste, a conta liberada pelo servidor abre a confirmação como nota de teste", () => {

@@ -16,6 +16,8 @@
  *       invoice?: { id, status, revision, number, amountCents, scope } | null,   // linha de reservation_invoices
  *                                               //   (os mesmos campos também são aceitos soltos: invoiceId, status, revision...)
  *       amountCents?: number | null,            // valor emitido ou, antes disso, o valor que SERÁ emitido (regra D4)
+ *       breakdown?: { lodgingCents, extrasCents, consumptionCents, combined } | null,   // o que compõe amountCents; só é
+ *                                               //   mostrado quando as partes somam o valor da nota
  *       consumptionOutsideCents?: number | null,// consumo que fica fora desta nota (sai na nota de consumo)
  *       recipient?: { document, name, email? } | null,   // tomador salvo; null = sem tomador identificado
  *       description?: string,                   // texto do serviço (só na área "Detalhes")
@@ -123,6 +125,16 @@ export type ConsumptionAccountPanel = {
   /** XML do evento de cancelamento da nota de consumo, quando ela está cancelada. */
   cancellationXmlHref?: string | null;
 };
+/** O que compõe o valor da nota de hospedagem: as três partes somam o valor da nota. */
+export type LodgingBreakdown = {
+  /** Diárias (com combined = true, diárias e extras juntos: a origem não separou os dois). */
+  lodgingCents: number;
+  /** Extras lançados na reserva; negativo quando há desconto. */
+  extrasCents: number;
+  /** Consumo que sai DENTRO desta nota (lançado ou ajustado à mão, conta sem nota de consumo). */
+  consumptionCents: number;
+  combined: boolean;
+};
 export type LodgingNotePanel = {
   state: NoteState;
   status: InvoiceState | null;
@@ -132,6 +144,8 @@ export type LodgingNotePanel = {
   number: string | null;
   /** Valor da nota emitida ou, antes disso, o valor que será emitido. */
   amountCents: number | null;
+  /** O que compõe amountCents (hospedagem, extras e consumo dentro da nota); null quando a rota não informou ou as partes não somam o valor. */
+  breakdown?: LodgingBreakdown | null;
   /** Valor gravado na linha da nota (rascunho ou nota enviada); null quando ainda não existe ou a rota não informou. */
   invoiceAmountCents?: number | null;
   scope: "total" | "lodging_only" | null;
@@ -314,6 +328,14 @@ function recipient(raw: unknown): Recipient | null {
   return { document, name: text(raw.name, 150) ?? "", email: text(raw.email, 80) ?? "" };
 }
 
+/** Composição do valor da nota de hospedagem. Partes que não somam o valor da nota não são mostradas. */
+function lodgingBreakdown(raw: unknown, amountCents: number | null): LodgingBreakdown | null {
+  if (!isRecord(raw) || amountCents === null) return null;
+  const lodgingCents = cents(raw.lodgingCents); const extrasCents = integer(raw.extrasCents); const consumptionCents = cents(raw.consumptionCents);
+  if (lodgingCents === null || extrasCents === null || consumptionCents === null || lodgingCents + extrasCents + consumptionCents !== amountCents) return null;
+  return { lodgingCents, extrasCents, consumptionCents, combined: raw.combined === true };
+}
+
 function lodging(raw: unknown): LodgingNotePanel {
   const source = isRecord(raw) ? raw : {};
   // A linha da nota vem em lodging.invoice; os mesmos campos soltos em lodging também valem.
@@ -328,11 +350,12 @@ function lodging(raw: unknown): LodgingNotePanel {
   const conferred = source.available !== false && !noteBlocks.some(entry => entry.code === "SOURCE_UNAVAILABLE");
   const savedRecipient = !("recipient" in source) || !conferred ? null
     : source.recipient === null ? { document: "", name: "", email: "" } : recipient(source.recipient);
+  const amountCents = cents(source.amountCents) ?? cents(invoice?.amountCents);
   return {
     state, status: oneOf(field("status"), INVOICE_STATES),
     invoiceId: typeof id === "string" && UUID.test(id) ? id.toLowerCase() : null,
     revision: revision !== null && revision >= 0 ? revision : 0,
-    number: text(field("number"), 20), amountCents: cents(source.amountCents) ?? cents(invoice?.amountCents),
+    number: text(field("number"), 20), amountCents, breakdown: lodgingBreakdown(source.breakdown, amountCents),
     invoiceAmountCents: cents(invoice?.amountCents),
     scope: oneOf(field("scope"), ["total", "lodging_only"] as const), consumptionOutsideCents: cents(source.consumptionOutsideCents),
     includesConsumption: typeof source.includesConsumption === "boolean" ? source.includesConsumption : null,
@@ -449,6 +472,55 @@ export function recipientLabel(value: Recipient | null | undefined): string {
 }
 export const isTestEnvironment = (value: NfceEnvironment | null | undefined) => value === "homologation";
 export const TEST_NOTE_WARNING = "Nota de teste — sem valor fiscal";
+
+/** O que a tela diz de uma nota de verdade já emitida: ela vale. Nunca usado para nota de teste. */
+export const OFFICIAL_NOTE_LABEL = "Nota oficial, com validade fiscal";
+/** Nota de hospedagem emitida: a NFS-e só é emitida no ambiente de verdade do portal nacional. */
+export const isOfficialLodgingNote = (lodging: Pick<LodgingNotePanel, "status">) => lodging.status === "issued";
+/** Nota de consumo emitida no ambiente de verdade (produção). Nota de teste ou sem ambiente informado nunca é "oficial". */
+export const isOfficialConsumptionNote = (document: Pick<NoteDocument, "status" | "environment"> | null | undefined) =>
+  document?.status === "issued" && document.environment === "production";
+/** "Protocolo 123 · 20/11/2026, 14:00": a autorização da SEFAZ de uma nota de consumo oficial; null quando a rota não trouxe nenhum dos dois. */
+export function sefazAuthorizationText(document: Pick<NoteDocument, "status" | "environment" | "protocol" | "issuedAt"> | null | undefined): string | null {
+  if (!document || !isOfficialConsumptionNote(document)) return null;
+  const parts = [document.protocol ? `Protocolo ${document.protocol}` : null, formatDateTime(document.issuedAt)].filter(Boolean);
+  return parts.length ? parts.join(" · ") : null;
+}
+
+/** O que entra em cada nota, em uma frase (sem ponto final, para a tela completar). */
+export const LODGING_NOTE_CONTENTS = "Nota de hospedagem (NFS-e): diárias + extras lançados na reserva";
+export const CONSUMPTION_NOTE_CONTENTS = "Nota de consumo (NFC-e): bar e frigobar do aplicativo";
+
+export type NoteAmountLine = { label: string; value: string; /** A linha do valor da nota (a soma das outras). */ total?: boolean };
+/**
+ * "Hospedagem R$ X", "Extras R$ Y" e "Valor da nota R$ Z" (mais o consumo que sai dentro da nota, quando há).
+ * Lista vazia quando a composição não veio ou não soma o valor mostrado: aí a tela mostra só o valor da nota.
+ */
+export function lodgingBreakdownLines(breakdown: LodgingBreakdown | null | undefined, amountCents: number | null | undefined): NoteAmountLine[] {
+  if (!breakdown || typeof amountCents !== "number" || breakdown.lodgingCents + breakdown.extrasCents + breakdown.consumptionCents !== amountCents) return [];
+  const extras = breakdown.combined && breakdown.extrasCents === 0 ? []
+    : [{ label: breakdown.combined ? "Outros extras" : breakdown.extrasCents < 0 ? "Extras e descontos" : "Extras", value: formatCents(breakdown.extrasCents) }];
+  return [
+    { label: breakdown.combined ? "Hospedagem e extras" : "Hospedagem", value: formatCents(breakdown.lodgingCents) },
+    ...extras,
+    ...(breakdown.consumptionCents > 0 ? [{ label: "Consumo que sai nesta nota", value: formatCents(breakdown.consumptionCents) }] : []),
+    { label: "Valor da nota", value: formatCents(amountCents), total: true },
+  ];
+}
+/**
+ * Frase do cartão da nota de hospedagem: o que entra nela (sempre diárias + extras lançados na reserva), o consumo
+ * que também entra quando há, e o consumo do aplicativo que fica de fora e sai na nota de consumo.
+ */
+export function lodgingContentsText(lodging: Pick<LodgingNotePanel, "scope" | "includesConsumption" | "consumptionOutsideCents" | "breakdown">): string {
+  // Nota com o consumo junto (modelo de antes da nota de consumo): leva tudo.
+  if (lodging.scope === "total") return `${LODGING_NOTE_CONTENTS} + consumo da estadia.`;
+  const inside = lodging.breakdown?.consumptionCents ?? 0;
+  const carried = lodging.includesConsumption === true || inside > 0
+    ? ` Também entra aqui o consumo da reserva que não tem nota de consumo própria${inside > 0 ? ` (${formatCents(inside)})` : ""}, como o lançado à mão.` : "";
+  const outside = typeof lodging.consumptionOutsideCents === "number" && lodging.consumptionOutsideCents > 0
+    ? ` O consumo do bar e do frigobar do aplicativo (${formatCents(lodging.consumptionOutsideCents)}) fica fora desta nota e sai na nota de consumo, ao lado.` : "";
+  return `${LODGING_NOTE_CONTENTS}.${carried}${outside}`;
+}
 
 /** A frase única da confirmação: o que vai ser enviado, por quanto e para quem. */
 export function issueConfirmationSentence(input: { amountCents: number | null; target: string; test?: boolean }): string {
@@ -654,7 +726,8 @@ export function feedbackForState(kind: "lodging" | "consumption", state: NoteSta
   // Nota de teste nunca é anunciada em verde nem como "emitida": tom de aviso e frase própria.
   if (state === "issued" && detail.test) return { tone: "pending", message: TEST_NOTE_DONE_MESSAGE };
   if (state === "cancelled" && detail.test) return { tone: "pending", message: "Nota de teste cancelada no ambiente de teste." };
-  if (state === "issued") return { tone: "success", message: `${name} emitida.` };
+  // Nota de verdade emitida: a frase diz que ela vale.
+  if (state === "issued") return { tone: "success", message: `${name} emitida. ${OFFICIAL_NOTE_LABEL}.` };
   if (state === "processing") return { tone: "pending", message: "A nota foi enviada, mas a confirmação ainda não chegou. Use “Consultar resultado” em instantes. Não envie de novo." };
   if (state === "rejected") return { tone: "danger", message: detail.rejection ? `A nota foi recusada: ${detail.rejection}` : "A nota foi recusada e não chegou a ser emitida. Revise os dados e tente de novo." };
   if (state === "cancelled") return { tone: "success", message: `${name} cancelada.` };
@@ -670,7 +743,11 @@ export function consumptionFeedback(state: NoteState | null, detail: { serverMes
   if (!serverMessage) return base;
   // Frase da rota que não fala em teste (servidor antigo) nunca é repetida para nota de teste: vale a do painel.
   const replace = detail.test && (state === "issued" || state === "cancelled") && !/teste/i.test(serverMessage);
-  return { tone: base.tone, message: replace ? base.message : serverMessage };
+  if (replace) return base;
+  // Nota de verdade emitida: a frase da rota ("Nota de consumo nº 12 emitida.") ganha o aviso de que ela vale.
+  // Só a frase que anuncia a emissão: um aviso sobre outra ação (cancelamento que não saiu, por exemplo) fica como veio.
+  const official = state === "issued" && !detail.test && /emitida\.?\s*$/i.test(serverMessage);
+  return { tone: base.tone, message: official ? `${serverMessage.replace(/[.\s]+$/, "")}. ${OFFICIAL_NOTE_LABEL}.` : serverMessage };
 }
 
 /** Retorno de uma ação na nota de consumo: a frase da rota, com o tom do estado em que a conta ficou depois de reler. */

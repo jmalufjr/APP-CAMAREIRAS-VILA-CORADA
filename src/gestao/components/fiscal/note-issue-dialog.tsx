@@ -3,8 +3,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { parseRecipient, type Recipient } from "@/gestao/lib/integrations/fiscal/invoice";
 import {
-  TEST_NOTE_WARNING, UNCERTAIN_MESSAGE, consumerLabel, courtesyLines, formatCents, parseConsumerCpf, recipientLabel, serviceFeeLine,
-  type ConsumerCpfResult, type ConsumptionAccountPanel, type NoteBlock, type NoteFeedback, type ReservationNotesPanelData,
+  CONSUMPTION_NOTE_CONTENTS, LODGING_NOTE_CONTENTS, TEST_NOTE_WARNING, UNCERTAIN_MESSAGE, consumerLabel, courtesyLines, formatCents, lodgingBreakdownLines,
+  parseConsumerCpf, recipientLabel, serviceFeeLine,
+  type ConsumerCpfResult, type ConsumptionAccountPanel, type LodgingBreakdown, type NoteBlock, type NoteFeedback, type ReservationNotesPanelData,
 } from "@/gestao/components/reservations/reservation-notes-model";
 import styles from "@/gestao/components/reservations/reservation-notes-panel.module.css";
 import { browserIssueTransport, loadReservationNotes, notesLoadMessage } from "./note-issue-client";
@@ -64,21 +65,31 @@ export function NotReadyContent({ message, blocks }: { message: string; blocks: 
 }
 
 /**
- * O que a nota de hospedagem leva, pelo CONTEÚDO dela: tudo (nota com o consumo junto), hospedagem com algum consumo
- * dentro (lançado ou ajustado à mão, conta sem nota de consumo) ou só diárias e extras. O que fica de fora é dito à parte.
+ * O que a nota de hospedagem leva, pelo CONTEÚDO dela: sempre diárias + extras lançados na reserva; e, quando há,
+ * todo o consumo (nota com o consumo junto) ou o consumo que sai dentro dela (lançado ou ajustado à mão, conta sem
+ * nota de consumo). O que fica de fora é dito à parte.
  */
 export function lodgingContentSentence(input: { includesConsumption: boolean; carriesConsumption: boolean; consumptionOutsideCents: number | null }): string {
-  const content = input.includesConsumption ? "Diárias, extras e consumo da estadia"
-    : input.carriesConsumption ? "Diárias, extras e o consumo que sai nesta nota (lançado ou ajustado à mão na reserva, ou de conta sem nota de consumo)"
-    : "Diárias e extras da estadia";
+  const content = input.includesConsumption ? `${LODGING_NOTE_CONTENTS} + consumo da estadia`
+    : input.carriesConsumption ? `${LODGING_NOTE_CONTENTS} + o consumo que sai nesta nota (lançado ou ajustado à mão na reserva, ou de conta sem nota de consumo)`
+    : LODGING_NOTE_CONTENTS;
   const outside = !input.includesConsumption && typeof input.consumptionOutsideCents === "number" && input.consumptionOutsideCents > 0
     ? `. O consumo do bar e do frigobar com nota própria (${formatCents(input.consumptionOutsideCents)}, com a taxa de serviço) fica fora desta nota: `
       + "os produtos saem na nota de consumo de cada conta, que mostra como a taxa de serviço foi tratada" : "";
   return `${content}${outside}.`;
 }
 
-export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, includesConsumption = false, carriesConsumption = false, recipient, busy, notice, error, onRecipient }: {
+/** "Hospedagem R$ X", "Extras R$ Y", "Valor da nota R$ Z": o que compõe a nota, quando a leitura trouxe a composição. */
+export function NoteAmountLines({ breakdown, amountCents }: { breakdown: LodgingBreakdown | null | undefined; amountCents: number }) {
+  const lines = lodgingBreakdownLines(breakdown, amountCents);
+  if (!lines.length) return null;
+  return <dl className={styles.amounts} aria-label="O que compõe o valor da nota">{lines.map(line =>
+    <div key={line.label} data-total={line.total ? "true" : undefined}><dt>{line.label}</dt><dd>{line.value}</dd></div>)}</dl>;
+}
+
+export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, includesConsumption = false, carriesConsumption = false, breakdown = null, recipient, busy, notice, error, onRecipient }: {
   amountCents: number; consumptionOutsideCents: number | null;
+  /** O que compõe o valor (hospedagem, extras e consumo dentro da nota); sem ela, só a frase. */ breakdown?: LodgingBreakdown | null;
   /** A nota leva o consumo da estadia junto (enquanto a nota de consumo de verdade não está ligada). */ includesConsumption?: boolean;
   /** Nota só de hospedagem que leva algum consumo dentro. */ carriesConsumption?: boolean;
   recipient: Recipient; busy: boolean;
@@ -90,6 +101,7 @@ export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, in
   return <>
     <ChangeNotice message={notice}/>
     <IssueConfirmation amountCents={amountCents} target={parsed ? recipientLabel(parsed) : "quem você informar abaixo"}/>
+    <NoteAmountLines breakdown={breakdown} amountCents={amountCents}/>
     <p className={styles.hint}>{lodgingContentSentence({ includesConsumption, carriesConsumption, consumptionOutsideCents })}</p>
     <details className={styles.optional} open={!!(recipient.document || recipient.name || recipient.email)}>
       <summary>Identificar quem recebe a nota <small>(opcional)</small></summary>
@@ -121,6 +133,7 @@ export function ConsumptionConfirmContent({ account, amountCents, test, cpfInput
   return <>
     <ChangeNotice message={notice}/>
     <IssueConfirmation amountCents={amountCents} target={cpf.ok ? consumerLabel(cpf.cpf) : "o CPF que você informar abaixo"} test={test}/>
+    <p className={styles.hint}>{CONSUMPTION_NOTE_CONTENTS}. As diárias e os extras lançados na reserva saem na nota de hospedagem.</p>
     {preview ? <p className={styles.hint}>{preview.items.length} {preview.items.length === 1 ? "item" : "itens"} da conta {account.label}
       {paidDay ? `, paga em ${paidDay}${preview.paymentLabel ? ` (${preview.paymentLabel})` : ""}` : ""}.
       {fee ? ` ${fee.label}: ${fee.value}.` : ""} A nota não pode ser editada depois de emitida.</p> : null}
@@ -286,7 +299,7 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
       {phase === "result" && result ? <ResultContent feedback={result} test={test}/> : null}
       {(phase === "confirm" || phase === "sending") && !loadError ? <>
         {lodgingPlan?.ready && lodgingAmount !== null ? <LodgingConfirmContent amountCents={lodgingAmount} consumptionOutsideCents={lodgingPlan.consumptionOutsideCents}
-          includesConsumption={lodgingPlan.includesConsumption} carriesConsumption={lodgingPlan.carriesConsumption}
+          includesConsumption={lodgingPlan.includesConsumption} carriesConsumption={lodgingPlan.carriesConsumption} breakdown={lodgingPlan.breakdown}
           recipient={shownRecipient} busy={busy} notice={notice} error={error} onRecipient={setRecipient}/> : null}
         {lodgingPlan && !lodgingPlan.ready ? <NotReadyContent message={lodgingPlan.message} blocks={lodgingPlan.blocks}/> : null}
         {consumptionPlan?.ready ? <ConsumptionConfirmContent account={consumptionPlan.account} amountCents={consumptionPlan.amountCents} test={consumptionPlan.test}

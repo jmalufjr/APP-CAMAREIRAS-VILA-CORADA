@@ -16,7 +16,7 @@ import type { Recipient } from "@/gestao/lib/integrations/fiscal/invoice";
 import {
   UNCERTAIN_MESSAGE, UNREAD_FEEDBACK, accountActionFeedback, amountChangeFromResult, amountChangedMessage, consumptionAccountActions, consumptionCoveredByLodging,
   COVERED_BY_LODGING_MESSAGE, feedbackForState, isOpenNoteState, isTestEnvironment, lodgingActions, lodgingBlocks, newRequestId, normalizeNoteDocument, previewBlocks,
-  type ConsumptionAccountPanel, type FiscalPostResult, type NoteBlock, type NoteFeedback, type ReservationNotesPanelData,
+  type ConsumptionAccountPanel, type FiscalPostResult, type LodgingBreakdown, type NoteBlock, type NoteFeedback, type ReservationNotesPanelData,
 } from "@/gestao/components/reservations/reservation-notes-model";
 import { AWAITING_PAYMENT_STATE, INCLUDED_IN_LODGING_STATE, TEST_NOTE_STATE, noteStateDescription } from "./note-state-display";
 
@@ -168,7 +168,8 @@ export function settleConsumptionRequest(accountId: string, cpf: string | null, 
 export type LodgingIssuePlan =
   | { ready: true; amountCents: number; revision: number; recipient: Recipient | null; consumptionOutsideCents: number | null;
       /** A nota leva o consumo junto (modelo "total"). */ includesConsumption: boolean;
-      /** Nota só de hospedagem que leva algum consumo dentro (lançado à mão, ajustado à mão, conta sem nota de consumo). */ carriesConsumption: boolean }
+      /** Nota só de hospedagem que leva algum consumo dentro (lançado à mão, ajustado à mão, conta sem nota de consumo). */ carriesConsumption: boolean;
+      /** O que compõe o valor (hospedagem, extras e consumo dentro da nota); null quando a leitura não trouxe. */ breakdown: LodgingBreakdown | null }
   | { ready: false; message: string; blocks: NoteBlock[] };
 
 const READ_ONLY_MESSAGE = "Seu acesso permite consultar. Emitir a nota exige um administrador.";
@@ -191,7 +192,7 @@ export function lodgingIssuePlan(data: ReservationNotesPanelData, checkoutPassed
     return { ready: false, message: "Não foi possível calcular o valor desta nota agora. Nada foi enviado; atualize e tente de novo.", blocks: [] };
   return { ready: true, amountCents: lodging.amountCents, revision: lodging.revision, recipient: lodging.recipient,
     consumptionOutsideCents: lodging.consumptionOutsideCents ?? null, includesConsumption: lodging.scope === "total",
-    carriesConsumption: lodging.scope !== "total" && lodging.includesConsumption === true };
+    carriesConsumption: lodging.scope !== "total" && lodging.includesConsumption === true, breakdown: lodging.breakdown ?? null };
 }
 
 export type ConsumptionIssuePlan =
