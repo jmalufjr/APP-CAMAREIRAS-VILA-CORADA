@@ -1,0 +1,204 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+
+vi.mock("server-only", () => ({}));
+
+const mocks = vi.hoisted(() => ({
+  identity: { username: "synthetic-admin", pageAccess: ["fiscal_documents"] } as { username: string; pageAccess: string[] } | null,
+  allowed: true,
+  preview: vi.fn(), issue: vi.fn(), query: vi.fn(), cancel: vi.fn(), pdf: vi.fn(), xml: vi.fn(), status: vi.fn(), readiness: vi.fn(),
+}));
+vi.mock("@/gestao/lib/auth/manual-transaction-request-auth.server", () => ({ requestSessionIdentity: () => mocks.identity }));
+vi.mock("@/gestao/lib/integrations/fiscal/fiscal-auth.server", () => ({ canStartFiscalSync: async () => mocks.allowed }));
+vi.mock("@/gestao/lib/integrations/fiscal/nfce-issuance.server", () => ({
+  previewNfce: mocks.preview, issueNfce: mocks.issue, queryNfce: mocks.query, cancelNfce: mocks.cancel, getNfcePdf: mocks.pdf, getNfceXml: mocks.xml,
+  getNfceServiceStatus: mocks.status, nfceIssuanceReadiness: mocks.readiness }));
+
+import { NfceError } from "@/gestao/lib/integrations/fiscal/nfce-errors";
+import { POST as cancel } from "./[id]/cancel/route";
+import { GET as pdf } from "./[id]/pdf/route";
+import { POST as query } from "./[id]/query/route";
+import { GET as xml } from "./[id]/xml/route";
+import { POST as issue } from "./issue/route";
+import { POST as preview } from "./preview/route";
+import { GET as status } from "./status/route";
+
+const ORIGIN = "https://example.test";
+const ACCOUNT = "11111111-1111-4111-8111-111111111111";
+const REQUEST = "a0000000-0000-4000-8000-000000000001";
+const NOTE = "d0000000-0000-4000-8000-000000000001";
+const post = (path: string, body: unknown, origin = ORIGIN) => new NextRequest(`${ORIGIN}/gestao/api/fiscal/nfce/${path}`,
+  { method: "POST", headers: { origin, "Content-Type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body) });
+const get = (path: string) => new NextRequest(`${ORIGIN}/gestao/api/fiscal/nfce/${path}`);
+const params = { params: Promise.resolve({ id: NOTE }) };
+const document = { id: NOTE, status: "issued", number: 1 };
+
+beforeEach(() => {
+  mocks.identity = { username: "synthetic-admin", pageAccess: ["fiscal_documents"] }; mocks.allowed = true;
+  for (const mock of [mocks.preview, mocks.issue, mocks.query, mocks.cancel, mocks.pdf, mocks.xml, mocks.status, mocks.readiness]) mock.mockReset();
+});
+
+describe("NFC-e routes: only a logged-in administrator, from the area itself", () => {
+  it("answers 401 without a session and 403 without administrator rights, calling nothing", async () => {
+    const calls = () => [
+      preview(post("preview", { accountId: ACCOUNT })), issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST })),
+      query(post(`${NOTE}/query`, {}), params), cancel(post(`${NOTE}/cancel`, { reason: "Motivo sintético do cancelamento" }), params),
+      pdf(get(`${NOTE}/pdf`), params), xml(get(`${NOTE}/xml`), params), status(get("status")),
+    ];
+    mocks.identity = null;
+    for (const response of await Promise.all(calls())) {
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ ok: false, code: "UNAUTHENTICATED", message: "Sua sessão terminou. Entre de novo para continuar." });
+    }
+    mocks.identity = { username: "synthetic-viewer", pageAccess: ["fiscal_documents"] }; mocks.allowed = false;
+    for (const response of await Promise.all(calls())) {
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ ok: false, code: "FORBIDDEN" });
+    }
+    for (const mock of [mocks.preview, mocks.issue, mocks.query, mocks.cancel, mocks.pdf, mocks.xml, mocks.status]) expect(mock).not.toHaveBeenCalled();
+  });
+
+  it("refuses writes that do not come from the area's own origin", async () => {
+    const other = "https://other.test";
+    for (const response of [await preview(post("preview", { accountId: ACCOUNT }, other)), await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST }, other)),
+      await query(post(`${NOTE}/query`, {}, other), params), await cancel(post(`${NOTE}/cancel`, { reason: "Motivo sintético do cancelamento" }, other), params)])
+      expect(response.status).toBe(403);
+    expect(mocks.issue).not.toHaveBeenCalled(); expect(mocks.cancel).not.toHaveBeenCalled(); expect(mocks.query).not.toHaveBeenCalled();
+  });
+
+  it("never caches an answer", async () => {
+    mocks.preview.mockResolvedValue({ accountId: ACCOUNT, canIssue: true });
+    const response = await preview(post("preview", { accountId: ACCOUNT }));
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ ok: true, preview: { accountId: ACCOUNT, canIssue: true } });
+    expect(mocks.preview).toHaveBeenCalledExactlyOnceWith(ACCOUNT);
+  });
+});
+
+describe("POST issue", () => {
+  it("passes the click id, the optional CPF and what the person confirmed, with the logged-in user as author", async () => {
+    mocks.issue.mockResolvedValue({ outcome: "issued", document, message: "Nota de consumo nº 1 emitida." });
+    const response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, consumerCpf: "52998224725", accountVersion: 9, itemsHash: "a".repeat(64), actor: "forged" }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, outcome: "issued", document, message: "Nota de consumo nº 1 emitida." });
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: "52998224725", actor: "synthetic-admin",
+      expectedAccountVersion: 9, expectedItemsHash: "a".repeat(64) });
+    mocks.issue.mockClear();
+    await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST }));
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin" });
+  });
+
+  it("refuses a malformed body before reaching the service", async () => {
+    for (const body of ["not json", "[]", {}, { accountId: ACCOUNT }, { accountId: ACCOUNT, requestId: REQUEST, consumerCpf: 5 },
+      { accountId: ACCOUNT, requestId: REQUEST, accountVersion: "9" }, { accountId: ACCOUNT, requestId: REQUEST, itemsHash: 1 }, "x".repeat(5000)]) {
+      const response = await issue(post("issue", body));
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+    }
+    expect(mocks.issue).not.toHaveBeenCalled();
+  });
+
+  it("reports a rejected or unconfirmed note as not issued, with the note and a plain sentence", async () => {
+    const rejected = { ...document, status: "rejected", rejectionCode: "878" };
+    mocks.issue.mockResolvedValueOnce({ outcome: "rejected", document: rejected, message: "A SEFAZ recusou a nota. Motivo: sintético (código 878). Corrija e emita de novo." });
+    let response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ ok: false, code: "NFCE_REJECTED", outcome: "rejected", document: rejected,
+      message: "A SEFAZ recusou a nota. Motivo: sintético (código 878). Corrija e emita de novo." });
+    mocks.issue.mockResolvedValueOnce({ outcome: "unknown", document: { ...document, status: "unknown" }, message: "Não emita de novo: use \"Consultar resultado\"." });
+    response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST }));
+    expect(await response.json()).toMatchObject({ ok: false, code: "NFCE_UNCERTAIN", outcome: "unknown", document: { status: "unknown" } });
+    mocks.issue.mockResolvedValueOnce({ outcome: "processing", document: { ...document, status: "submitting" }, message: "Esta nota já está sendo enviada." });
+    expect(await (await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST }))).json()).toMatchObject({ ok: false, code: "IN_PROGRESS" });
+  });
+
+  it("turns service errors into code, sentence and blocks, never raw text", async () => {
+    const blocks = [{ code: "PRODUCT_UNMAPPED", message: "Falta vincular o produto \"Bolinho\" (bar da piscina) a um item da tabela da contabilidade.", href: "/gestao/fiscal/produtos" }];
+    mocks.issue.mockRejectedValueOnce(new NfceError("ISSUE_BLOCKED", { text: blocks[0].message, blocks: blocks as never }));
+    let response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ ok: false, code: "ISSUE_BLOCKED", message: blocks[0].message, blocks });
+    mocks.issue.mockRejectedValueOnce(new NfceError("ISSUANCE_DISABLED"));
+    response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST }));
+    expect(await response.json()).toEqual({ ok: false, code: "ISSUANCE_DISABLED", message: "A emissão de notas de consumo ainda não foi ligada no servidor. Nada foi enviado." });
+    mocks.issue.mockRejectedValueOnce(new NfceError("SOURCE_UNAVAILABLE"));
+    expect((await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST }))).status).toBe(503);
+    mocks.issue.mockRejectedValueOnce(new NfceError("CONSUMER_INVALID"));
+    expect((await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST }))).status).toBe(400);
+    mocks.issue.mockRejectedValueOnce(new Error("connect ECONNREFUSED 10.0.0.1:5432 password=synthetic"));
+    response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST }));
+    expect(response.status).toBe(503);
+    const body = await response.json();
+    expect(body).toEqual({ ok: false, code: "FISCAL_UNAVAILABLE", message: "Não foi possível concluir. Atualize a página e confira a situação da nota antes de tentar de novo." });
+    expect(JSON.stringify(body)).not.toContain("ECONNREFUSED");
+  });
+});
+
+describe("query, cancel, files and probe", () => {
+  it("queries by note id and returns the definitive outcome, or a plain 'not yet'", async () => {
+    mocks.query.mockResolvedValueOnce({ outcome: "issued", document, message: "Nota de consumo nº 1 emitida." });
+    let response = await query(post(`${NOTE}/query`, {}), params);
+    expect(await response.json()).toEqual({ ok: true, outcome: "issued", document, message: "Nota de consumo nº 1 emitida." });
+    expect(mocks.query).toHaveBeenCalledExactlyOnceWith(NOTE, "synthetic-admin");
+    mocks.query.mockRejectedValueOnce(new NfceError("QUERY_PENDING", { document: { ...document, status: "unknown" } as never }));
+    response = await query(post(`${NOTE}/query`, {}), params);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ ok: false, code: "QUERY_PENDING", document: { status: "unknown" },
+      message: "A SEFAZ ainda não confirmou esta nota. Consulte de novo em alguns minutos; não será feito outro envio." });
+    mocks.query.mockRejectedValueOnce(new NfceError("NFCE_NOT_FOUND"));
+    expect((await query(post(`${NOTE}/query`, {}), params)).status).toBe(404);
+  });
+
+  it("cancels with the reason typed by the person", async () => {
+    mocks.cancel.mockResolvedValue({ outcome: "cancelled", document: { ...document, status: "cancelled" }, message: "Nota de consumo nº 1 cancelada." });
+    const response = await cancel(post(`${NOTE}/cancel`, { reason: "Item lançado por engano na conta" }), params);
+    expect(await response.json()).toMatchObject({ ok: true, outcome: "cancelled", document: { status: "cancelled" } });
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith(NOTE, "Item lançado por engano na conta", "synthetic-admin");
+    mocks.cancel.mockClear();
+    for (const body of [{}, { reason: 5 }, "x"]) expect((await cancel(post(`${NOTE}/cancel`, body), params)).status).toBe(400);
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    mocks.cancel.mockRejectedValueOnce(new NfceError("CANCEL_REJECTED", { text: "A SEFAZ não aceitou o cancelamento. Motivo: prazo vencido (código 501). A nota continua emitida." }));
+    expect(await (await cancel(post(`${NOTE}/cancel`, { reason: "Item lançado por engano na conta" }), params)).json())
+      .toEqual({ ok: false, code: "CANCEL_REJECTED", message: "A SEFAZ não aceitou o cancelamento. Motivo: prazo vencido (código 501). A nota continua emitida." });
+  });
+
+  it("serves the PDF inline or as a download, without cache and without leaking it to other sites", async () => {
+    mocks.pdf.mockResolvedValue({ pdf: new Uint8Array([37, 80, 68, 70]), filename: "nfce-1-serie-1.pdf", cancelled: false });
+    let response = await pdf(get(`${NOTE}/pdf`), params);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("application/pdf");
+    expect(response.headers.get("Content-Disposition")).toBe("inline; filename=\"nfce-1-serie-1.pdf\"");
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(response.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
+    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([37, 80, 68, 70]);
+    response = await pdf(get(`${NOTE}/pdf?download=1`), params);
+    expect(response.headers.get("Content-Disposition")).toBe("attachment; filename=\"nfce-1-serie-1.pdf\"");
+    mocks.pdf.mockRejectedValueOnce(new NfceError("NOT_ISSUED"));
+    response = await pdf(get(`${NOTE}/pdf`), params);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ ok: false, code: "NOT_ISSUED", message: "Esta nota não está emitida." });
+  });
+
+  it("serves the XML always as a download, the cancellation one on request", async () => {
+    mocks.xml.mockResolvedValue({ xml: "<nfeProc>synthetic</nfeProc>", filename: "nfce-synthetic.xml" });
+    const response = await xml(get(`${NOTE}/xml`), params);
+    expect(response.headers.get("Content-Type")).toBe("application/xml; charset=utf-8");
+    expect(response.headers.get("Content-Disposition")).toBe("attachment; filename=\"nfce-synthetic.xml\"");
+    expect(await response.text()).toBe("<nfeProc>synthetic</nfeProc>");
+    expect(mocks.xml).toHaveBeenLastCalledWith(NOTE, "note");
+    await xml(get(`${NOTE}/xml?tipo=cancelamento`), params);
+    expect(mocks.xml).toHaveBeenLastCalledWith(NOTE, "cancellation");
+  });
+
+  it("probes the SEFAZ service and says in plain words what the answer means", async () => {
+    mocks.readiness.mockReturnValue({ enabled: true, environment: "homologation", ready: true, problems: [] });
+    mocks.status.mockResolvedValueOnce({ environment: "homologation", state: "online", statusCode: "107", message: "Serviço em Operação", checkedAt: "2026-11-20T12:00:00Z" });
+    expect(await (await status(get("status"))).json()).toEqual({ ok: true, label: "O serviço da SEFAZ para notas de consumo está funcionando.",
+      status: { environment: "homologation", state: "online", statusCode: "107", message: "Serviço em Operação", checkedAt: "2026-11-20T12:00:00Z" },
+      issuance: { enabled: true, environment: "homologation", ready: true, problems: [] } });
+    mocks.status.mockResolvedValueOnce({ environment: "production", state: "unconfigured", statusCode: null, message: null, checkedAt: "2026-11-20T12:00:00Z" });
+    expect(await (await status(get("status"))).json()).toMatchObject({ ok: true, label: "A emissão de notas de consumo ainda não está configurada no servidor." });
+    mocks.status.mockRejectedValueOnce(new Error("boom"));
+    expect((await status(get("status"))).status).toBe(503);
+  });
+});

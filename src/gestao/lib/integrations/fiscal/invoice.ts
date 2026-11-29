@@ -6,11 +6,31 @@ type InvoiceStay = {
   reference: string; primaryGuestName: string | null; originName: string | null;
   checkInDate: string; checkOutDate: string;
 };
-/** Uses the guest of the stay, never the optional invoice recipient. */
-export function invoiceServiceDescription(stay: InvoiceStay) {
+export type InvoiceScope = InvoiceSummary["scope"];
+type InvoiceCharge = { kind: string; source?: string; status: string; amountCents: number };
+/** Consumo importado do app (conta de frigobar e bar): sai em nota de consumo (NFC-e), nunca na nota de hospedagem. */
+export function isImportedConsumptionCharge(charge: Pick<InvoiceCharge, "kind" | "source">) {
+  return charge.kind === "consumption" && charge.source === "consumption_api";
+}
+/**
+ * Valor da nota de hospedagem (NFS-e): hospedagem + extras + consumo lançado à mão (sem itens).
+ * O consumo importado do app fica de fora, porque cada conta de consumo tem a sua própria nota (NFC-e).
+ * stayTotalCents é o total da estadia já com todo o consumo ativo somado.
+ */
+export function lodgingInvoiceAmount(stayTotalCents: number, charges: readonly InvoiceCharge[]) {
+  const importedConsumptionCents = charges.filter(charge => charge.status === "active" && isImportedConsumptionCharge(charge))
+    .reduce((sum, charge) => sum + charge.amountCents, 0);
+  return { scope: "lodging_only" as const, importedConsumptionCents, amountCents: stayTotalCents - importedConsumptionCents };
+}
+/**
+ * Uses the guest of the stay, never the optional invoice recipient.
+ * scope "total" é o texto das notas antigas (com o consumo dentro); "lodging_only" não fala em consumo.
+ */
+export function invoiceServiceDescription(stay: InvoiceStay, scope: InvoiceScope = "total") {
   const text = (value: string | null) => value?.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim() || "Não informado na origem";
   const date = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split("-").reverse().join("/") : "Não informado na origem";
-  return `Serviços de hospedagem da reserva ${text(stay.reference)}, incluindo extras e consumo da estadia. Hóspede: ${text(stay.primaryGuestName)}; Check-in: ${date(stay.checkInDate)}; Check-out: ${date(stay.checkOutDate)}; Canal da reserva: ${text(stay.originName)}.`;
+  const included = scope === "lodging_only" ? "incluindo extras da estadia" : "incluindo extras e consumo da estadia";
+  return `Serviços de hospedagem da reserva ${text(stay.reference)}, ${included}. Hóspede: ${text(stay.primaryGuestName)}; Check-in: ${date(stay.checkInDate)}; Check-out: ${date(stay.checkOutDate)}; Canal da reserva: ${text(stay.originName)}.`;
 }
 /** Missing checkout time is conservative: eligibility starts the next day. */
 export function invoiceCheckoutPassed(date: string, time: string | null, now = new Date()) {
@@ -43,11 +63,19 @@ export function validTaxDocument(value: string) {
   };
   return calculate(value.length - 2) === digits.at(-2) && calculate(value.length - 1) === digits.at(-1);
 }
-export function invoiceLabel(invoice: InvoiceSummary | undefined, available = true, totalCents?: number) {
+/**
+ * totalCents: total da estadia com todo o consumo (confere as notas antigas, de scope "total").
+ * lodgingOnlyCents: total sem o consumo importado do app (confere as notas de scope "lodging_only").
+ * Uma nota só de hospedagem não é diferença: o consumo dela sai em nota de consumo (NFC-e).
+ */
+export function invoiceLabel(invoice: InvoiceSummary | undefined, available = true, totalCents?: number, lodgingOnlyCents?: number) {
   if (!available) return "Fiscal indisponível";
   if (!invoice) return "Sem nota vinculada";
   if (invoice.status === "cancelled") return `NFS-e ${invoice.number} cancelada`;
-  if (invoice.status === "issued") return invoice.scope !== "total" || (totalCents !== undefined && invoice.amount_cents !== totalCents)
-    ? `NFS-e ${invoice.number} · conferir diferença` : `NFS-e ${invoice.number} emitida`;
+  if (invoice.status === "issued") {
+    const expected = invoice.scope === "lodging_only" ? lodgingOnlyCents : totalCents;
+    return expected !== undefined && Number(invoice.amount_cents) !== expected
+      ? `NFS-e ${invoice.number} · conferir diferença` : `NFS-e ${invoice.number} emitida`;
+  }
   return { draft: "Nota preparada", submitting: "Emissão em consulta", unknown: "Emissão em consulta", rejected: "Nota rejeitada" }[invoice.status];
 }

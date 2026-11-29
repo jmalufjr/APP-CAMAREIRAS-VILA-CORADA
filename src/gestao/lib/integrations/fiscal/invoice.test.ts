@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {invoiceCheckoutPassed,invoiceLabel,invoiceServiceDescription,parseRecipient,validTaxDocument,type InvoiceSummary} from "./invoice";
+import {invoiceCheckoutPassed,invoiceLabel,invoiceServiceDescription,isImportedConsumptionCharge,lodgingInvoiceAmount,parseRecipient,validTaxDocument,type InvoiceSummary} from "./invoice";
 describe("reservation invoices",()=>{
   it("describes the guest, dates and channel of the stay in Portuguese",()=>{
     expect(invoiceServiceDescription({reference:"QA-001",primaryGuestName:"Hóspede Sintético",originName:"Booking.com",checkInDate:"2026-09-27",checkOutDate:"2026-09-29"}))
@@ -34,6 +34,35 @@ describe("reservation invoices",()=>{
     const row={status:"issued",number:"123",scope:"total",amount_cents:12000} as InvoiceSummary;
     expect(invoiceLabel(row,true,12000)).toBe("NFS-e 123 emitida");
     expect(invoiceLabel(row,true,12500)).toContain("conferir diferença");
-    expect(invoiceLabel({...row,scope:"lodging_only"},true,12000)).toContain("conferir diferença");
+  });
+  it("treats a lodging-only note as complete: its consumption is invoiced apart",()=>{
+    const row={status:"issued",number:"123",scope:"lodging_only",amount_cents:10000} as InvoiceSummary;
+    // O total da estadia (com consumo) é maior que a nota, e isso não é diferença numa nota só de hospedagem.
+    expect(invoiceLabel(row,true,12000)).toBe("NFS-e 123 emitida");
+    expect(invoiceLabel(row,true,12000,10000)).toBe("NFS-e 123 emitida");
+    expect(invoiceLabel(row,true,12000,10500)).toContain("conferir diferença");
+    // Nota antiga (scope total) continua conferida contra o total com consumo, como sempre foi.
+    expect(invoiceLabel({...row,scope:"total"},true,12000,10000)).toContain("conferir diferença");
+  });
+  it("leaves imported app consumption out of the lodging invoice and keeps manual consumption in",()=>{
+    const charges=[
+      {kind:"lodging",source:"stays",status:"active",amountCents:10000},
+      {kind:"consumption",source:"consumption_api",status:"active",amountCents:2500},
+      {kind:"consumption",source:"consumption_api",status:"cancelled",amountCents:9900},
+      {kind:"consumption",source:"manual",status:"active",amountCents:700},
+    ];
+    // total da estadia = 10000 de hospedagem e extras + 2500 importado + 700 lançado à mão
+    expect(lodgingInvoiceAmount(13200,charges)).toEqual({scope:"lodging_only",importedConsumptionCents:2500,amountCents:10700});
+    expect(lodgingInvoiceAmount(11000,[])).toEqual({scope:"lodging_only",importedConsumptionCents:0,amountCents:11000});
+    expect(isImportedConsumptionCharge({kind:"consumption",source:"manual"})).toBe(false);
+    expect(isImportedConsumptionCharge({kind:"extra",source:"consumption_api"})).toBe(false);
+  });
+  it("does not mention consumption in a lodging-only description and keeps the old text for old notes",()=>{
+    const stay={reference:"QA-001",primaryGuestName:"Hóspede Sintético",originName:"Booking.com",checkInDate:"2026-09-27",checkOutDate:"2026-09-29"};
+    const lodgingOnly=invoiceServiceDescription(stay,"lodging_only");
+    expect(lodgingOnly).toBe("Serviços de hospedagem da reserva QA-001, incluindo extras da estadia. Hóspede: Hóspede Sintético; Check-in: 27/09/2026; Check-out: 29/09/2026; Canal da reserva: Booking.com.");
+    expect(lodgingOnly.toLowerCase()).not.toContain("consumo");
+    expect(invoiceServiceDescription(stay,"total")).toBe(invoiceServiceDescription(stay));
+    expect(invoiceServiceDescription(stay)).toContain("incluindo extras e consumo da estadia");
   });
 });
