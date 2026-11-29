@@ -9,6 +9,7 @@ import {
 } from "@/lib/actions/stays-sync";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { generateRecurringExpenses } from "@/lib/recurring";
+import { regenerateWorkSchedule } from "@/lib/work-schedule/generate";
 
 // Sincronização automática (Vercel Cron, ver vercel.json) do Planejamento
 // Diário, Chegadas & Saídas e Mesas do Café — as três, hoje+amanhã, na
@@ -43,5 +44,8 @@ export async function GET(request: NextRequest) {
   // Itens recorrentes: cria os lançamentos do mês (e recupera meses que ficaram sem lançamento).
   const recurring = await generateRecurringExpenses(supabase);
 
-  return NextResponse.json({ planning, arrivalsDepartures, breakfastTables, channelStats, guestReviews, indicators, recurring });
+  // Escala de Trabalho: mantém sempre as próximas 4 semanas (sem mexer nas edições do admin/gerente).
+  const workSchedule = await regenerateWorkSchedule();
+
+  return NextResponse.json({ planning, arrivalsDepartures, breakfastTables, channelStats, guestReviews, indicators, recurring, workSchedule });
 }

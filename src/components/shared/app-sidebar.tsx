@@ -28,6 +28,7 @@ import {
   Languages,
   Hotel,
   ChevronDown,
+  CalendarDays,
 } from "lucide-react";
 import { GESTAO_MENU_LABEL, GESTAO_MENU_PREFIX, activeChildHref, gestaoMenuItemsFor } from "@/gestao/lib/navigation/gestao-menu";
 
@@ -121,6 +122,7 @@ const camareiraNav: NavItem[] = [
   { href: "/comanda", label: "Comandas de Bar da Piscina", icon: Martini },
   { href: "/bar-piscina", label: "Consumo total por suíte", icon: Wine },
   { href: "/tradutor", label: "Tradutor", icon: Languages },
+  { href: "/escala", label: "Escala de Trabalho", icon: CalendarDays },
 ];
 
 const manutencaoNav: NavItem[] = [

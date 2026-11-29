@@ -71,3 +71,18 @@ O nome exibido passa a ser "Saída com chegada com Limpeza adicional", "Somente 
 5. Telas: lista nova em *Listas operacionais*; quadro de tarefas da camareira (dois passos de escolha); rótulos no
    planejamento, registro de serviços e histórico; comissão e histórico contando as duas.
 6. Testes no banco local, "Questões e Respostas", CLAUDE.md (Parte 57), commit e push.
+
+## 3. Mudança de 29/11/2026 (vale a partir da distribuição de 30/11/2026)
+
+- **Frequência**: cada suíte recebe a limpeza adicional **a cada duas semanas** (antes: uma vez por semana). Regra aplicada como
+  "mínimo de 14 dias entre duas limpezas adicionais da mesma suíte", contando para trás e para frente (`EXTRA_MIN_GAP_DAYS`).
+  A prioridade das "suítes que ficaram sem" passou a olhar as duas semanas anteriores.
+- **Tipos**: a limpeza adicional **não é mais alocada à saída com chegada**; só à troca e à somente saída (`EXTRA_BASE_TYPES_V3`).
+  Preferência de tipo: somente saída, depois troca. O admin/gerente ainda pode marcar à mão qualquer um dos três tipos
+  (`set_task_extra_cleaning` não mudou); a marca manual (`extra_cleaning_locked`) é respeitada.
+- **Mantido**: teto por dia (V2), ordem de prioridade dos dias, feriados, duas camareiras, serviços escolhidos/iniciados intocados.
+- **Já marcadas**: nos dias a partir de 30/11/2026, a sincronização retira a marca (e os 4 itens extras do checklist) das tarefas
+  pendentes, sem camareira e não travadas que já não cumprem a regra nova (`extraCleaningToRemoveV3`: saída com chegada, ou menos
+  de 14 dias de outra da mesma suíte — vale a mais antiga) e reaproveita a vaga. Idempotente.
+- Dias anteriores a 30/11/2026 seguem as regras V2 (e V1 antes de 11/11/2026). Código: `planExtraCleaningV3` em
+  `src/lib/extra-cleaning.ts` e `allocateExtraCleaning` em `src/lib/actions/stays-sync.ts`.

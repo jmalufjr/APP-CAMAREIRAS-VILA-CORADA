@@ -178,3 +178,100 @@ export function planExtraCleaningV2(input: {
   }
   return chosen;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Regras V3 (a partir da distribuição de 30/11/2026), no lugar de "uma vez por semana":
+//  - cada suíte recebe a limpeza adicional no máximo UMA VEZ A CADA DUAS SEMANAS: uma suíte só é escolhida se
+//    não houver outra limpeza adicional dela (já feita ou já marcada) a menos de 14 dias, para trás ou para frente;
+//  - a limpeza adicional deixa de ser alocada a "saída com chegada": só a troca e a somente saída recebem.
+//  - continuam: teto por dia (V2), ordem de prioridade dos dias, preferência de tipo (somente saída > troca) e
+//    prioridade das suítes que ficaram sem limpeza adicional no período anterior (agora as duas semanas anteriores).
+// ---------------------------------------------------------------------------------------------
+
+export const EXTRA_RULES_V3_START = "2026-11-30";
+
+// Mínimo de dias entre duas limpezas adicionais da mesma suíte (duas semanas).
+export const EXTRA_MIN_GAP_DAYS = 14;
+
+// Tipos que recebem a limpeza adicional na alocação automática a partir da V3.
+export const EXTRA_BASE_TYPES_V3: ExtraBaseType[] = ["troca", "somente_saida"];
+
+function dayDiff(a: string, b: string): number {
+  const [ya, ma, da] = a.split("-").map(Number);
+  const [yb, mb, db] = b.split("-").map(Number);
+  return Math.round((Date.UTC(ya, ma - 1, da) - Date.UTC(yb, mb - 1, db)) / 86400000);
+}
+
+function groupByRoom(flagged: ExtraFlagged[]): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  flagged.forEach((f) => map.set(f.roomId, [...(map.get(f.roomId) ?? []), f.date]));
+  return map;
+}
+
+// Verdadeiro se a suíte já tem outra limpeza adicional a menos de 14 dias de `date`.
+function tooClose(date: string, dates: string[] | undefined): boolean {
+  return (dates ?? []).some((d) => Math.abs(dayDiff(date, d)) < EXTRA_MIN_GAP_DAYS);
+}
+
+export function planExtraCleaningV3(input: {
+  days: string[];
+  flagged: ExtraFlagged[]; // tudo que já está marcado, de 14 dias antes até 14 dias depois dos dias planejados
+  candidates: ExtraCandidate[];
+  priorityRooms?: Set<string>;
+  suitesWithServiceByDate: Map<string, number>;
+}): string[] {
+  const priority = input.priorityRooms ?? new Set<string>();
+  const countByDate = new Map<string, number>();
+  const datesByRoom = groupByRoom(input.flagged);
+  const bump = (date: string) => countByDate.set(date, (countByDate.get(date) ?? 0) + 1);
+  input.flagged.forEach((f) => bump(f.date));
+
+  const ordered = [...input.days].sort((a, b) => dayPriorityTier(a) - dayPriorityTier(b) || a.localeCompare(b));
+  const chosen: string[] = [];
+  for (const day of ordered) {
+    const free = dayCapV2(input.suitesWithServiceByDate.get(day) ?? 0) - (countByDate.get(day) ?? 0);
+    if (free <= 0) continue;
+
+    const eligible = input.candidates
+      .filter((c) => c.date === day && c.type !== "preparacao" && !tooClose(day, datesByRoom.get(c.roomId)))
+      .sort((a, b) => {
+        const pa = priority.has(a.roomId) ? 0 : 1;
+        const pb = priority.has(b.roomId) ? 0 : 1;
+        if (pa !== pb) return pa - pb;
+        if (TYPE_PREFERENCE[a.type] !== TYPE_PREFERENCE[b.type]) return TYPE_PREFERENCE[a.type] - TYPE_PREFERENCE[b.type];
+        return a.roomNumber - b.roomNumber;
+      });
+
+    let remaining = free;
+    for (const c of eligible) {
+      if (remaining <= 0) break;
+      if (tooClose(day, datesByRoom.get(c.roomId))) continue;
+      chosen.push(c.taskId);
+      remaining--;
+      bump(day);
+      datesByRoom.set(c.roomId, [...(datesByRoom.get(c.roomId) ?? []), day]);
+    }
+  }
+  return chosen;
+}
+
+// Das limpezas adicionais já marcadas e ainda alteráveis (pendentes, sem camareira, não travadas pelo admin) a partir
+// da V3, devolve as que não cumprem mais as regras novas e precisam perder a marca: as de "saída com chegada" e as
+// que ficam a menos de 14 dias de outra da mesma suíte (vale a mais antiga; as fixas — já escolhidas ou travadas —
+// nunca saem).
+export function extraCleaningToRemoveV3(input: {
+  adjustable: { taskId: string; date: string; roomId: string; type: ExtraBaseType }[];
+  fixed: ExtraFlagged[];
+}): string[] {
+  const datesByRoom = groupByRoom(input.fixed);
+  const remove: string[] = [];
+  const sorted = [...input.adjustable].sort((a, b) => a.date.localeCompare(b.date) || a.roomId.localeCompare(b.roomId));
+  for (const t of sorted) {
+    if (t.type === "preparacao" || tooClose(t.date, datesByRoom.get(t.roomId))) {
+      remove.push(t.taskId);
+      continue;
+    }
+    datesByRoom.set(t.roomId, [...(datesByRoom.get(t.roomId) ?? []), t.date]);
+  }
+  return remove;
+}

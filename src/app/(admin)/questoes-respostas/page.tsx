@@ -196,6 +196,18 @@ export default function QuestoesRespostasPage() {
                 tudo isso em tempo real na tela de Planejamento.
               </P>
               <P>
+                <strong>Como o horário do serviço é registrado:</strong> o <strong>início</strong> é o momento em que a
+                camareira toca em <strong>Começar</strong> pela primeira vez. Escolher a suíte não conta como início (a hora da
+                escolha só aparece, no Resumo executivo, enquanto ela ainda não tocou em Começar). Se o celular sair da tela do
+                checklist, ela fechar o navegador ou voltar a “Minhas suítes”, o botão passa a se chamar{" "}
+                <strong>Continuar</strong>: ele só reabre o checklist e <strong>não muda o horário de início</strong> (nem
+                apertar várias vezes, nem só abrir a tela). O <strong>término</strong> é o momento em que ela toca em
+                “Serviço na suíte finalizado”, e a <strong>duração</strong> é a diferença entre os dois. Não há pausa: se
+                ela começar e ficar parada (por exemplo, no almoço), esse tempo entra na duração. Se ela cancelar a escolha, o
+                horário de início é apagado e um novo Começar, por ela ou por outra camareira, recomeça a contagem. Esses horários
+                aparecem em “Serviços nas suítes”, no detalhe de cada serviço e no Histórico (duração média por camareira).
+              </P>
+              <P>
                 <strong>Revisão por outra camareira:</strong> uma camareira diferente (nunca a mesma que
                 executou) escolhe o serviço na seção “Aguardando revisão”, confere item por item marcando
                 “Completo” ou “Incompleto” (inclusive o frigobar), pode registrar ocorrências de manutenção
@@ -221,30 +233,36 @@ export default function QuestoesRespostasPage() {
                 disponíveis pra qualquer uma escolher de novo, e tudo que já tinha sido preenchido
                 naquela tentativa (itens marcados, ocorrências, observação) é apagado.
               </P>
-              <SubHeading>Limpeza adicional (uma vez por semana, por suíte)</SubHeading>
+              <SubHeading>Limpeza adicional (a cada duas semanas, por suíte)</SubHeading>
               <P>
-                Uma vez por semana (de segunda a domingo), cada suíte recebe uma <strong>limpeza adicional</strong>:
+                A cada duas semanas, cada suíte recebe uma <strong>limpeza adicional</strong>:
                 quatro itens extras (filtro do ar condicionado, topo do armário, base da cama e espelho da cama)
-                acrescentados ao checklist de uma <strong>troca</strong>, de uma <strong>saída com chegada</strong> ou
-                de uma <strong>somente saída</strong>. No Planejamento Diário aparece uma etiqueta “+ Limpeza adicional”
+                acrescentados ao checklist de uma <strong>troca</strong> ou de uma <strong>somente saída</strong>
+                (a <strong>saída com chegada</strong> não recebe mais, desde 30/11/2026; até 29/11/2026 eram uma vez por semana
+                e a saída com chegada também recebia). No Planejamento Diário aparece uma etiqueta “+ Limpeza adicional”
                 e, nas telas da camareira, o nome fica, por exemplo, “Troca com Limpeza adicional”.
               </P>
               <P>
                 O sistema escolhe sozinho, a cada sincronização com a Stays, quais suítes recebem. Desde 11/11/2026 o limite
                 de cada dia depende de quantas suítes têm serviço nele: até 5 suítes, no máximo 3 limpezas adicionais; de
                 6 a 9 suítes, no máximo 2; com mais de 9 suítes, nenhuma — e nunca mais de 3 num mesmo dia. Nenhuma suíte
-                recebe mais de uma por semana, e quem ficou sem na semana anterior passa na frente. A ordem de prioridade
+                recebe outra limpeza adicional antes de 14 dias da anterior (conta também para a frente, se já houver uma
+                marcada), e quem ficou sem nas duas semanas anteriores passa na frente. A ordem de prioridade
                 dos dias é segunda, terça, quarta, quinta, sexta, domingo e, por último, sábado; se a semana começar com
                 feriados seguidos (só a segunda; segunda e terça; segunda a quarta…), esses dias passam a valer como o
                 domingo e a ordem normal recomeça no primeiro dia seguinte; o Carnaval (segunda a quarta) sempre conta
                 assim. Entre as suítes do
-                dia, a preferência é somente saída, depois saída com chegada, depois troca. Serviços
-                já escolhidos ou iniciados nunca são alterados.
+                dia, a preferência é somente saída, depois troca. Serviços
+                já escolhidos ou iniciados nunca são alterados. Nos serviços ainda não escolhidos e que você não editou à
+                mão, a sincronização também retira a marca que deixou de valer pela regra nova (por exemplo, uma saída com
+                chegada marcada antes de 30/11/2026, ou uma suíte que ficaria a menos de 14 dias da anterior) e escolhe
+                outra suíte no lugar. Você ainda pode incluir ou tirar a limpeza adicional de uma suíte à mão no
+                Planejamento Diário (inclusive em saída com chegada); a marca manual é respeitada.
               </P>
               <P>
                 Esse serviço é feito por <strong>duas camareiras</strong>. A primeira escolhe como sempre e é a única que
                 vê e preenche o checklist; a segunda escolhe depois, na seção “Limpeza adicional — falta a 2ª camareira”.
-                O serviço só pode começar quando a segunda escolher, e o horário de início é o da escolha dela. Ele conta
+                O serviço só pode começar quando a segunda escolher; o horário de início é o do Começar da primeira camareira (a da escolha da segunda não conta). Ele conta
                 para as duas (comissão, histórico, registro de serviços), e nenhuma das duas pode ser a revisora. Os
                 quatro itens extras são editados em “Listas operacionais → Check lists de serviços nas suítes → Limpeza
                 adicional (itens extras)”, pelo admin e pelo gerente operacional.
@@ -1705,6 +1723,79 @@ export default function QuestoesRespostasPage() {
                 não é guardado no sistema; só fica o registro de uso (quem usou e quando), para limitar a 150 falas por pessoa
                 por dia e acompanhar o custo, que é de poucos centavos por fala. O gerente e o administrador têm um aviso
                 discreto “Ver o que foi entendido” para conferir a qualidade.
+              </P>
+            </div>
+          </AccordionPanel>
+        </AccordionItem>
+        <AccordionItem value="escala-trabalho">
+          <AccordionTrigger>
+            <span className="text-left">18. Como funciona a Escala de Trabalho das camareiras?</span>
+          </AccordionTrigger>
+          <AccordionPanel>
+            <div className="space-y-3">
+              <P>
+                A <strong>Escala de Trabalho</strong> mostra, sempre, as próximas 4 semanas: em que serviço cada camareira
+                trabalha em cada dia, com o horário de chegada e de saída, e as folgas. A camareira vê a escala (só leitura)
+                no último item do menu dela. O administrador e o gerente operacional editam em Módulo operacional → Escala de
+                Trabalho, logo abaixo de Comissões das camareiras. O que um edita aparece sozinho na tela do outro (a tela se
+                atualiza a cada 20 segundos).
+              </P>
+              <SubHeading>Jornada 5x2 (a partir de 16/12/2026)</SubHeading>
+              <P>
+                Cada camareira trabalha 5 dias e folga 2 por semana (semana de segunda a domingo; a primeira, de 16/12 a
+                20/12/2026, é menor). Até 15/12/2027 a jornada é de 8h24 por dia (42 horas por semana); a partir de 16/12/2027,
+                8 horas por dia (40 horas). A saída de cada serviço é sempre a chegada + a jornada do dia + 1 hora de almoço.
+                Até 15/12/2026 vale a regra anterior (6x1), com o serviço de cada semana cadastrado à mão e uma folga fixa por
+                semana (Josivete na segunda, Viviane na terça, Regiane na quarta, Neiva na quinta, Karolina na sexta e Geovana
+                no sábado, esta a partir de 30/11/2026); na semana em que o grupo dela folga no domingo, a camareira folga
+                também no domingo. As substituições seguem as mesmas regras da jornada nova. A semana de 07/12 a 15/12 tem
+                9 dias, por isso a linha de folgas dela mostra a data de cada folga.
+              </P>
+              <SubHeading>Folgas fixas e a folga quinzenal no domingo</SubHeading>
+              <P>
+                Cada camareira tem duas folgas fixas na semana. As camareiras ficam em dois grupos que se revezam no domingo
+                (lei: revezamento quinzenal do domingo para as mulheres): na semana em que o grupo dela folga no domingo, o
+                domingo entra no lugar da segunda folga fixa (ela folga no domingo e na primeira folga fixa), e ela continua
+                trabalhando 5 dias. Quem tem o domingo como folga fixa fica fora do revezamento. Uma camareira nova entra no
+                grupo com menos camareiras; se os dois tiverem o mesmo número, começa a folgar no segundo domingo seguinte. Abaixo
+                de cada semana aparece a linha de folgas de cada uma, por exemplo: “Viviane, terça-feira, domingo”.
+              </P>
+              <P>
+                As folgas iniciais foram montadas com os dados de reservas da Stays de 2026 para ter 5 camareiras na segunda,
+                na sexta e no sábado, 4 na terça, quarta e quinta e 3 no domingo (no domingo não dá para ter mais: a folga
+                quinzenal obriga metade a folgar). Na semana do Carnaval, o sistema muda as folgas só naquela semana para ter 5
+                na segunda, terça e quarta de Cinzas e 4 na quinta, sexta e sábado. Ninguém trabalha mais de 6 dias seguidos:
+                se uma edição criar isso, aparece um aviso no topo da escala.
+              </P>
+              <SubHeading>Rodízio dos serviços</SubHeading>
+              <P>
+                Os tipos de serviço ficam numa lista em ordem de importância (1 é o mais importante). Cada camareira fica uma
+                semana inteira num serviço e, na semana seguinte, vai para outro, até passar por todos antes de repetir. Com mais
+                camareiras que serviços, as que sobram ficam no último (Ajuda geral, que o gerente usa conforme a necessidade do
+                dia). Nos dias com menos camareiras que serviços, só os primeiros da lista são feitos: com 3 camareiras, os 3
+                primeiros; com 4, os 4 primeiros.
+              </P>
+              <SubHeading>Substituição nas folgas</SubHeading>
+              <P>
+                Quando a camareira de um serviço que precisa ser feito no dia está de folga, quem cobre é uma camareira de um
+                serviço que não será feito naquele dia (a de menor importância). Se houver mais de uma, vale, nesta ordem: a que
+                não teve aquele mesmo serviço na semana anterior nem terá na seguinte; a que fez menos substituições no mês; a de
+                serviço menos importante. A substituição aparece marcada na escala, usa o horário do serviço coberto e não conta
+                para o rodízio.
+              </P>
+              <SubHeading>Editar</SubHeading>
+              <P>
+                No topo da tela ficam a lista de camareiras com as folgas fixas (adicionar, editar e excluir; quem sai continua
+                no histórico) e a lista de tipos de serviço (adicionar, editar nome, descrição e horário de chegada, mudar a
+                ordem e excluir). Na escala, toque num dia para trocar o serviço ou dar folga; nas semanas que ainda não
+                começaram, dá para trocar o serviço da semana de uma camareira. O que foi editado à mão ganha um cadeado e fica em amarelo (o mesmo amarelo das mesas editadas; só o
+                administrador e o gerente veem o amarelo) e é preservado pela Sincronização Parcial; a Sincronização Total recalcula tudo de hoje em diante. Toda edição
+                recalcula o rodízio dali em diante, sem nunca mudar o passado. O botão “Recalcular escala” faz o mesmo que a
+                Sincronização Parcial, só para a escala. A escala também é recalculada todos os dias, de madrugada.
+              </P>
+              <P>
+                Todo o histórico da escala, desde a primeira semana cadastrada, fica guardado: no Histórico, escolha o período
+                e veja a escala de cada dia (e, antes de 16/12/2026, o serviço de cada camareira na semana).
               </P>
             </div>
           </AccordionPanel>

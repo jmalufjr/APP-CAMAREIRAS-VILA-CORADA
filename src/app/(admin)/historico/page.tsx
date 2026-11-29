@@ -22,6 +22,7 @@ import { getInventoryCountHistoryForPeriod } from "@/lib/actions/inventory-count
 import { getServiceLogRows } from "@/lib/service-log";
 import { ServiceLogTable } from "@/app/(admin)/dashboard/service-log-table";
 import { ServiceLogExportButton } from "./service-log-export-button";
+import { WorkScheduleHistoryCard } from "./work-schedule-history";
 import { toDateKey, nowInBrazil } from "@/lib/date";
 import type { ChecklistType } from "@/lib/types";
 
@@ -162,6 +163,7 @@ export default async function HistoricoPage({
           <ServiceLogTable rows={serviceLogRows} emptyText="Nenhum serviço concluído no período." />
         </CardContent>
       </Card>
+      <WorkScheduleHistoryCard from={from} to={to} />
       <TopCategoriesTable
         title="10 categorias de ocorrências manutenção mais frequentes no período"
         categories={topCategories}
