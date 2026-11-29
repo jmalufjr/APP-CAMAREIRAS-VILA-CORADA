@@ -48,4 +48,20 @@ describe("sessão do Diretor", () => {
     }, now, 60);
     expect(getSessionIdentity(token, "synthetic-session-secret", {}, now)).toBeNull();
   });
+  it("a marca de sessão vinda do sistema principal é assinada e não pode ser acrescentada por fora", () => {
+    const now = Date.parse("2026-08-26T12:00:00Z");
+    const secret = "synthetic-session-secret";
+    const marcado = createSessionToken(secret, { username: "joao:admin@example.test", pageAccess: allPageKeys, joao: true }, now, 900);
+    expect(getSessionIdentity(marcado, secret, {}, now)).toEqual({ username: "joao:admin@example.test", pageAccess: allPageKeys, joao: true });
+    expect(getSessionIdentity(marcado, secret, {}, now + 900_000)).toBeNull();
+    // sessão comum não ganha a marca
+    const comum = createSessionToken(secret, { username: "operador", pageAccess: ["reservations"] }, now, 900);
+    expect(getSessionIdentity(comum, secret, {}, now)?.joao).toBeUndefined();
+    // trocar o conteúdo para incluir a marca invalida a assinatura
+    const [, payload, assinatura] = comum.split(".");
+    const forjado = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(payload, "base64url").toString("utf8")), j: true })).toString("base64url");
+    expect(getSessionIdentity(`v2.${forjado}.${assinatura}`, secret, {}, now)).toBeNull();
+    // o token antigo de duas partes nunca carrega a marca
+    expect(getSessionIdentity(createSessionToken(secret, now, 60), secret, {}, now)?.joao).toBeUndefined();
+  });
 });

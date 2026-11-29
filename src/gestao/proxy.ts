@@ -4,20 +4,32 @@ import {
   isRealDataEnvironmentAllowed,
   REAL_DATA_AUTHORIZED_HEADER,
 } from "./lib/auth/real-data-access.server";
-import { canAccessPath, firstAccessiblePath, isSharedAssetPath } from "./lib/auth/app-access";
-import { SESSION_COOKIE, getSessionIdentity } from "./lib/auth/session-auth.server";
-import { gestaoPath, stripGestaoPath } from "./lib/base-path";
+import { allPageKeys, canAccessPath, firstAccessiblePath, isSharedAssetPath } from "./lib/auth/app-access";
+import { JOAO_SESSION_TTL_SECONDS, SESSION_COOKIE, createSessionToken, getSessionIdentity, type SessionIdentity } from "./lib/auth/session-auth.server";
+import { GESTAO_BASE, gestaoPath, stripGestaoPath } from "./lib/base-path";
 import { gestaoEnabled } from "./lib/flag";
 
 // Caminhos INTERNOS (sem o prefixo /gestao) das tres rotas agendadas da area.
 const CRON_PATHS = ["/api/fiscal/sync", "/api/consumo/sincronizar", "/api/lotes/sincronizar"];
 
+const PROTECTED_HEADERS = {
+  "Cache-Control": "private, no-store",
+  "Referrer-Policy": "no-referrer",
+  "X-Robots-Tag": "noindex, nofollow, noarchive",
+} as const;
+const NO_STORE = { "Cache-Control": "private, no-store" } as const;
+
 /**
  * Controle de acesso da area /gestao. Chamado so pelo desvio de src/proxy.ts, para enderecos /gestao e /gestao/...
  * Nao tem efeito colateral ao ser importado e nao le segredo antes de conferir a chave GESTAO_ENABLED.
  * Qualquer erro interno responde 404, sem afetar enderecos fora de /gestao.
+ *
+ * A area NAO tem login proprio: entra quem esta logado no sistema principal como administrador ativo.
+ * O cookie da area (vila_session) so e aceito quando traz a marca de "emitido pela sessao principal";
+ * ele dura 15 min e, ao vencer, a sessao principal e conferida de novo. Assim, sair do sistema principal
+ * encerra a area em no maximo 15 min. Cookies antigos do login proprio (8 h) sao ignorados.
  */
-export function gestaoProxy(request: NextRequest): NextResponse {
+export async function gestaoProxy(request: NextRequest): Promise<NextResponse> {
   try {
     const path = stripGestaoPath(request.nextUrl.pathname);
     if (!gestaoEnabled()) {
@@ -25,60 +37,86 @@ export function gestaoProxy(request: NextRequest): NextResponse {
       if (request.method === "GET" && CRON_PATHS.includes(path)) return new NextResponse(null, { status: 204 });
       return new NextResponse(null, { status: 404 });
     }
-    const publicPath =
-      path === "/login" ||
-      path === "/api/auth/login" ||
-      path === "/api/auth/logout";
-    if (publicPath || isSharedAssetPath(path)) {
-      return NextResponse.next({
-        headers: {
-          "Cache-Control": "private, no-store",
-          "Referrer-Policy": "no-referrer",
-          "X-Robots-Tag": "noindex, nofollow, noarchive",
-        },
-      });
+    // O login por usuario e senha da area deixou de existir.
+    if (path === "/api/auth/login") return new NextResponse(null, { status: 404, headers: NO_STORE });
+    // A antiga tela de login leva para a entrada da area (que confere a sessao principal logo abaixo).
+    if (path === "/login" || path.startsWith("/login/")) {
+      const response = NextResponse.redirect(new URL(gestaoPath("/"), request.url), 303);
+      response.headers.set("Cache-Control", "private, no-store");
+      return response;
+    }
+    // "Voltar ao sistema": so apaga o cookie da area e redireciona; nao precisa de sessao.
+    if (path === "/api/auth/logout" || isSharedAssetPath(path)) {
+      return NextResponse.next({ headers: PROTECTED_HEADERS });
     }
     // Scheduled readers have no browser session. Each exact route checks the
     // same token again before accessing the fiscal archive, the consumption source or the OTA ledger.
     if (CRON_PATHS.includes(path) && request.method === "GET"
       && process.env.VERCEL_ENV === "production" && process.env.CRON_SECRET
       && request.headers.get("authorization") === `Bearer ${process.env.CRON_SECRET}`) {
-      return NextResponse.next({ headers: {
-        "Cache-Control": "private, no-store",
-        "Referrer-Policy": "no-referrer",
-        "X-Robots-Tag": "noindex, nofollow, noarchive",
-      } });
+      return NextResponse.next({ headers: PROTECTED_HEADERS });
     }
-    const identity = getSessionIdentity(request.cookies.get(SESSION_COOKIE)?.value, process.env.APP_SESSION_SECRET);
+
+    const isApi = path.startsWith("/api/");
+    const secret = process.env.APP_SESSION_SECRET;
+    const current = getSessionIdentity(request.cookies.get(SESSION_COOKIE)?.value, secret);
+    let identity: SessionIdentity | null = current?.joao === true ? current : null;
+    // Cookies que precisam voltar ao navegador em QUALQUER resposta daqui para baixo:
+    // os do sistema principal (token renovado) e o da area, quando acabou de ser emitido.
+    let finish = (response: NextResponse) => response;
+
     if (!identity) {
-      auditRealDataAccess("denied", { environment: process.env.VERCEL_ENV });
-      if (path.startsWith("/api/")) {
-        return NextResponse.json({ error: "Não autenticado." }, { status: 401, headers: { "Cache-Control": "private, no-store" } });
+      const { readJoaoSession } = await import("./lib/auth/joao-session.server");
+      const joao = await readJoaoSession(request);
+      const withJoaoCookies = (response: NextResponse) => {
+        for (const { name, value, options } of joao.cookies) response.cookies.set(name, value, options);
+        return response;
+      };
+      if (joao.status !== "admin") {
+        auditRealDataAccess("denied", { environment: process.env.VERCEL_ENV });
+        if (joao.status === "anonymous") {
+          if (isApi) return withJoaoCookies(NextResponse.json({ error: "Não autenticado." }, { status: 401, headers: NO_STORE }));
+          // tela de login do sistema principal
+          return withJoaoCookies(NextResponse.redirect(new URL("/login", request.url), 307));
+        }
+        if (isApi) return withJoaoCookies(NextResponse.json({ error: "Acesso restrito a administradores." }, { status: 403, headers: NO_STORE }));
+        // logado sem ser administrador ativo: volta para a entrada do sistema principal, que decide a tela do papel
+        return withJoaoCookies(NextResponse.redirect(new URL("/", request.url), 303));
       }
-      return NextResponse.redirect(new URL(gestaoPath("/login"), request.url), 307);
+      if (!secret) throw new Error("APP_SESSION_SECRET ausente");
+      identity = { username: joao.username, pageAccess: allPageKeys, joao: true };
+      const token = createSessionToken(secret, identity, Date.now(), JOAO_SESSION_TTL_SECONDS);
+      // Layout, paginas e rotas de API leem o cookie do PEDIDO: ele precisa seguir adiante ja neste pedido,
+      // senao a primeira tela viria sem menu e a primeira chamada de API responderia 401.
+      request.cookies.set(SESSION_COOKIE, token);
+      finish = (response) => {
+        withJoaoCookies(response);
+        response.cookies.set(SESSION_COOKIE, token, {
+          httpOnly: true, secure: true, sameSite: "strict", path: GESTAO_BASE, maxAge: JOAO_SESSION_TTL_SECONDS,
+        });
+        return response;
+      };
     }
-    if (!canAccessPath(identity.pageAccess, path)) {
-      if (path.startsWith("/api/")) {
-        return NextResponse.json({ error: "Acesso não autorizado para esta página." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+
+    // "/" e a pagina central da area (lista de telas, na moldura do sistema principal): basta ter sessao.
+    if (path !== "/" && !canAccessPath(identity.pageAccess, path)) {
+      if (isApi) {
+        return finish(NextResponse.json({ error: "Acesso não autorizado para esta página." }, { status: 403, headers: NO_STORE }));
       }
-      return NextResponse.redirect(new URL(gestaoPath(firstAccessiblePath(identity.pageAccess)), request.url), 303);
+      return finish(NextResponse.redirect(new URL(gestaoPath(firstAccessiblePath(identity.pageAccess)), request.url), 303));
     }
     if (identity.readOnly && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
-      return NextResponse.json({ error: "Acesso somente para consulta." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+      return finish(NextResponse.json({ error: "Acesso somente para consulta." }, { status: 403, headers: NO_STORE }));
     }
 
     const requestHeaders = new Headers(request.headers);
     if (isRealDataEnvironmentAllowed()) requestHeaders.set(REAL_DATA_AUTHORIZED_HEADER, "1");
     else requestHeaders.delete(REAL_DATA_AUTHORIZED_HEADER);
     auditRealDataAccess("authorized", { environment: process.env.VERCEL_ENV });
-    return NextResponse.next({
+    return finish(NextResponse.next({
       request: { headers: requestHeaders },
-      headers: {
-        "Cache-Control": "private, no-store",
-        "Referrer-Policy": "no-referrer",
-        "X-Robots-Tag": "noindex, nofollow, noarchive",
-      },
-    });
+      headers: PROTECTED_HEADERS,
+    }));
   } catch {
     return new NextResponse(null, { status: 404 });
   }

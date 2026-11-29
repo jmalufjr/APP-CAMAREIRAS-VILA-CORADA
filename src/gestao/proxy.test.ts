@@ -2,11 +2,42 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 vi.mock("server-only", () => ({}));
 
-import { createSessionToken, SESSION_COOKIE } from "./lib/auth/session-auth.server";
+// Sessão do sistema principal SIMULADA: nenhum teste fala com o Supabase de verdade.
+const joao = vi.hoisted(() => ({
+  user: null as null | { id: string; email?: string | null },
+  profile: null as null | { role: string; active: boolean },
+  /** cookies que o Supabase "renovaria" durante getUser() */
+  refreshed: [] as { name: string; value: string; options?: Record<string, unknown> }[],
+  clients: 0,
+  getUserCalls: 0,
+  fail: false,
+}));
+vi.mock("@supabase/ssr", () => ({
+  createServerClient: (_url: string, _key: string, options: { cookies: { setAll: (c: typeof joao.refreshed) => void } }) => {
+    joao.clients += 1;
+    return {
+      auth: {
+        getUser: async () => {
+          joao.getUserCalls += 1;
+          if (joao.fail) throw new Error("falha sintética do Supabase");
+          if (joao.refreshed.length) options.cookies.setAll(joao.refreshed);
+          return { data: { user: joao.user } };
+        },
+      },
+      from: () => {
+        const query = { select: () => query, eq: () => query, single: async () => ({ data: joao.profile }) };
+        return query;
+      },
+    };
+  },
+}));
+
+import { createSessionToken, getSessionIdentity, JOAO_SESSION_TTL_SECONDS, SESSION_COOKIE, type SessionIdentity } from "./lib/auth/session-auth.server";
 import * as appAccess from "./lib/auth/app-access";
 import { gestaoProxy } from "./proxy";
 
 const ORIGIN = "https://production.example.test";
+const SECRET = "synthetic-session-secret";
 
 /** `path` é o caminho INTERNO da área; o pedido sai com o prefixo real /gestao */
 function request(path: string, token?: string, method = "GET") {
@@ -14,215 +45,335 @@ function request(path: string, token?: string, method = "GET") {
     headers: token ? { cookie: `${SESSION_COOKIE}=${token}` } : {}, method,
   });
 }
+/** cookie da área com a marca "emitido pela sessão principal" (o único tipo que o proxy aceita) */
+function areaToken(identity: Partial<SessionIdentity> = {}, nowMs = Date.now(), ttl = JOAO_SESSION_TTL_SECONDS) {
+  return createSessionToken(SECRET, { username: "joao:admin@example.test", pageAccess: appAccess.allPageKeys, joao: true, ...identity }, nowMs, ttl);
+}
+function loginAs(kind: "admin" | "camareira" | "inativo" | "sem-perfil" | "ninguem") {
+  joao.user = kind === "ninguem" ? null : { id: "00000000-0000-4000-8000-000000000001", email: "Admin@Example.test" };
+  joao.profile = kind === "admin" ? { role: "admin", active: true }
+    : kind === "camareira" ? { role: "camareira", active: true }
+    : kind === "inativo" ? { role: "admin", active: false }
+    : null;
+}
+/** o cookie da área que o proxy injetou no PEDIDO que segue para a página/rota */
+function forwardedAreaCookie(response: Response) {
+  const header = response.headers.get("x-middleware-request-cookie") ?? "";
+  return header.split("; ").find((part) => part.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
+}
 
-describe("proxy de sessão da área /gestao", () => {
+describe("proxy da área /gestao: entrada pela sessão do sistema principal", () => {
   beforeEach(() => {
     vi.stubEnv("GESTAO_ENABLED", "true");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("APP_SESSION_SECRET", SECRET);
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://synthetic.supabase.test");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "synthetic-anon-key");
+    loginAs("ninguem");
+    joao.refreshed = [];
+    joao.clients = 0;
+    joao.getUserCalls = 0;
+    joao.fail = false;
   });
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
-  it("protege Lotes e não reabre a receita removida para administradores", () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    const token = createSessionToken(process.env.APP_SESSION_SECRET, Date.now(), 60);
-    expect(gestaoProxy(request("/lotes", token)).status).toBe(200);
-    expect(gestaoProxy(request("/lotes")).status).toBe(307);
-    expect(gestaoProxy(request("/hospedagem/receita", token)).status).toBe(303);
-    expect(gestaoProxy(request("/api/hospedagem/receita/sync", token)).status).toBe(403);
-  });
-  it("permite as rotas de sessão e assets necessários sem sessão", () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    const login = gestaoProxy(request("/login"));
-    expect(login.status).toBe(200);
-    expect(login.headers.get("cache-control")).toBe("private, no-store");
-    expect(login.headers.get("referrer-policy")).toBe("no-referrer");
-    expect(login.headers.get("x-robots-tag")).toContain("noindex");
-    expect(gestaoProxy(request("/api/auth/login")).status).toBe(200);
-    expect(gestaoProxy(request("/api/auth/logout")).status).toBe(200);
-    expect(gestaoProxy(request("/icon.svg")).status).toBe(200);
-    expect(gestaoProxy(request("/banks/banco-do-brasil-logo.svg")).status).toBe(200);
-    expect(gestaoProxy(request("/banks/banco-do-brasil-symbol.svg")).status).toBe(200);
-    expect(gestaoProxy(request("/ota/airbnb.ico")).status).toBe(200);
-    expect(gestaoProxy(request("/ota/decolar.svg")).status).toBe(200);
-    expect(gestaoProxy(request("/ota/expedia.svg")).status).toBe(200);
-    expect(gestaoProxy(request("/ota/private.json")).status).toBe(307);
-    expect(gestaoProxy(request("/reservas")).status).toBe(307);
-    expect(gestaoProxy(request("/nao-existe")).status).toBe(307);
-  });
-
-  it("não tem mais o atalho de /_next: sob /gestao ele exige sessão como qualquer caminho", () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    expect(gestaoProxy(request("/_next/static/app.js")).status).toBe(307);
-    expect(gestaoProxy(request("/_next/image/x")).status).toBe(307);
-  });
-
-  it("redireciona para o login da área, com o prefixo, inclusive em endereço terminado em imagem", () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    for (const path of ["/", "/reservas", "/reservas/x.png", "/qualquer/coisa.svg"]) {
-      const response = gestaoProxy(request(path));
-      expect(response.status).toBe(307);
-      expect(response.headers.get("location")).toBe(`${ORIGIN}/gestao/login`);
+  it("administrador ativo entra direto e recebe o cookie da área de 15 minutos, no pedido e na resposta", async () => {
+    loginAs("admin");
+    for (const path of ["/", "/reservas", "/lotes", "/fiscal/emissao", "/api/lotes"]) {
+      const response = await gestaoProxy(request(path));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("location")).toBeNull();
+      const cookie = response.cookies.get(SESSION_COOKIE);
+      expect(cookie?.maxAge).toBe(900);
+      expect(cookie?.httpOnly).toBe(true);
+      expect(cookie?.secure).toBe(true);
+      expect(cookie?.sameSite).toBe("strict");
+      expect(cookie?.path).toBe("/gestao");
+      const identity = getSessionIdentity(cookie?.value, SECRET);
+      expect(identity).toEqual({ username: "joao:admin@example.test", pageAccess: appAccess.allPageKeys, joao: true });
+      // vence em 15 min: um segundo depois disso já não vale
+      expect(getSessionIdentity(cookie?.value, SECRET, process.env, Date.now() + 14 * 60 * 1000)).not.toBeNull();
+      expect(getSessionIdentity(cookie?.value, SECRET, process.env, Date.now() + 15 * 60 * 1000 + 1000)).toBeNull();
+      // layout, páginas e rotas leem o cookie do PEDIDO: ele segue adiante já neste pedido
+      expect(forwardedAreaCookie(response)).toBe(cookie?.value);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
     }
   });
 
-  it("endereço codificado com %XX passa pelo mesmo controle: sem sessão não abre página nem API", async () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    const encoded = (path: string, token?: string) => new NextRequest(`${ORIGIN}${path}`, {
-      headers: token ? { cookie: `${SESSION_COOKIE}=${token}`, "x-vila-real-data-authorized": "1" } : { "x-vila-real-data-authorized": "1" },
-    });
-    for (const path of ["/%67estao/reservas", "/gestao%2Freservas", "/gest%61o/fiscal/notas", "/gestao/%72eservas"]) {
-      const page = gestaoProxy(encoded(path));
+  it("com cookie da área válido não consulta o sistema principal nem emite cookie novo", async () => {
+    loginAs("ninguem");
+    const response = await gestaoProxy(request("/reservas", areaToken()));
+    expect(response.status).toBe(200);
+    expect(response.cookies.get(SESSION_COOKIE)).toBeUndefined();
+    expect(joao.clients).toBe(0);
+  });
+
+  it("cookie vencido é re-emitido pela sessão principal, em página, API e POST", async () => {
+    loginAs("admin");
+    const vencido = areaToken({}, Date.now() - 16 * 60 * 1000);
+    expect(getSessionIdentity(vencido, SECRET)).toBeNull();
+    for (const [path, method] of [["/reservas", "GET"], ["/api/lotes", "POST"], ["/reservas", "POST"]] as const) {
+      const response = await gestaoProxy(request(path, vencido, method));
+      expect(response.status).toBe(200);
+      const novo = response.cookies.get(SESSION_COOKIE)?.value;
+      expect(novo).toBeTruthy();
+      expect(novo).not.toBe(vencido);
+      expect(getSessionIdentity(novo, SECRET)?.joao).toBe(true);
+      expect(forwardedAreaCookie(response)).toBe(novo);
+    }
+    expect(joao.getUserCalls).toBe(3);
+  });
+
+  it("cookie vencido e sessão principal encerrada: a área fecha", async () => {
+    loginAs("ninguem");
+    const vencido = areaToken({}, Date.now() - 16 * 60 * 1000);
+    const page = await gestaoProxy(request("/reservas", vencido));
+    expect(page.status).toBe(307);
+    expect(page.headers.get("location")).toBe(`${ORIGIN}/login`);
+    expect((await gestaoProxy(request("/api/lotes", vencido))).status).toBe(401);
+  });
+
+  it("cookies antigos do login próprio (8 h, sem a marca) não valem: decide a sessão principal", async () => {
+    const semMarca = createSessionToken(SECRET, { username: "operador", pageAccess: ["reservations"] });
+    const legado = createSessionToken(SECRET, Date.now(), 60);
+    expect(getSessionIdentity(semMarca, SECRET)).not.toBeNull();
+    loginAs("ninguem");
+    for (const token of [semMarca, legado]) {
+      const page = await gestaoProxy(request("/reservas", token));
       expect(page.status).toBe(307);
-      expect(page.headers.get("location")).toBe(`${ORIGIN}/gestao/login`);
+      expect(page.headers.get("location")).toBe(`${ORIGIN}/login`);
+      expect((await gestaoProxy(request("/api/reservas", token))).status).toBe(401);
     }
-    for (const path of ["/%67estao/api/lotes", "/gestao%2Fapi%2Flotes", "/gestao/%61pi/users"]) {
-      const api = gestaoProxy(encoded(path));
-      expect(api.status).toBe(401);
-      await expect(api.json()).resolves.toEqual({ error: "Não autenticado." });
+    // com administrador logado, o cookie antigo é substituído pelo novo (todas as páginas, 15 min)
+    loginAs("admin");
+    const response = await gestaoProxy(request("/lotes", semMarca));
+    expect(response.status).toBe(200);
+    expect(getSessionIdentity(response.cookies.get(SESSION_COOKIE)?.value, SECRET)?.username).toBe("joao:admin@example.test");
+    expect(forwardedAreaCookie(response)).toBe(response.cookies.get(SESSION_COOKIE)?.value);
+  });
+
+  it("quem não está logado vai para o /login do sistema principal; API responde 401", async () => {
+    loginAs("ninguem");
+    for (const path of ["/", "/reservas", "/reservas/x.png", "/qualquer/coisa.svg", "/_next/static/app.js", "/ota/private.json", "/nao-existe"]) {
+      const response = await gestaoProxy(request(path));
+      expect(response.status).toBe(307);
+      expect(response.headers.get("location")).toBe(`${ORIGIN}/login`);
+      expect(response.cookies.get(SESSION_COOKIE)).toBeUndefined();
     }
-    // a permissão por página vale para o caminho decodificado: quem não tem "usuários" não entra por /%75suarios
-    const limited = createSessionToken(process.env.APP_SESSION_SECRET, { username: "operador", pageAccess: ["reservations"] });
-    expect(gestaoProxy(encoded("/gestao/%75suarios", limited)).status).toBe(303);
-    expect(gestaoProxy(encoded("/%67estao/api/users", limited)).status).toBe(403);
-    vi.stubEnv("GESTAO_ENABLED", "false");
-    expect(gestaoProxy(encoded("/%67estao/reservas")).status).toBe(404);
-  });
-
-  it("autoriza páginas, assets protegidos e 404 somente com sessão válida", () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    const token = createSessionToken(process.env.APP_SESSION_SECRET, Date.now(), 60);
-    expect(gestaoProxy(request("/", token)).status).toBe(303);
-    expect(gestaoProxy(request("/reservas", token)).status).toBe(200);
-    expect(gestaoProxy(request("/icon.svg", token)).status).toBe(200);
-  });
-
-  it("envia um usuário para a primeira página permitida, sem ciclo na raiz", () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    const token = createSessionToken(process.env.APP_SESSION_SECRET, { username: "operador", pageAccess: ["reservations"] });
-    const response = gestaoProxy(request("/", token));
-    expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe(`${ORIGIN}/gestao/reservas`);
-    expect(gestaoProxy(request("/reservas", token)).status).toBe(200);
-  });
-
-  it("nega página e API não liberadas sem devolver HTML para o cliente", async () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    const token = createSessionToken(process.env.APP_SESSION_SECRET, { username: "operador", pageAccess: ["reservations"] });
-
-    const page = gestaoProxy(request("/hospedagem/receita", token));
-    expect(page.status).toBe(303);
-    expect(page.headers.get("location")).toBe(`${ORIGIN}/gestao/reservas`);
-
-    const api = gestaoProxy(request("/api/financeiro/recebimentos", token));
-    expect(api.status).toBe(403);
-    await expect(api.json()).resolves.toEqual({ error: "Acesso não autorizado para esta página." });
-  });
-
-  it("responde 401 em APIs sem sessão em vez de redirecionar para HTML", async () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    const response = gestaoProxy(request("/api/financeiro/recebimentos"));
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: "Não autenticado." });
-    const lotes = gestaoProxy(request("/api/lotes"));
+    const api = await gestaoProxy(request("/api/financeiro/recebimentos"));
+    expect(api.status).toBe(401);
+    await expect(api.json()).resolves.toEqual({ error: "Não autenticado." });
+    const lotes = await gestaoProxy(request("/api/lotes"));
     expect(lotes.status).toBe(401);
     expect(lotes.headers.get("content-type")).toContain("application/json");
   });
 
-  it("libera somente as rotas GET agendadas com segredo em produção, inclusive a de consumo", () => {
-    vi.stubEnv("VERCEL_ENV", "production");
+  it("logado sem ser administrador ativo é barrado: página volta ao sistema principal, API responde 403", async () => {
+    for (const kind of ["camareira", "inativo", "sem-perfil"] as const) {
+      loginAs(kind);
+      for (const path of ["/", "/reservas", "/fiscal/emissao"]) {
+        const page = await gestaoProxy(request(path));
+        expect(page.status).toBe(303);
+        expect(page.headers.get("location")).toBe(`${ORIGIN}/`);
+        expect(page.cookies.get(SESSION_COOKIE)).toBeUndefined();
+      }
+      const api = await gestaoProxy(request("/api/lotes", undefined, "POST"));
+      expect(api.status).toBe(403);
+      await expect(api.json()).resolves.toEqual({ error: "Acesso restrito a administradores." });
+      expect(api.cookies.get(SESSION_COOKIE)).toBeUndefined();
+    }
+  });
+
+  it("devolve ao navegador os cookies renovados do sistema principal em toda resposta", async () => {
+    joao.refreshed = [{ name: "sb-synthetic-auth-token", value: "renovado", options: { path: "/", maxAge: 3600 } }];
+    const expectRefreshed = (response: Awaited<ReturnType<typeof gestaoProxy>>) => {
+      expect(response.cookies.get("sb-synthetic-auth-token")?.value).toBe("renovado");
+      expect(response.cookies.get("sb-synthetic-auth-token")?.path).toBe("/");
+    };
+    loginAs("admin");
+    const ok = await gestaoProxy(request("/reservas"));
+    expect(ok.status).toBe(200);
+    expectRefreshed(ok);
+    // o token renovado também segue no pedido, para a página central ler a sessão já atualizada
+    expect(ok.headers.get("x-middleware-request-cookie")).toContain("sb-synthetic-auth-token=renovado");
+    const semPermissao = await gestaoProxy(request("/hospedagem/receita"));
+    expect(semPermissao.status).toBe(303);
+    expectRefreshed(semPermissao);
+    loginAs("camareira");
+    expectRefreshed(await gestaoProxy(request("/reservas")));
+    expectRefreshed(await gestaoProxy(request("/api/lotes")));
+    loginAs("ninguem");
+    expectRefreshed(await gestaoProxy(request("/reservas")));
+    expectRefreshed(await gestaoProxy(request("/api/lotes")));
+  });
+
+  it("a antiga tela de login redireciona para a entrada da área e o login por senha não existe mais", async () => {
+    for (const kind of ["ninguem", "admin"] as const) {
+      loginAs(kind);
+      const login = await gestaoProxy(request("/login"));
+      expect(login.status).toBe(303);
+      expect(login.headers.get("location")).toBe(`${ORIGIN}/gestao`);
+      expect(login.cookies.get(SESSION_COOKIE)).toBeUndefined();
+      for (const method of ["GET", "POST"]) {
+        const post = await gestaoProxy(request("/api/auth/login", undefined, method));
+        expect(post.status).toBe(404);
+        expect(post.headers.get("location")).toBeNull();
+        expect(post.cookies.get(SESSION_COOKIE)).toBeUndefined();
+      }
+    }
+    expect(joao.clients).toBe(0);
+  });
+
+  it("permite o botão de voltar ao sistema e os assets compartilhados sem sessão", async () => {
+    const logout = await gestaoProxy(request("/api/auth/logout", undefined, "POST"));
+    expect(logout.status).toBe(200);
+    expect(logout.headers.get("cache-control")).toBe("private, no-store");
+    expect(logout.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(logout.headers.get("x-robots-tag")).toContain("noindex");
+    for (const path of ["/icon.svg", "/banks/banco-do-brasil-logo.svg", "/banks/banco-do-brasil-symbol.svg", "/ota/airbnb.ico", "/ota/decolar.svg", "/ota/expedia.svg"]) {
+      expect((await gestaoProxy(request(path))).status).toBe(200);
+    }
+    expect(joao.clients).toBe(0);
+  });
+
+  it("protege Lotes e não reabre a receita removida para administradores", async () => {
+    loginAs("admin");
+    expect((await gestaoProxy(request("/lotes"))).status).toBe(200);
+    const receita = await gestaoProxy(request("/hospedagem/receita"));
+    expect(receita.status).toBe(303);
+    expect(receita.headers.get("location")).toBe(`${ORIGIN}/gestao/reservas`);
+    expect((await gestaoProxy(request("/api/hospedagem/receita/sync"))).status).toBe(403);
+    expect((await gestaoProxy(request("/usuarios"))).status).toBe(303);
+    expect((await gestaoProxy(request("/api/users"))).status).toBe(403);
+  });
+
+  it("endereço codificado com %XX passa pelo mesmo controle: sem sessão não abre página nem API", async () => {
+    const encoded = (path: string, token?: string) => new NextRequest(`${ORIGIN}${path}`, {
+      headers: token ? { cookie: `${SESSION_COOKIE}=${token}`, "x-vila-real-data-authorized": "1" } : { "x-vila-real-data-authorized": "1" },
+    });
+    for (const path of ["/%67estao/reservas", "/gestao%2Freservas", "/gest%61o/fiscal/notas", "/gestao/%72eservas"]) {
+      const page = await gestaoProxy(encoded(path));
+      expect(page.status).toBe(307);
+      expect(page.headers.get("location")).toBe(`${ORIGIN}/login`);
+    }
+    for (const path of ["/%67estao/api/lotes", "/gestao%2Fapi%2Flotes", "/gestao/%61pi/users"]) {
+      const api = await gestaoProxy(encoded(path));
+      expect(api.status).toBe(401);
+      await expect(api.json()).resolves.toEqual({ error: "Não autenticado." });
+    }
+    // a permissão por página vale para o caminho decodificado
+    const limited = areaToken({ username: "joao:limitado", pageAccess: ["reservations"] });
+    expect((await gestaoProxy(encoded("/gestao/%75suarios", limited))).status).toBe(303);
+    expect((await gestaoProxy(encoded("/%67estao/api/users", limited))).status).toBe(403);
+    // o login antigo também não reabre por endereço codificado
+    expect((await gestaoProxy(encoded("/gestao/%61pi/auth/login"))).status).toBe(404);
+    vi.stubEnv("GESTAO_ENABLED", "false");
+    expect((await gestaoProxy(encoded("/%67estao/reservas"))).status).toBe(404);
+  });
+
+  it("a raiz é a página central: abre para quem tem sessão, sem ciclo de redirecionamento", async () => {
+    const limited = areaToken({ username: "joao:limitado", pageAccess: ["reservations"] });
+    expect((await gestaoProxy(request("/", limited))).status).toBe(200);
+    expect((await gestaoProxy(request("/", areaToken()))).status).toBe(200);
+    expect((await gestaoProxy(request("/reservas", limited))).status).toBe(200);
+    expect((await gestaoProxy(request("/icon.svg", limited))).status).toBe(200);
+  });
+
+  it("nega página e API não liberadas sem devolver HTML para o cliente", async () => {
+    const token = areaToken({ username: "joao:limitado", pageAccess: ["reservations"] });
+    const page = await gestaoProxy(request("/hospedagem/receita", token));
+    expect(page.status).toBe(303);
+    expect(page.headers.get("location")).toBe(`${ORIGIN}/gestao/reservas`);
+    const api = await gestaoProxy(request("/api/financeiro/recebimentos", token));
+    expect(api.status).toBe(403);
+    await expect(api.json()).resolves.toEqual({ error: "Acesso não autorizado para esta página." });
+  });
+
+  it("libera somente as rotas GET agendadas com segredo em produção, inclusive a de consumo", async () => {
     vi.stubEnv("CRON_SECRET", "synthetic-cron-secret");
     for (const route of ["/api/fiscal/sync", "/api/consumo/sincronizar", "/api/lotes/sincronizar"]) {
       const path = `${ORIGIN}/gestao${route}`;
-      const authorized = new NextRequest(path, { headers: { authorization: "Bearer synthetic-cron-secret" } });
-      expect(gestaoProxy(authorized).status).toBe(200);
-      expect(gestaoProxy(new NextRequest(path)).status).toBe(401);
-      expect(gestaoProxy(new NextRequest(path, { headers: { authorization: "Bearer incorrect-secret" } })).status).toBe(401);
-      expect(gestaoProxy(new NextRequest(path, { method: "POST", headers: { authorization: "Bearer synthetic-cron-secret" } })).status).toBe(401);
+      const authorized = () => new NextRequest(path, { headers: { authorization: "Bearer synthetic-cron-secret" } });
+      const ok = await gestaoProxy(authorized());
+      expect(ok.status).toBe(200);
+      expect(ok.cookies.get(SESSION_COOKIE)).toBeUndefined();
+      expect(joao.clients).toBe(0);
+      expect((await gestaoProxy(new NextRequest(path))).status).toBe(401);
+      expect((await gestaoProxy(new NextRequest(path, { headers: { authorization: "Bearer incorrect-secret" } }))).status).toBe(401);
+      expect((await gestaoProxy(new NextRequest(path, { method: "POST", headers: { authorization: "Bearer synthetic-cron-secret" } }))).status).toBe(401);
       vi.stubEnv("VERCEL_ENV", "preview");
-      expect(gestaoProxy(authorized).status).toBe(401);
+      expect((await gestaoProxy(authorized())).status).toBe(401);
       vi.stubEnv("VERCEL_ENV", "production");
+      joao.clients = 0;
     }
     // o segredo só vale nas três rotas exatas
     const outra = new NextRequest(`${ORIGIN}/gestao/api/consumo/importar`, { headers: { authorization: "Bearer synthetic-cron-secret" } });
-    expect(gestaoProxy(outra).status).toBe(401);
+    expect((await gestaoProxy(outra)).status).toBe(401);
     // sem CRON_SECRET configurado, nenhum cabeçalho libera
     vi.stubEnv("CRON_SECRET", undefined);
     const semSegredo = new NextRequest(`${ORIGIN}/gestao/api/consumo/sincronizar`, { headers: { authorization: "Bearer undefined" } });
-    expect(gestaoProxy(semSegredo).status).toBe(401);
+    expect((await gestaoProxy(semSegredo)).status).toBe(401);
   });
 
-  it("permite APIs internas da reserva e rejeita a permissão de receita retirada", () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    const reservationToken = createSessionToken(process.env.APP_SESSION_SECRET, { username: "reservas", pageAccess: ["reservations"] });
-    const revenueToken = createSessionToken(process.env.APP_SESSION_SECRET, { username: "receita", pageAccess: ["lodging_revenue"] });
+  it("permite APIs internas da reserva e rejeita a permissão de receita retirada", async () => {
+    const reservationToken = areaToken({ username: "joao:reservas", pageAccess: ["reservations"] });
+    const revenueToken = areaToken({ username: "joao:receita", pageAccess: ["lodging_revenue" as never] });
     const path = "/api/reservations/ABC/receivables/receivable-id";
-
-    expect(gestaoProxy(request(path, reservationToken)).status).toBe(200);
-    expect(gestaoProxy(request(path, revenueToken)).status).toBe(401);
+    expect((await gestaoProxy(request(path, reservationToken))).status).toBe(200);
+    // sem nenhuma página válida o cookie não vale; sem sessão principal, 401
+    expect((await gestaoProxy(request(path, revenueToken))).status).toBe(401);
   });
 
-  it("viewer consulta todas as páginas, mas não altera APIs nem server actions", async () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    const token = createSessionToken(process.env.APP_SESSION_SECRET, {
-      username: "synthetic-viewer", pageAccess: ["reservations", "consumption", "batches", "financial_accounts", "financial_receipts"], readOnly: true,
+  it("identidade somente leitura consulta, mas não altera APIs nem server actions", async () => {
+    const token = areaToken({
+      username: "joao:consulta", pageAccess: ["reservations", "consumption", "batches", "financial_accounts", "financial_receipts"], readOnly: true,
     });
     for (const path of ["/reservas", "/consumo", "/lotes", "/financeiro/contas", "/financeiro/contas-a-receber"]) {
-      expect(gestaoProxy(request(path, token)).status).toBe(200);
-      expect(gestaoProxy(request(path, token, "POST")).status).toBe(403);
+      expect((await gestaoProxy(request(path, token))).status).toBe(200);
+      expect((await gestaoProxy(request(path, token, "POST"))).status).toBe(403);
     }
-    const mutation = gestaoProxy(request("/api/consumo/importar", token, "POST"));
+    const mutation = await gestaoProxy(request("/api/consumo/importar", token, "POST"));
     expect(mutation.status).toBe(403);
     await expect(mutation.json()).resolves.toEqual({ error: "Acesso somente para consulta." });
-    expect(gestaoProxy(request("/api/auth/logout", token, "POST")).status).toBe(200);
+    expect((await gestaoProxy(request("/api/auth/logout", token, "POST"))).status).toBe(200);
   });
 
-  it("impede reabrir dashboards mesmo com permissões antigas no cookie", () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    const token = createSessionToken(process.env.APP_SESSION_SECRET, { username: "hospedagem", pageAccess: ["reservations", "dashboard_lodging"] });
-
-    expect(gestaoProxy(request("/dashboard/hospedagem", token)).status).toBe(303);
-    expect(gestaoProxy(request("/dashboard/bar", token)).status).toBe(303);
-    expect(gestaoProxy(request("/dashboard/consolidado", token)).status).toBe(303);
+  it("impede reabrir dashboards mesmo com permissões antigas no cookie", async () => {
+    const token = areaToken({ username: "joao:hospedagem", pageAccess: ["reservations", "dashboard_lodging" as never] });
+    expect((await gestaoProxy(request("/dashboard/hospedagem", token))).status).toBe(303);
+    expect((await gestaoProxy(request("/dashboard/bar", token))).status).toBe(303);
+    expect((await gestaoProxy(request("/dashboard/consolidado", token))).status).toBe(303);
   });
 
-  it("com a chave desligada responde 404 em tudo e 204 só no GET das três rotas agendadas", () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    const token = createSessionToken(process.env.APP_SESSION_SECRET, Date.now(), 60);
+  it("com a chave desligada responde 404 em tudo e 204 só no GET das três rotas agendadas, sem consultar o sistema principal", async () => {
+    loginAs("admin");
+    const token = areaToken();
     for (const valor of [undefined, "false", "TRUE", "1"]) {
       vi.stubEnv("GESTAO_ENABLED", valor);
-      for (const path of ["/", "/login", "/reservas", "/api/auth/login", "/api/lotes", "/icon.svg", "/ota/decolar.svg"]) {
-        const semSessao = gestaoProxy(request(path));
+      for (const path of ["/", "/login", "/reservas", "/api/auth/login", "/api/auth/logout", "/api/lotes", "/icon.svg", "/ota/decolar.svg"]) {
+        const semSessao = await gestaoProxy(request(path));
         expect(semSessao.status).toBe(404);
         expect(semSessao.headers.get("location")).toBeNull();
-        expect(gestaoProxy(request(path, token)).status).toBe(404);
-        expect(gestaoProxy(request(path, token, "POST")).status).toBe(404);
+        expect(semSessao.cookies.get(SESSION_COOKIE)).toBeUndefined();
+        expect((await gestaoProxy(request(path, token))).status).toBe(404);
+        expect((await gestaoProxy(request(path, token, "POST"))).status).toBe(404);
       }
       for (const route of ["/api/fiscal/sync", "/api/consumo/sincronizar", "/api/lotes/sincronizar"]) {
-        const cron = gestaoProxy(request(route));
+        const cron = await gestaoProxy(request(route));
         expect(cron.status).toBe(204);
         expect(cron.body).toBeNull();
-        expect(gestaoProxy(request(route, undefined, "POST")).status).toBe(404);
-        expect(gestaoProxy(request(`${route}/outra`)).status).toBe(404);
+        expect((await gestaoProxy(request(route, undefined, "POST"))).status).toBe(404);
+        expect((await gestaoProxy(request(`${route}/outra`))).status).toBe(404);
       }
     }
+    expect(joao.clients).toBe(0);
+    expect(joao.getUserCalls).toBe(0);
   });
 
-  it("com a chave desligada não lê o segredo de sessão nem o do agendador", () => {
+  it("com a chave desligada não lê o segredo de sessão, o do agendador nem as variáveis do Supabase", async () => {
     vi.stubEnv("GESTAO_ENABLED", "false");
     const lidas: string[] = [];
     const original = process.env;
@@ -233,23 +384,35 @@ describe("proxy de sessão da área /gestao", () => {
       },
     });
     try {
-      expect(gestaoProxy(request("/reservas")).status).toBe(404);
-      expect(gestaoProxy(request("/api/fiscal/sync")).status).toBe(204);
+      expect((await gestaoProxy(request("/reservas"))).status).toBe(404);
+      expect((await gestaoProxy(request("/api/fiscal/sync"))).status).toBe(204);
     } finally {
       process.env = original;
     }
     expect(lidas).toContain("GESTAO_ENABLED");
     expect(lidas).not.toContain("APP_SESSION_SECRET");
     expect(lidas).not.toContain("CRON_SECRET");
+    expect(lidas).not.toContain("NEXT_PUBLIC_SUPABASE_URL");
+    expect(lidas).not.toContain("NEXT_PUBLIC_SUPABASE_ANON_KEY");
   });
 
-  it("uma exceção interna devolve 404, sem propagar o erro", () => {
-    process.env.VERCEL_ENV = "production";
-    process.env.APP_SESSION_SECRET = "synthetic-session-secret";
-    const token = createSessionToken(process.env.APP_SESSION_SECRET, Date.now(), 60);
+  it("uma exceção interna devolve 404, sem propagar o erro", async () => {
     vi.spyOn(appAccess, "canAccessPath").mockImplementation(() => { throw new Error("falha sintética"); });
-    const response = gestaoProxy(request("/reservas", token));
+    const response = await gestaoProxy(request("/reservas", areaToken()));
     expect(response.status).toBe(404);
     expect(response.headers.get("location")).toBeNull();
+  });
+
+  it("falha ao consultar o sistema principal, ou segredo de sessão ausente, responde 404 sem emitir cookie", async () => {
+    loginAs("admin");
+    joao.fail = true;
+    const falha = await gestaoProxy(request("/reservas"));
+    expect(falha.status).toBe(404);
+    expect(falha.cookies.get(SESSION_COOKIE)).toBeUndefined();
+    joao.fail = false;
+    vi.stubEnv("APP_SESSION_SECRET", undefined);
+    const semSegredo = await gestaoProxy(request("/reservas"));
+    expect(semSegredo.status).toBe(404);
+    expect(semSegredo.cookies.get(SESSION_COOKIE)).toBeUndefined();
   });
 });

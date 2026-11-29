@@ -49,7 +49,7 @@ export function effectivePageAccess(role: "administrator" | "operator" | "viewer
 }
 
 export function firstAccessiblePath(pageAccess: readonly AppPageKey[]) {
-  return appPages.find((page) => pageAccess.includes(page.key))?.href ?? "/login";
+  return appPages.find((page) => pageAccess.includes(page.key))?.href ?? "/";
 }
 
 export function isAppPageKey(value: string): value is AppPageKey {

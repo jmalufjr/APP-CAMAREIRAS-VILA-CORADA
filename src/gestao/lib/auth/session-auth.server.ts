@@ -5,6 +5,11 @@ import { allPageKeys, normalizePageAccess, type AppPageKey } from "./app-access"
 
 export const SESSION_COOKIE = "vila_session";
 export const SESSION_TTL_SECONDS = 8 * 60 * 60;
+/**
+ * Validade do cookie da area quando ele e emitido a partir da sessao do sistema principal (sem login proprio).
+ * Curta de proposito: ao vencer, o proxy confere de novo a sessao principal; quem saiu de la perde a area em ate 15 min.
+ */
+export const JOAO_SESSION_TTL_SECONDS = 15 * 60;
 
 function equal(left: string, right: string) {
   const a = Buffer.from(left);
@@ -16,7 +21,8 @@ function signature(payload: string, secret: string) {
   return createHmac("sha256", secret).update(payload).digest("base64url");
 }
 
-export type SessionIdentity = { username: string; pageAccess: readonly AppPageKey[]; readOnly?: boolean; legacy?: boolean };
+/** `joao`: identidade emitida pelo proxy da area a partir de um administrador ativo do sistema principal. */
+export type SessionIdentity = { username: string; pageAccess: readonly AppPageKey[]; readOnly?: boolean; legacy?: boolean; joao?: boolean };
 
 export function verifyDirectorCredentials(
   username: string,
@@ -71,6 +77,7 @@ export function createSessionToken(
     u: identity.username,
     p: identity.pageAccess,
     r: identity.readOnly === true,
+    ...(identity.joao === true ? { j: true } : {}),
   })).toString("base64url");
   return `v2.${payload}.${signature(payload, secret)}`;
 }
@@ -87,10 +94,10 @@ export function getSessionIdentity(
     const [, payload, receivedSignature] = parts;
     if (!equal(receivedSignature, signature(payload, secret))) return null;
     try {
-      const decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { e?: unknown; u?: unknown; p?: unknown; r?: unknown };
+      const decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { e?: unknown; u?: unknown; p?: unknown; r?: unknown; j?: unknown };
       if (typeof decoded.e !== "number" || !Number.isSafeInteger(decoded.e) || decoded.e <= Math.floor(nowMs / 1000) || typeof decoded.u !== "string" || !Array.isArray(decoded.p)) return null;
       const pageAccess = normalizePageAccess(decoded.p.filter((value): value is string => typeof value === "string"));
-      return pageAccess.length ? { username: decoded.u, pageAccess, ...(decoded.r === true ? { readOnly: true } : {}) } : null;
+      return pageAccess.length ? { username: decoded.u, pageAccess, ...(decoded.r === true ? { readOnly: true } : {}), ...(decoded.j === true ? { joao: true } : {}) } : null;
     } catch { return null; }
   }
   // Mantém a sessão do diretor atual válida durante a migração para contas gerenciáveis.
