@@ -27,6 +27,7 @@ describe("área /gestao desligada", () => {
         }
       }
       expect((await gestaoProxy(new NextRequest("https://production.example.test/gestao/api/fiscal/sync"))).status).toBe(204);
+      expect((await gestaoProxy(new NextRequest("https://production.example.test/gestao/api/fiscal/coletar"))).status).toBe(204);
     }
     expect(loaded).toEqual({ supabaseSsr: false, joaoSession: false });
   });

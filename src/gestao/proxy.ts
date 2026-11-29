@@ -9,8 +9,9 @@ import { JOAO_SESSION_TTL_SECONDS, SESSION_COOKIE, createSessionToken, getBoundS
 import { GESTAO_BASE, gestaoPath, stripGestaoPath } from "./lib/base-path";
 import { gestaoEnabled } from "./lib/flag";
 
-// Caminhos INTERNOS (sem o prefixo /gestao) das tres rotas agendadas da area.
-const CRON_PATHS = ["/api/fiscal/sync", "/api/consumo/sincronizar", "/api/lotes/sincronizar"];
+// Caminhos INTERNOS (sem o prefixo /gestao) das rotas agendadas da area.
+// /api/fiscal/coletar (NFS-e + NF-e + CT-e) e a rota agendada atual; /api/fiscal/sync (so NFS-e) continua liberada.
+const CRON_PATHS = ["/api/fiscal/coletar", "/api/fiscal/sync", "/api/consumo/sincronizar", "/api/lotes/sincronizar"];
 
 const PROTECTED_HEADERS = {
   "Cache-Control": "private, no-store",

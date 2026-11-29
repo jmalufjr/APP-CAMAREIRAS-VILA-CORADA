@@ -418,7 +418,7 @@ describe("proxy da área /gestao: entrada pela sessão do sistema principal", ()
 
   it("libera somente as rotas GET agendadas com segredo em produção, inclusive a de consumo", async () => {
     vi.stubEnv("CRON_SECRET", "synthetic-cron-secret");
-    for (const route of ["/api/fiscal/sync", "/api/consumo/sincronizar", "/api/lotes/sincronizar"]) {
+    for (const route of ["/api/fiscal/coletar", "/api/fiscal/sync", "/api/consumo/sincronizar", "/api/lotes/sincronizar"]) {
       const path = `${ORIGIN}/gestao${route}`;
       const authorized = () => new NextRequest(path, { headers: { authorization: "Bearer synthetic-cron-secret" } });
       const ok = await gestaoProxy(authorized());
@@ -485,7 +485,7 @@ describe("proxy da área /gestao: entrada pela sessão do sistema principal", ()
         expect((await gestaoProxy(request(path, token))).status).toBe(404);
         expect((await gestaoProxy(request(path, token, "POST"))).status).toBe(404);
       }
-      for (const route of ["/api/fiscal/sync", "/api/consumo/sincronizar", "/api/lotes/sincronizar"]) {
+      for (const route of ["/api/fiscal/coletar", "/api/fiscal/sync", "/api/consumo/sincronizar", "/api/lotes/sincronizar"]) {
         const cron = await gestaoProxy(request(route));
         expect(cron.status).toBe(204);
         expect(cron.body).toBeNull();
