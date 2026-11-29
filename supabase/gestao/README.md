@@ -394,3 +394,68 @@ volta, CPF e nome de pessoa física fora das colunas, execução abandonada que 
 `nfse`) e a mudança D4 (nota nova sem `scope` nasce `'total'`; `'total'` e `'lodging_only'` são aceitos em nota nova,
 em rascunho e na reabertura; depois do envio o `scope` não muda). Os 5 testes gerados do baseline continuam passando
 depois do `04`.
+
+## Ajuste 05
+
+O `04` foi revisado depois de já ter sido aplicado em homologação e em produção, e não pode ser reaplicado (para em
+`GESTAO_04_JA_APLICADA`). O `05-gestao-notas-fiscais-ajuste.sql` leva um banco que recebeu a **primeira versão** do
+`04` ao estado do `04` revisado. Também foi escrito à mão, e roda com dados nas tabelas: não lê, não altera e não
+apaga nenhuma linha.
+
+**Quando aplicar:** só em banco que recebeu o `04` antes de 29/11/2026 às 18:28 (a versão do commit `4915cdd`; a
+revisão é o commit `da08485`). Banco novo aplica o `04` revisado e **não precisa** do `05`; aplicado nele, o `05` não
+muda nada. Na dúvida, rode a verificação do `05`: se ela passa inteira, o banco já está no estado revisado; num banco
+com a primeira versão do `04` ela acusa `ok = false` nas colunas, na constraint e nas funções.
+
+| Arquivo | O que faz | Escreve? |
+|---|---|---|
+| `05-gestao-notas-fiscais-ajuste.sql` | Acrescenta 2 colunas e 1 constraint em `nfce_numbering`, troca o corpo de 3 funções e cria `review_nfce_number` | sim, só em `gestao`, e só estrutura |
+| `05-gestao-notas-fiscais-ajuste-verificacao.sql` | Confere o que o `05` muda | não (transação somente leitura, termina em `rollback`) |
+
+O que o `05` faz, numa transação só:
+
+1. **Colunas.** `nfce_numbering.retired_numbers` (`bigint[]`) e `nfce_numbering.retry_grants` (`jsonb`), as duas
+   `not null default '{}'`. O valor padrão é constante: o Postgres não reescreve a tabela, e as linhas que já existem
+   passam a mostrar `'{}'` sem serem regravadas.
+2. **Constraint.** `nfce_numbering_retry_grants_check` (`retry_grants` é um objeto json), só se ainda não existir.
+3. **Funções trocadas** (mesmo nome, parâmetros, retorno, dono, `security definer` e `search_path`; o corpo é o do
+   `04` revisado, byte a byte): `guard_nfce_document` e `transition_nfce_document` (nota já cancelada aceita completar
+   o conteúdo cifrado) e `reserve_nfce_document` (número recusado 3 vezes para a série com `NFCE_NUMBER_REVIEW`).
+4. **Função nova.** `review_nfce_number`, com `EXECUTE` só para o `service_role`.
+5. **Privilégios.** Repete os `revoke`/`grant` do `04` para essas 4 funções. Nenhum privilégio de tabela muda: o
+   `service_role` continua só com leitura em `nfce_numbering`.
+6. **Conferência final.** Se as colunas, a constraint ou o texto das 4 funções não ficarem como no `04` revisado, a
+   transação inteira é desfeita.
+
+É idempotente: pode rodar de novo sem erro e sem efeito. A única diferença que sobra para um banco novo é a posição
+das 2 colunas, que aqui ficam no fim de `nfce_numbering`; nada depende disso (funções e aplicação usam as colunas pelo
+nome).
+
+**O que muda para quem já tem notas.** Pela primeira versão do `04`, um número transmitido, recusado e liberado 3
+vezes era pulado em silêncio. Depois do `05` esse número volta a ser o próximo da fila e **a série para** com
+`NFCE_NUMBER_REVIEW` até uma pessoa decidir em Fiscal > Situação (tentar de novo ou pular). A linha 38 da verificação
+do `05` lista as séries nessa situação; vazia quer dizer que nenhuma série para.
+
+### Como aplicar o 05
+
+1. Extrair os dois arquivos do git para uma pasta fora do repositório e conferir o SHA-256 (mesma regra de "Fim de
+   linha" acima).
+
+   | Arquivo | SHA-256 (conteúdo com LF) |
+   |---|---|
+   | `05-gestao-notas-fiscais-ajuste.sql` | `09cd87d5139c30595ddcb087ecc01f9da6b4aff60cc98f1e528ae32db508d1d4` |
+   | `05-gestao-notas-fiscais-ajuste-verificacao.sql` | `610b7caab3dcb3e48d80a90c1eed93aa8a7858a443b71f239b4b4f3b0b3bed13` |
+
+2. Aplicar o `05-gestao-notas-fiscais-ajuste.sql` **como está** (ele abre e fecha a própria transação), **antes** de
+   publicar o código que usa `review_nfce_number`.
+3. Rodar o `05-gestao-notas-fiscais-ajuste-verificacao.sql` e, em seguida, o `04-gestao-notas-fiscais-verificacao.sql`
+   (a versão revisada). Toda linha com `ok = false` é motivo para parar. No `05`, as linhas 36 a 38 são só registro; a
+   36 (quantidade de linhas) tem de bater com a de antes.
+
+Guardas dentro do arquivo: `GESTAO_BANCO_ERRADO (05)` (as mesmas sentinelas do `04`), `GESTAO_05_FORA_DE_TRANSACAO`,
+`GESTAO_05_SEM_04` (as 8 tabelas do `04` não existem), `GESTAO_05_PAPEL_ERRADO` (a sessão não está como `postgres`),
+`GESTAO_05_FUNCAO_INESPERADA` (alguma das 3 funções não é a da primeira versão nem a revisada),
+`GESTAO_05_FIM_DE_LINHA`, `GESTAO_05_FUNCOES_DIFERENTES` e `GESTAO_05_ESTRUTURA_DIFERENTE` (conferência final), e
+`lock_timeout` de 10 segundos (os `alter table` pedem uma trava exclusiva curta em `nfce_numbering`; se uma emissão
+estiver segurando a tabela, o ajuste desiste e pode ser repetido). Como em qualquer comando de estrutura, a Data API
+recarrega o cache de schema quando a transação confirma.
