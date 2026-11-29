@@ -50,7 +50,7 @@ export function ConsumptionCell({ notes, split }: {
   // Motivos de pendência que a linha já sabe dizer sozinha; o motivo completo vem do servidor (consumption.detail).
   const adjusted = <>
     {split && split.adjustedCents > 0 ? <small>Valor ajustado à mão ({money(split.adjustedCents)}): pendente até os itens fecharem com o valor</small> : null}
-    {split && split.manualCents > 0 ? <small>Consumo lançado sem os produtos ({money(split.manualCents)}): informe os produtos na reserva</small> : null}
+    {split && split.manualCents > 0 ? <small>Consumo lançado sem os produtos ({money(split.manualCents)}): lance os produtos pelo aplicativo de consumo, na conta da suíte</small> : null}
   </>;
   if (state === "not_applicable") return <div className={shared.noteCell}><StatePill state={state} /><small>Nada lançado pelo bar ou frigobar</small>{adjusted}</div>;
   if (state === "unavailable") return <div className={shared.noteCell}><StatePill state={state} /><small>Consulta indisponível agora</small></div>;

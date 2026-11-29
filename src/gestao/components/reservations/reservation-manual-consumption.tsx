@@ -7,14 +7,16 @@ import type { PriceBook, PriceItem } from "@/gestao/lib/finance/reservation-pric
 import styles from "@/gestao/components/finance/receipt-distribution.module.css";
 import ledger from "./reservation-ledger.module.css";
 import { gestaoPath } from "@/gestao/lib/base-path";
-import { CONSUMPTION_ROUTE_MESSAGES } from "@/gestao/lib/integrations/fiscal/consumption-note-routing";
+import { MANUAL_WITHOUT_ITEMS_MESSAGE } from "@/gestao/lib/integrations/fiscal/consumption-note-routing";
 const money = (cents: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
 /**
- * Consumo lançado à mão NUNCA entra na nota de hospedagem: ele tem nota de consumo, emitida no painel "Notas fiscais"
- * desta página (ação "Informar produtos"). A frase é a da regra única, sem o ponto final (a tela completa).
+ * Consumo lançado à mão NUNCA entra na nota de hospedagem. Sem os produtos ele não tem nota de consumo: fica pendente,
+ * e o caminho é lançar os produtos pelo aplicativo de consumo (conta da suíte). Frase da regra única, sem o ponto final.
  */
-const MANUAL_CONSUMPTION_NOTE = (CONSUMPTION_ROUTE_MESSAGES.manual_without_items ?? "Consumo lançado sem os produtos. Informe os produtos para emitir a nota.").replace(/[.\s]+$/, "")
-  + ", em Notas fiscais, mais abaixo. Ele não entra na nota de hospedagem";
+const MANUAL_CONSUMPTION_NOTE = `Pendente. ${MANUAL_WITHOUT_ITEMS_MESSAGE.replace(/[.\s]+$/, "")}. Ele não entra na nota de hospedagem`;
+/** Aviso no formulário, antes de lançar: consumo à mão não tem produtos e por isso não gera nota de consumo. */
+const MANUAL_CONSUMPTION_FORM_HINT = "Consumo: cobrança separada da hospedagem, recebida diretamente pela pousada. "
+  + "Lançado aqui, ele fica sem os produtos e não gera nota de consumo: para ter a nota, lance pelo aplicativo de consumo, na conta da suíte.";
 
 type Category = "extra" | "consumption" | "";
 type ItemDraft = { id: string; category: ConsumptionChargeItem["category"]; description: string; quantity: string; amount: string };
@@ -145,7 +147,7 @@ export function ReservationManualConsumption({ reference, charges, book, sourceB
       <p className={styles.hint}>O valor corrigido não pode ficar abaixo do já recebido nesta cobrança ({money(selected?.distributedCents ?? 0)}). Nenhuma entrada financeira é criada ou alterada.</p></> : null}
     {mode === "cancel" ? <p>Excluir a cobrança de consumo? O histórico será preservado. Retire primeiro eventuais distribuições em Transações.</p> : mode === "imported" ? null : <><p className={styles.hint}>{fixedType ? "" : "Escolha o tipo antes de lançar. "}Isto cria uma cobrança, não um recebimento. Não repita um item já cobrado na Stays.</p><fieldset className={styles.fields} disabled={busy}><div className={styles.formGrid}>
       {fixedType ? null : <label>Tipo de lançamento<select autoFocus={!selected} required value={draft.category} onChange={event => setDraft({ ...draft, category: event.target.value as Category })}><option value="">Selecione</option><option value="extra" disabled={!pricingAvailable}>Extra</option><option value="consumption" disabled={!available}>Consumo</option></select></label>}
-      <p className={styles.hint}>{changingToExtra ? "Ao mudar para Extra, o consumo anterior é encerrado e o valor passa à composição da reserva. Se já houver dinheiro atribuído, ajuste a distribuição antes." : draft.category === "extra" ? "Extra: soma na composição da reserva, entra junto com a hospedagem na nota de hospedagem e fica fora do lote OTA." : draft.category === "consumption" ? "Consumo: cobrança separada da hospedagem, recebida diretamente pela pousada." : "Extra entra junto com a hospedagem; consumo fica separado."}</p>
+      <p className={styles.hint}>{changingToExtra ? "Ao mudar para Extra, o consumo anterior é encerrado e o valor passa à composição da reserva. Se já houver dinheiro atribuído, ajuste a distribuição antes." : draft.category === "extra" ? "Extra: soma na composição da reserva, entra junto com a hospedagem na nota de hospedagem e fica fora do lote OTA." : draft.category === "consumption" ? MANUAL_CONSUMPTION_FORM_HINT : "Extra entra junto com a hospedagem; consumo fica separado."}</p>
       <label>Descrição<input autoFocus={!!selected || fixedType} required maxLength={200} value={draft.description} onChange={event => setDraft({ ...draft, description: event.target.value })}/></label><label>Valor (R$)<input required type="number" min="0.01" step="0.01" inputMode="decimal" value={draft.amount} onChange={event => setDraft({ ...draft, amount: event.target.value })}/></label><label>Data de competência<input required type="date" value={draft.competenceDate} onChange={event => setDraft({ ...draft, competenceDate: event.target.value })}/></label></div></fieldset></>}
     {changingToExtra ? <label className={styles.reason}>Motivo da mudança de tipo<input required minLength={3} maxLength={300} value={draft.reason} onChange={event => setDraft({ ...draft, reason: event.target.value })}/></label> : null}
     <footer className={styles.footer}><div aria-live="polite">{error ? <p role="alert">{error}</p> : null}</div><div><button type="button" disabled={busy} onClick={() => setMode(null)}>Voltar</button><button className={styles.primary} type="submit" disabled={busy || (mode !== "cancel" && !draft.category) || (mode === "imported" && (!Number.isSafeInteger(totalDraftCents) || totalDraftCents < 1 || totalDraftCents < (selected?.distributedCents ?? 0)))}>{busy ? "Salvando…" : mode === "cancel" ? "Excluir consumo" : mode === "imported" ? "Salvar correção" : draft.category === "extra" ? "Salvar extra" : "Salvar consumo"}</button></div></footer>

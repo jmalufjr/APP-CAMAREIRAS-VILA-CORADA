@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { NFCE_ISSUE_BODY_MAX_LENGTH, parseNfceIssueOptions } from "@/gestao/lib/integrations/fiscal/nfce-issue-options";
+import { parseNfceIssueOptions } from "@/gestao/lib/integrations/fiscal/nfce-issue-options";
 import { issueNfce } from "@/gestao/lib/integrations/fiscal/nfce-issuance.server";
 import { fiscalAdmin, fiscalBody, fiscalFailure, fiscalOk, nfceFailure } from "@/gestao/lib/integrations/fiscal/nfce-route.server";
 
@@ -17,10 +17,10 @@ export const maxDuration = 120;
 export async function POST(request: NextRequest) {
   const access = await fiscalAdmin(request, { write: true });
   if ("denied" in access) return access.denied;
-  const body = await fiscalBody(request, NFCE_ISSUE_BODY_MAX_LENGTH);
+  const body = await fiscalBody(request);
   const invalid = () => fiscalFailure("INVALID_INPUT", "Pedido inválido. Atualize a página e tente de novo.", 400);
   if (!body || typeof body.accountId !== "string" || typeof body.requestId !== "string") return invalid();
-  // Consumo lançado à mão (source "manual"), forma de pagamento escolhida na confirmação e produtos informados.
+  // Consumo lançado à mão (source "manual") e forma de pagamento escolhida na confirmação.
   const issueOptions = parseNfceIssueOptions(body);
   if (!issueOptions) return invalid();
   if (body.consumerCpf !== undefined && body.consumerCpf !== null && typeof body.consumerCpf !== "string") return invalid();

@@ -335,7 +335,7 @@ describe("selos por reserva", () => {
       charge("res-both", "", { id: ACCOUNT_C, source: "manual", source_key: ACCOUNT_C, source_amount_cents: null, amount_cents: 700 }), charge("res-both", ACCOUNT_A)];
     let result = await listReservationNotes(["res-manual", "res-both"]);
     expect(result.notes.get("res-manual")!.consumption).toEqual({ state: "pending", ...NO_CONSUMPTION, count: 1, pendingCount: 1,
-      detail: "Consumo lançado sem os produtos. Informe os produtos para emitir a nota." });
+      detail: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão." });
     expect(result.notes.get("res-both")!.consumption).toMatchObject({ state: "pending", count: 2, pendingCount: 2 });
     // A nota de consumo do lançamento manual é gravada com a chave da própria cobrança.
     state.tables.nfce_documents = [nfce({ reservation_external_id: "res-manual", account_id: MANUAL, amount_cents: 700 })];

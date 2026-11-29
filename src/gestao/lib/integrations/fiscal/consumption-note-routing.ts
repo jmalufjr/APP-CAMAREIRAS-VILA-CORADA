@@ -12,7 +12,10 @@
  *      ser cobrado duas vezes. Se essa nota antiga for cancelada, o consumo volta a ficar pendente.
  *  R2. Motivos de pendência decididos aqui:
  *      e) consumo do aplicativo com valor ajustado à mão que não fecha com produtos de verdade;
- *      f) consumo lançado à mão sem os produtos.
+ *      f) consumo lançado à mão sem os produtos. Hoje o banco não guarda os produtos de um lançamento à mão
+ *         (save_manual_consumption só grava descrição, valor e competência): o caminho é lançar os produtos pelo
+ *         aplicativo de consumo, na conta da suíte, e cancelar o lançamento à mão. Com produtos gravados na
+ *         cobrança (local_items), a nota sai com eles.
  *      (produto sem vínculo e produto aguardando a contabilidade vêm da prévia da nota, com as frases daqui;
  *       conta ainda sem pagamento vira "aguardando pagamento".)
  *      d) conta paga sem forma de pagamento NÃO bloqueia: a confirmação da emissão pede a forma de pagamento.
@@ -84,8 +87,8 @@ export type ConsumptionRouteReason =
   | "adjusted_by_hand"
   /** f) consumo lançado à mão sem os produtos */
   | "manual_without_items";
-/** Onde a pessoa resolve a pendência. A tela transforma em link ou botão. */
-export type ConsumptionResolve = "fiscal_status" | "reservation" | "inform_products";
+/** Onde a pessoa resolve a pendência. A tela transforma em link. */
+export type ConsumptionResolve = "fiscal_status" | "reservation";
 
 /** Um item de consumo como fica gravado na cobrança (itens do aplicativo ou itens corrigidos à mão). */
 export type RoutingChargeItem = { id?: unknown; category?: unknown; description?: unknown; quantity?: unknown; totalCents?: unknown; serviceChargeCents?: unknown };
@@ -158,6 +161,12 @@ export type ConsumptionRouteDecision = {
 };
 
 export const INCLUDED_IN_OLD_LODGING_NOTE = "Incluído na hospedagem (nota antiga)";
+/**
+ * f) Consumo lançado à mão sem os produtos. O banco ainda não guarda produtos num lançamento à mão, então o caminho
+ * é lançar os produtos pelo aplicativo de consumo (conta da suíte), que gera a nota de consumo, e cancelar o
+ * lançamento à mão (para o hóspede não pagar duas vezes).
+ */
+export const MANUAL_WITHOUT_ITEMS_MESSAGE = "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão.";
 export const CONSUMPTION_ROUTE_MESSAGES: Record<ConsumptionRouteReason, string | null> = {
   ready: null,
   consumption_note_exists: null,
@@ -166,11 +175,11 @@ export const CONSUMPTION_ROUTE_MESSAGES: Record<ConsumptionRouteReason, string |
   nfce_off: "A nota de consumo está desligada",
   nfce_test: "A nota de consumo está em teste",
   adjusted_by_hand: "O valor foi ajustado à mão e não bate com os produtos. Desfaça o ajuste ou corrija os itens.",
-  manual_without_items: "Consumo lançado sem os produtos. Informe os produtos para emitir a nota.",
+  manual_without_items: MANUAL_WITHOUT_ITEMS_MESSAGE,
 };
 const CONSUMPTION_ROUTE_RESOLVE: Record<ConsumptionRouteReason, ConsumptionResolve | null> = {
   ready: null, consumption_note_exists: null, lodging_note_total: null, lodging_note_legacy: null,
-  nfce_off: "fiscal_status", nfce_test: "fiscal_status", adjusted_by_hand: "reservation", manual_without_items: "inform_products",
+  nfce_off: "fiscal_status", nfce_test: "fiscal_status", adjusted_by_hand: "reservation", manual_without_items: "reservation",
 };
 /** c) conta ainda sem pagamento. */
 export const AWAITING_PAYMENT_MESSAGE = "Aguardando pagamento da conta";
@@ -180,8 +189,6 @@ export const PAYMENT_CHOICE_MESSAGE = "A conta foi paga sem a forma de pagamento
 export const OLD_ACCOUNT_WARNING = "Conta antiga: confira antes de emitir";
 /** Nome do botão que emite a nota de consumo. */
 export const ISSUE_CONSUMPTION_NOTE_LABEL = "Emitir nota de consumo";
-/** f) nome da ação que pede os produtos de um consumo lançado à mão. */
-export const INFORM_PRODUCTS_LABEL = "Informar produtos";
 /** a) produto sem vínculo aprovado. */
 export const productUnlinkedMessage = (name: string) => `Falta vincular o produto ${name}`;
 /** b) produto vinculado a um item que a contabilidade ainda não classificou. */

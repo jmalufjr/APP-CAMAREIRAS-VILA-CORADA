@@ -16,7 +16,7 @@ import type { Recipient } from "@/gestao/lib/integrations/fiscal/invoice";
 import {
   UNCERTAIN_MESSAGE, UNREAD_FEEDBACK, accountActionFeedback, amountChangeFromResult, amountChangedMessage, consumptionAccountActions, consumptionCoveredByLodging,
   COVERED_BY_LODGING_MESSAGE, feedbackForState, isOpenNoteState, isTestEnvironment, lodgingActions, lodgingBlocks, newRequestId, normalizeNoteDocument, previewBlocks,
-  type ConsumptionAccountPanel, type FiscalPostResult, type LodgingBreakdown, type NoteBlock, type NoteFeedback, type NotePreview, type ReservationNotesPanelData,
+  type ConsumptionAccountPanel, type FiscalPostResult, type LodgingBreakdown, type NoteBlock, type NoteFeedback, type ReservationNotesPanelData,
 } from "@/gestao/components/reservations/reservation-notes-model";
 import { AWAITING_PAYMENT_STATE, INCLUDED_IN_LODGING_STATE, TEST_NOTE_STATE, noteStateDescription } from "./note-state-display";
 
@@ -88,13 +88,13 @@ export async function issueConsumptionNote(transport: IssueTransport, input: {
   reference: string; accountId: string; consumerCpf: string | null; requestId: string;
   /** O que a pessoa viu na confirmação. */ seen: { amountCents: number; itemsHash: string; accountVersion: number | null };
   /** Forma de pagamento escolhida na confirmação (conta paga sem forma registrada, ou consumo lançado à mão). */ paymentMethod?: string | null;
-  /** Consumo lançado à mão: os produtos informados (vão só na nota; a reserva não é alterada). */ manualItems?: readonly ManualProductItem[] | null;
+  /** "manual" = a nota é de um consumo lançado à mão (accountId é a cobrança da reserva). */ source?: "account" | "manual";
 }): Promise<IssueResult & { /** O servidor respondeu a este pedido (o identificador do pedido não deve ser reaproveitado). */ answered: boolean }> {
   const { reference, accountId, seen } = input;
   const result = await transport.post(NFCE_ISSUE, {
     accountId, requestId: input.requestId, ...(input.consumerCpf ? { consumerCpf: input.consumerCpf } : {}),
     ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
-    ...(input.manualItems ? { source: "manual", manualItems: input.manualItems } : {}),
+    ...(input.source === "manual" ? { source: "manual" } : {}),
     // Os dois nomes: a rota lê accountVersion/itemsHash; expectedAmountCents/expectedItemsHash são os da regra do valor confirmado.
     ...(typeof seen.accountVersion === "number" ? { accountVersion: seen.accountVersion } : {}), itemsHash: seen.itemsHash,
     expectedAmountCents: seen.amountCents, expectedItemsHash: seen.itemsHash,
@@ -199,21 +199,6 @@ export function lodgingIssuePlan(data: ReservationNotesPanelData, checkoutPassed
   return { ready: true, amountCents: lodging.amountCents, revision: lodging.revision, recipient: lodging.recipient,
     consumptionOutsideCents: lodging.consumptionOutsideCents ?? null, includesConsumption: false,
     carriesConsumption: false, breakdown: lodging.breakdown ?? null };
-}
-
-/** Um produto informado para o consumo lançado à mão (escolhido da lista real do frigobar e do bar). */
-export type ManualProductItem = { category: "minibar" | "pool_bar"; productId: string; quantity: number; unitPriceCents: number };
-/** Produtos informados nesta confirmação, com a prévia que o servidor montou para eles. */
-export type ManualProductsChoice = { accountId: string; items: ManualProductItem[]; preview: NotePreview };
-
-/**
- * A mesma leitura da reserva, com a prévia do consumo lançado à mão trocada pela que o servidor montou com os
- * produtos informados agora. Não libera nada sozinho: a prévia nova só vale se o servidor disser que pode emitir.
- */
-export function withManualProducts(data: ReservationNotesPanelData, choice: ManualProductsChoice | null): ReservationNotesPanelData {
-  if (!choice) return data;
-  return { ...data, consumption: { ...data.consumption, accounts: data.consumption.accounts.map(entry => entry.accountId !== choice.accountId || entry.source !== "manual" ? entry
-    : { ...entry, preview: choice.preview, serverActions: { ...entry.serverActions, issue: choice.preview.canIssue, informProducts: false } }) } };
 }
 
 export type ConsumptionIssuePlan =

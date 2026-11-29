@@ -21,10 +21,10 @@ import {
   accountActionFeedback, accountStateNotes, courtesyLines, cancelReasonError, cleanCancelReason, consumptionAccountActions, consumptionContentsHint, consumptionCoveredByLodging, feedbackForState,
   formatCents, formatDateTime, isOfficialConsumptionNote, isOfficialLodgingNote, isOpenNoteState, isTestEnvironment, issuedAccountWarnings, lodgingActions, lodgingBlocks,
   lodgingBreakdownLines, lodgingContentsText, lodgingXmlHref, notesIntroText, previewBlocks, recipientLabel, sefazAuthorizationText, testOnlyIssue,
-  blocksBeyondRoute, needsManualProducts, routeLink,
+  blocksBeyondRoute, routeLink,
   type ConsumptionAccountPanel, type LodgingNotePanel, type NoteFeedback, type ReservationNotesPanelData,
 } from "./reservation-notes-model";
-import { INFORM_PRODUCTS_LABEL, ISSUE_CONSUMPTION_NOTE_LABEL } from "@/gestao/lib/integrations/fiscal/consumption-note-routing";
+import { ISSUE_CONSUMPTION_NOTE_LABEL } from "@/gestao/lib/integrations/fiscal/consumption-note-routing";
 import ledger from "./reservation-ledger.module.css";
 import styles from "./reservation-notes-panel.module.css";
 
@@ -206,9 +206,8 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
   const startable = openState || testOnly;
   const canStart = startable && canWrite && !!preview && !covered;
   const stateNotes = accountStateNotes(account);
-  // Consumo pendente: onde resolver o motivo, e a ação "Informar produtos" do consumo lançado à mão.
+  // Consumo pendente: onde resolver o motivo.
   const pendingLink = startable ? routeLink(account) : null;
-  const informProducts = canWrite && !covered && needsManualProducts(account);
   // Nota de verdade (produção) emitida: vale, e mostra a autorização da SEFAZ quando a rota trouxe.
   const official = !testNote && isOfficialConsumptionNote(note);
   const authorization = official ? sefazAuthorizationText(note) : null;
@@ -240,7 +239,7 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
     {account.state === "cancelled" ? <p className={styles.notice}>A nota desta conta foi cancelada{formatDateTime(note?.cancelledAt) ? ` em ${formatDateTime(note?.cancelledAt)}` : ""}{note?.cancellationReason ? `. Motivo: ${note.cancellationReason.replace(/[.\s]+$/, "")}.` : "."}</p> : null}
     {account.state === "processing" ? <p className={styles.notice}>A nota foi enviada e a confirmação ainda não chegou. Consulte o resultado; não é preciso enviar de novo.</p> : null}
     {stateNotes.map(message => <p key={message} className={styles.hint}>{message}</p>)}
-    {pendingLink && !informProducts ? <p className={styles.hint}><Link className={styles.textLink} href={pendingLink.href}>{pendingLink.label} <span aria-hidden="true">→</span></Link></p> : null}
+    {pendingLink ? <p className={styles.hint}><Link className={styles.textLink} href={pendingLink.href}>{pendingLink.label} <span aria-hidden="true">→</span></Link></p> : null}
     {issuedAccountWarnings(account).map(entry => <p key={entry.code} className={styles.notice} role="note"><strong>Atenção:</strong> {entry.message}</p>)}
     {openState && !preview ? <p className={styles.notice}>{account.previewError ?? "Não foi possível montar a prévia desta conta agora."} Atualize para tentar de novo; nada foi enviado.</p> : null}
 
@@ -255,8 +254,8 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
     {!canWrite && openState ? <p className={styles.hint}>Seu acesso permite consultar. Emitir a nota exige um administrador.</p> : null}
 
     <div className={styles.actions}>
-      {canStart ? <button type="button" className={styles.button} disabled={busy || !(actions.issue || informProducts)} onClick={onIssue}>
-        {informProducts ? INFORM_PRODUCTS_LABEL : testOnly ? "Emitir nota de teste" : account.state === "cancelled" ? "Emitir nova nota de consumo" : ISSUE_CONSUMPTION_NOTE_LABEL}</button> : null}
+      {canStart ? <button type="button" className={styles.button} disabled={busy || !actions.issue} onClick={onIssue}>
+        {testOnly ? "Emitir nota de teste" : account.state === "cancelled" ? "Emitir nova nota de consumo" : ISSUE_CONSUMPTION_NOTE_LABEL}</button> : null}
       {actions.query && note ? <button type="button" className={account.state === "processing" ? styles.button : styles.secondary} disabled={busy} aria-busy={busy}
         onClick={() => void onQuery(note.id)}>{busy ? "Consultando…" : account.state === "rejected" ? "Conferir a recusa na SEFAZ" : "Consultar resultado"}</button> : null}
       {actions.files && note ? <>
@@ -270,7 +269,6 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
     </div>
     {canStart && actions.issue ? <p className={styles.hint}>{testOnly ? "Neste ambiente de teste você pode emitir uma nota de teste desta conta. Ela não tem valor fiscal e não muda a nota de hospedagem. "
       : ""}Ao clicar, você confere o valor e informa o CPF (se o hóspede pedir) antes de enviar.</p> : null}
-    {canStart && informProducts ? <p className={styles.hint}>Ao clicar, você escolhe os produtos deste consumo (da lista do frigobar e do bar), com quantidade e preço, e depois confere a nota antes de enviar.</p> : null}
     {note?.status === "issued" && actions.query ? <p className={styles.hint}>“Consultar resultado” só confere a situação desta nota na SEFAZ (por exemplo, depois de um cancelamento sem resposta). Não emite nem cancela nada.</p> : null}
     <Feedback value={feedback}/>
 

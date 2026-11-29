@@ -115,13 +115,13 @@ export type NotePreview = {
    * (ou é consumo lançado à mão). Vazio/ausente = a nota usa a forma registrada na conta.
    */
   paymentOptions?: { method: string; label: string }[];
-  /** Consumo lançado à mão sem os produtos: a emissão começa por "Informar produtos". */
+  /** Consumo lançado à mão sem os produtos: fica pendente até os produtos serem lançados pelo aplicativo de consumo. */
   manualItemsRequired?: boolean;
   /** Avisos que não impedem a emissão (ex.: "Conta antiga: confira antes de emitir"). */
   warnings?: string[];
 };
 /** O que o servidor disse que esta conta permite; ausente = não informado. */
-export type ServerAccountActions = { issue?: boolean; query?: boolean; cancel?: boolean; download?: boolean; informProducts?: boolean };
+export type ServerAccountActions = { issue?: boolean; query?: boolean; cancel?: boolean; download?: boolean };
 export type ConsumptionAccountPanel = {
   accountId: string;
   label: string;
@@ -322,8 +322,7 @@ export function courtesyLines(preview: Pick<NotePreview, "courtesyItems"> | null
 function serverActions(raw: unknown): ServerAccountActions | null {
   if (!isRecord(raw)) return null;
   const flag = (value: unknown) => typeof value === "boolean" ? value : undefined;
-  return { issue: flag(raw.issue), query: flag(raw.query), cancel: flag(raw.cancel), download: flag(raw.download),
-    ...(raw.informProducts === true ? { informProducts: true } : {}) };
+  return { issue: flag(raw.issue), query: flag(raw.query), cancel: flag(raw.cancel), download: flag(raw.download) };
 }
 
 function account(raw: unknown, index: number): ConsumptionAccountPanel | null {
@@ -663,11 +662,6 @@ export function consumptionCoveredByLodging(lodging: Parameters<typeof lodgingAl
 export function testOnlyIssue(entry: ConsumptionAccountPanel): boolean {
   return (entry.state === INCLUDED_IN_LODGING_STATE || isOpenNoteState(entry.state)) && entry.preview?.environment === "homologation" && entry.serverActions?.issue === true;
 }
-/** Consumo lançado à mão sem os produtos: a emissão começa pela ação "Informar produtos" (o servidor é quem libera). */
-export function needsManualProducts(entry: ConsumptionAccountPanel): boolean {
-  return entry.source === "manual" && entry.serverActions?.informProducts === true && entry.preview?.manualItemsRequired === true
-    && isOpenNoteState(entry.state) && !entry.document?.status?.match(/^(issued|submitting|unknown)$/);
-}
 
 /**
  * O que cada estado permite. Quem só consulta vê os arquivos, mas não emite, consulta a SEFAZ nem cancela.
@@ -715,10 +709,15 @@ export function blocksBeyondRoute(entry: ConsumptionAccountPanel): NoteBlock[] {
   const all = previewBlocks(entry.preview);
   return entry.routeMessage ? all.filter(block => !BLOCKS_EXPLAINED_BY_ROUTE.includes(block.code)) : all;
 }
-/** Link do motivo da pendência: Fiscal > Situação (nota desligada ou em teste) ou a correção na reserva. */
+/**
+ * Link do motivo da pendência: Fiscal > Situação (nota desligada ou em teste) ou a seção de consumo da reserva
+ * (onde se desfaz o ajuste à mão ou se cancela o lançamento à mão depois de lançar os produtos pelo aplicativo).
+ */
 export function routeLink(entry: ConsumptionAccountPanel): { href: string; label: string } | null {
   if (!entry.routeHref || !entry.routeMessage) return null;
-  return { href: entry.routeHref, label: /\/fiscal\/situacao/.test(entry.routeHref) ? "Ver em Fiscal > Situação" : "Corrigir na reserva" };
+  if (/\/fiscal\/situacao/.test(entry.routeHref)) return { href: entry.routeHref, label: "Ver em Fiscal > Situação" };
+  const href = entry.routeHref.includes("#") ? entry.routeHref : `${entry.routeHref}#consumos`;
+  return { href, label: entry.source === "manual" ? "Ver o lançamento à mão na reserva" : "Corrigir na reserva" };
 }
 /** Avisos que valem também com a nota já emitida: a conta mudou depois da emissão. */
 export function issuedAccountWarnings(entry: ConsumptionAccountPanel): NoteBlock[] {

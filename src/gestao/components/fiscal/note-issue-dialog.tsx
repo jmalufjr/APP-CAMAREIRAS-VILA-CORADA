@@ -8,12 +8,11 @@ import {
   type ConsumerCpfResult, type ConsumptionAccountPanel, type LodgingBreakdown, type NoteBlock, type NoteFeedback, type ReservationNotesPanelData,
 } from "@/gestao/components/reservations/reservation-notes-model";
 import styles from "@/gestao/components/reservations/reservation-notes-panel.module.css";
-import { ManualProductsStep, PaymentChoiceField, manualProductsAccount } from "./consumption-issue-extras";
+import { PaymentChoiceField } from "./consumption-issue-extras";
 import { browserIssueTransport, loadReservationNotes, notesLoadMessage } from "./note-issue-client";
 import {
   afterIssue, consumptionIssuePlan, consumptionRequestId, issuableAccounts, issueConsumptionNote, issueLodgingNote, lodgingIssuePlan, settleConsumptionRequest,
-  withManualProducts,
-  type ConsumptionIssuePlan, type IssueResult, type IssueTransport, type LodgingIssuePlan, type ManualProductsChoice, type NoteIssueKind,
+  type ConsumptionIssuePlan, type IssueResult, type IssueTransport, type LodgingIssuePlan, type NoteIssueKind,
 } from "./note-issue-flow";
 import { IssueConfirmation, NoteBlockList, NoteFeedbackLine, NoteItemsTable } from "./note-pieces";
 
@@ -198,8 +197,6 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
   const [cpfInput, setCpfInput] = useState("");
   /** Forma de pagamento escolhida, quando a conta não tem forma registrada. */
   const [paymentMethod, setPaymentMethod] = useState("");
-  /** Produtos informados (e conferidos pelo servidor) para um consumo lançado à mão. */
-  const [manualChoice, setManualChoice] = useState<ManualProductsChoice | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Valor novo informado pelo servidor na recusa: é o que a confirmação reaberta mostra e envia. */
@@ -243,15 +240,13 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
   function retryLoad() { setPhase("loading"); setLoadError(null); setNotice(null); setError(null); setSeenOverride(null); setAttempt(value => value + 1); }
 
   const lodgingPlan: LodgingIssuePlan | null = data && kind === "lodging" ? lodgingIssuePlan(data, checkoutPassed) : null;
-  // Consumo lançado à mão: a prévia vem dos produtos informados nesta confirmação (ver consumption-issue-extras.tsx).
-  const manualAccount = kind === "consumption" ? manualProductsAccount(data, chosenAccount, manualChoice) : null;
-  const consumptionPlan: ConsumptionIssuePlan | null = data && kind === "consumption" ? consumptionIssuePlan(withManualProducts(data, manualChoice), chosenAccount) : null;
+  const consumptionPlan: ConsumptionIssuePlan | null = data && kind === "consumption" ? consumptionIssuePlan(data, chosenAccount) : null;
   const shownRecipient = recipient ?? (lodgingPlan?.ready ? lodgingPlan.recipient : null) ?? EMPTY_RECIPIENT;
   const parsedRecipient = parseRecipient(shownRecipient);
   const cpf = parseConsumerCpf(cpfInput);
   const lodgingAmount = lodgingPlan?.ready ? seenOverride ?? lodgingPlan.amountCents : null;
   const ready = phase === "confirm" && !loadError && (lodgingPlan?.ready === true || consumptionPlan?.ready === true);
-  // Conta paga sem forma de pagamento registrada (ou consumo lançado à mão): a forma é escolhida aqui.
+  // Conta paga sem forma de pagamento registrada: a forma é escolhida aqui.
   const paymentOptions = consumptionPlan?.ready ? consumptionPlan.paymentOptions : [];
   const paymentChosen = !paymentOptions.length || paymentOptions.some(option => option.method === paymentMethod);
   const canConfirm = ready && (kind === "lodging" ? !!parsedRecipient && lodgingAmount !== null : cpf.ok && paymentChosen);
@@ -284,8 +279,7 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
         const requestId = consumptionRequestId(account.accountId, cpf.cpf, itemsHash);
         const issued = await issueConsumptionNote(transport, { reference, accountId: account.accountId, consumerCpf: cpf.cpf, requestId,
           seen: { amountCents, itemsHash, accountVersion },
-          ...(paymentOptions.length ? { paymentMethod } : {}),
-          ...(manualChoice?.accountId === account.accountId ? { manualItems: manualChoice.items } : {}) });
+          ...(paymentOptions.length ? { paymentMethod } : {}), ...(account.source === "manual" ? { source: "manual" as const } : {}) });
         if (issued.answered) settleConsumptionRequest(account.accountId, cpf.cpf, itemsHash);
         settle(issued, account.accountId);
       }
@@ -313,13 +307,12 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
           includesConsumption={lodgingPlan.includesConsumption} carriesConsumption={lodgingPlan.carriesConsumption} breakdown={lodgingPlan.breakdown}
           recipient={shownRecipient} busy={busy} notice={notice} error={error} onRecipient={setRecipient}/> : null}
         {lodgingPlan && !lodgingPlan.ready ? <NotReadyContent message={lodgingPlan.message} blocks={lodgingPlan.blocks}/> : null}
-        {manualAccount ? <ManualProductsStep key={manualAccount.accountId} account={manualAccount} busy={busy} choice={manualChoice} post={transport.post} onChoice={setManualChoice}/> : null}
         {consumptionPlan?.ready ? <ConsumptionConfirmContent account={consumptionPlan.account} amountCents={consumptionPlan.amountCents} test={consumptionPlan.test}
           nfceProduction={data?.consumption.nfceProduction}
           cpfInput={cpfInput} cpf={cpf} busy={busy} notice={notice} error={error} onCpf={setCpfInput}/> : null}
         {consumptionPlan?.ready ? <PaymentChoiceField options={paymentOptions} value={paymentMethod} busy={busy} onChange={setPaymentMethod}/> : null}
-        {manualAccount && !manualChoice ? null : consumptionPlan && !consumptionPlan.ready ? (consumptionPlan.choices.length
-          ? <AccountChoiceContent message={consumptionPlan.message} choices={consumptionPlan.choices} onChoose={setChosenAccount}/>
+        {consumptionPlan && !consumptionPlan.ready ? (consumptionPlan.choices.length
+          ? <AccountChoiceContent message={consumptionPlan.message} choices={consumptionPlan.choices} onChoose={chosen => { setChosenAccount(chosen); setPaymentMethod(""); }}/>
           : <><ChangeNotice message={notice}/><NotReadyContent message={consumptionPlan.message} blocks={consumptionPlan.blocks}/>
             {error ? <p className={styles.feedback} data-tone="danger" role="alert">{error}</p> : null}</>) : null}
       </> : null}
@@ -328,7 +321,7 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
       <button type="button" className={styles.secondary} onClick={close} disabled={busy}>{ready || busy ? "Voltar" : "Fechar"}</button>
       {phase !== "loading" && loadError ? <button type="button" className={styles.button} onClick={retryLoad}>Tentar de novo</button> : null}
       {phase === "result" && next.length ? <button type="button" className={styles.button}
-        onClick={() => { setChosenAccount(next.length === 1 ? next[0].accountId : null); setCpfInput(""); setPaymentMethod(""); setManualChoice(null); setResult(null); setPhase("confirm"); }}>
+        onClick={() => { setChosenAccount(next.length === 1 ? next[0].accountId : null); setCpfInput(""); setPaymentMethod(""); setResult(null); setPhase("confirm"); }}>
         Emitir a nota de outra conta</button> : null}
       {ready || busy ? <button type="button" className={styles.button} onClick={() => void confirm()} disabled={busy || !canConfirm} aria-busy={busy}>
         {confirmLabel}</button> : null}

@@ -72,7 +72,27 @@ describe("NFC-e routes: only a logged-in administrator, from the area itself", (
     const response = await preview(post("preview", { accountId: ACCOUNT }));
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await response.json()).toEqual({ ok: true, preview: { accountId: ACCOUNT, canIssue: true } });
-    expect(mocks.preview).toHaveBeenCalledExactlyOnceWith(ACCOUNT);
+    expect(mocks.preview).toHaveBeenCalledExactlyOnceWith(ACCOUNT, {});
+  });
+});
+
+describe("forma de pagamento escolhida na confirmação e consumo lançado à mão", () => {
+  it("a prévia e a emissão levam só uma forma de pagamento da lista e a origem do consumo; produto digitado é recusado", async () => {
+    mocks.preview.mockResolvedValue({ accountId: ACCOUNT, canIssue: true });
+    mocks.issue.mockResolvedValue({ outcome: "issued", document, message: "Nota de consumo nº 1 emitida." });
+    await preview(post("preview", { accountId: ACCOUNT, paymentMethod: "pix", source: "manual" }));
+    expect(mocks.preview).toHaveBeenCalledExactlyOnceWith(ACCOUNT, { paymentMethod: "pix", source: "manual" });
+    await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, paymentMethod: "dinheiro" }));
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin",
+      requireConfirmation: true, paymentMethod: "dinheiro" });
+    mocks.preview.mockClear(); mocks.issue.mockClear();
+    const item = { category: "minibar", productId: ACCOUNT, quantity: 1, unitPriceCents: 500 };
+    for (const body of [{ paymentMethod: "cheque" }, { paymentMethod: 7 }, { source: "outra" }, { source: "manual", manualItems: [item] }, { manualItems: [] }]) {
+      expect((await preview(post("preview", { accountId: ACCOUNT, ...body }))).status).toBe(400);
+      expect((await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, ...body }))).status).toBe(400);
+    }
+    expect(mocks.preview).not.toHaveBeenCalled();
+    expect(mocks.issue).not.toHaveBeenCalled();
   });
 });
 

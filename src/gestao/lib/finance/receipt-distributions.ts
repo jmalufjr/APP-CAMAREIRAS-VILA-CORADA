@@ -50,42 +50,10 @@ export type DistributionInput = {
   expectedVersion: number; requestId: string; items: { chargeId: string; amountCents: number }[]; reason: string;
 };
 export const isUuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
-/** Um produto de um consumo lançado à mão: escolhido da lista real do frigobar e do bar, com quantidade e preço. */
-export type ManualConsumptionItemInput = { category: ConsumptionChargeItem["category"]; productId: string; description: string; quantity: number; unitPriceCents: number };
 export type ManualConsumptionInput = {
   chargeId: string | null; expectedRevision: number | null; requestId: string;
   description: string; amountCents: number; competenceDate: string; cancel: boolean;
-  /**
-   * Produtos do consumo (opcional). Quando vêm, o total calculado (quantidade x preço) tem de ser o valor do
-   * lançamento. Seguem para o banco no formato dos itens da cobrança (manualConsumptionChargeItems).
-   */
-  items?: ManualConsumptionItemInput[] | null;
 };
-/** Os produtos informados, no formato em que os itens de consumo ficam gravados na cobrança (id "categoria:produto"). */
-export function manualConsumptionChargeItems(items: readonly ManualConsumptionItemInput[]): ConsumptionChargeItem[] {
-  return items.map(item => ({ id: `${item.category}:${item.productId}`, category: item.category, description: item.description,
-    quantity: item.quantity, totalCents: item.quantity * item.unitPriceCents }));
-}
-/** Produtos de um consumo lançado à mão: null = fora do formato, repetidos ou com soma diferente do valor do lançamento. */
-function parseManualConsumptionItems(value: unknown, amountCents: number): ManualConsumptionItemInput[] | null {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 200) return null;
-  const seen = new Set<string>(); const items: ManualConsumptionItemInput[] = []; let total = 0;
-  for (const raw of value) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-    const item = raw as Record<string, unknown>;
-    if (!["minibar", "pool_bar"].includes(String(item.category)) || !isUuid(item.productId)
-      || typeof item.description !== "string" || item.description.trim().length < 1 || item.description.trim().length > 200
-      || !Number.isSafeInteger(item.quantity) || Number(item.quantity) < 1 || Number(item.quantity) > 100000
-      || !Number.isSafeInteger(item.unitPriceCents) || Number(item.unitPriceCents) < 1) return null;
-    const key = `${item.category}:${item.productId.toLowerCase()}:${item.unitPriceCents}`;
-    if (seen.has(key)) return null;
-    seen.add(key); total += Number(item.quantity) * Number(item.unitPriceCents);
-    if (!Number.isSafeInteger(total)) return null;
-    items.push({ category: item.category as ConsumptionChargeItem["category"], productId: item.productId.toLowerCase(),
-      description: item.description.trim(), quantity: Number(item.quantity), unitPriceCents: Number(item.unitPriceCents) });
-  }
-  return total === amountCents ? items : null;
-}
 export function parseManualConsumptionInput(value: unknown): ManualConsumptionInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
@@ -96,12 +64,8 @@ export function parseManualConsumptionInput(value: unknown): ManualConsumptionIn
     || (row.cancel && !row.chargeId) || typeof row.competenceDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.competenceDate)) return null;
   const parsed = new Date(`${row.competenceDate}T12:00:00Z`);
   if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== row.competenceDate) return null;
-  // Produtos (opcional): com eles, o valor do lançamento é a soma calculada de quantidade x preço.
-  const items = row.items === undefined || row.items === null ? null : parseManualConsumptionItems(row.items, Number(row.amountCents));
-  if (row.items !== undefined && row.items !== null && (!items || row.cancel)) return null;
   return { chargeId: row.chargeId, expectedRevision: row.chargeId ? Number(row.expectedRevision) : null, requestId: row.requestId,
-    description: row.description.trim(), amountCents: Number(row.amountCents), competenceDate: row.competenceDate, cancel: row.cancel,
-    ...(items ? { items } : {}) };
+    description: row.description.trim(), amountCents: Number(row.amountCents), competenceDate: row.competenceDate, cancel: row.cancel };
 }
 export function parseDistributionInput(value: unknown): DistributionInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;

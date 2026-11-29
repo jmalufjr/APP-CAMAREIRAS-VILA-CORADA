@@ -46,7 +46,7 @@ export const NFCE_ERROR_MESSAGES: Record<NfceErrorCode, string> = {
   NUMBER_REVIEW_CHANGED: "Este número não está mais aguardando decisão. Atualize a página.",
   TEST_NOTE_REQUIRED: "Antes da primeira nota de verdade, emita uma nota de teste com a mesma configuração e confirme que a SEFAZ aceitou. Nada foi enviado.",
   PAYMENT_METHOD_REQUIRED: "Esta conta foi paga sem a forma de pagamento registrada. Escolha a forma de pagamento para emitir a nota. Nada foi enviado.",
-  MANUAL_ITEMS_REQUIRED: "Consumo lançado sem os produtos. Informe os produtos para emitir a nota. Nada foi enviado.",
+  MANUAL_ITEMS_REQUIRED: "Consumo lançado sem os produtos. Lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão. Nada foi enviado.",
   ENVIRONMENT_MISMATCH: "Esta nota é de um ambiente diferente do que está configurado no servidor. O cancelamento só é feito com o servidor no mesmo ambiente da nota. Nada foi enviado.",
 };
 

@@ -93,7 +93,7 @@ export type ConsumptionAccountCard = {
   /** "lodging_note" só no caso histórico (nota de hospedagem antiga que já levou este consumo). */
   route: ConsumptionRoute | null;
   routeReason: ConsumptionRouteReason | null;
-  /** Motivo da pendência em frase curta (ex.: "Consumo lançado sem os produtos. Informe os produtos para emitir a nota."). */
+  /** Motivo da pendência em frase curta (ex.: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo..."). */
   routeMessage: string | null;
   /** Onde resolver a pendência (Fiscal > Situação, a reserva); null quando não há link. */
   routeHref: string | null;
@@ -112,8 +112,7 @@ export type ConsumptionAccountCard = {
   history: NfceDocumentSummary[];
   /** "Taxa de serviço (fora da nota): R$ x", para o valor da nota não parecer erro. */
   serviceFeeNote: string | null;
-  /** informProducts: consumo lançado à mão sem os produtos; a ação "Informar produtos" pede os produtos e emite. */
-  actions: { issue: boolean; query: boolean; cancel: boolean; download: boolean; informProducts?: boolean };
+  actions: { issue: boolean; query: boolean; cancel: boolean; download: boolean };
   pdfHref: string | null;
   xmlHref: string | null;
   /** XML do evento de cancelamento, quando a nota está cancelada (só administrador da área fiscal consegue baixar). */
@@ -306,7 +305,7 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
   const routing = { nfceProduction, nfceMode: nfceMode(), lodgingInvoice: lodging.invoice, liveNfceAccountIds, nfceStartDate: nfceStartDate(), billFacts,
     lodgingOnlyTodayCents: lodging.todayAmountCents, separateSince: consumptionSeparateSince() };
   const resolveHref: Record<ConsumptionResolve, string> = { fiscal_status: gestaoPath("/fiscal/situacao"),
-    reservation: gestaoPath(`/reservas/${encodeURIComponent(reference)}`), inform_products: gestaoPath(`/reservas/${encodeURIComponent(reference)}`) };
+    reservation: gestaoPath(`/reservas/${encodeURIComponent(reference)}`) };
   const evaluated = previews.map(({ accountId, preview, previewError }) => {
     const every = allByAccount.get(accountId) ?? [];
     const history = every.filter(document => document.environment === environment);
@@ -331,11 +330,6 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
     const downloadable = !!document && (document.status === "issued" || document.status === "cancelled");
     // Consultar e cancelar falam com a SEFAZ: só com a chave ligada; cancelar, só no mesmo ambiente da nota.
     const sameEnvironment = !!document && configuredEnvironment === document.environment;
-    // f) consumo lançado à mão sem os produtos: a ação "Informar produtos" pede os produtos e emite a nota com eles.
-    // Só enquanto o consumo ainda pede nota (pendente, recusada ou cancelada) e nada mais impede a emissão.
-    const informProducts = !!preview && preview.source === "manual" && preview.manualItemsRequired === true
-      && (state === "pending" || state === "rejected" || state === "cancelled")
-      && preview.blocks.every(block => block.code === "MANUAL_ITEMS_REQUIRED");
     const card: ConsumptionAccountCard = {
       accountId, source: isManual(accountId) ? "manual" : "account", title: manualTitles.get(accountId) ?? null,
       suiteLabel: preview?.suiteLabel ?? null, state, stateLabel: NOTE_STATE_LABELS[state],
@@ -345,7 +339,7 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
       preview, previewError, document, history,
       serviceFeeNote: preview ? serviceFeeNote(preview) : null,
       actions: {
-        issue: preview?.canIssue === true, ...(informProducts ? { informProducts: true } : {}),
+        issue: preview?.canIssue === true,
         // Consultar nunca envia: serve para concluir nota sem resposta, liberar número de nota recusada e conferir
         // cancelamento. Recusa por causa do NÚMERO não tem o que liberar: aí não há consulta a oferecer.
         query: enabled && !!document && (document.status === "submitting" || document.status === "unknown" || document.status === "issued"

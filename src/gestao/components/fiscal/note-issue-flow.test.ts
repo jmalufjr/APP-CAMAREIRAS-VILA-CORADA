@@ -147,6 +147,23 @@ describe("emissão da nota de consumo: o pedido leva o que a pessoa viu", () => 
     expect(withCpf.calls[0].payload.consumerCpf).toBe("52998224725");
   });
 
+  it("d) conta paga sem forma de pagamento: o pedido leva a forma escolhida; consumo lançado à mão vai marcado como tal; nunca produtos digitados", async () => {
+    const net = fakeTransport({ loads: [panel({}, issuedAccount)], posts: [ok({ document: nfce() })] });
+    await issueConsumptionNote(net.transport, { ...input, paymentMethod: "dinheiro" });
+    expect(net.calls[0].payload).toMatchObject({ paymentMethod: "dinheiro" });
+    expect(net.calls[0].payload).not.toHaveProperty("source");
+    const manual = fakeTransport({ loads: [panel({}, issuedAccount)], posts: [ok({ document: nfce() })] });
+    await issueConsumptionNote(manual.transport, { ...input, paymentMethod: "pix", source: "manual" });
+    expect(manual.calls[0].payload).toMatchObject({ paymentMethod: "pix", source: "manual" });
+    expect(manual.calls[0].payload).not.toHaveProperty("manualItems");
+    // A confirmação recebe as formas a escolher só quando a prévia pede.
+    const choosing = panel({}, { accounts: [{ accountId: ACCOUNT, suiteLabel: "Suíte 03", state: "pending", document: null,
+      preview: preview({ payment: { label: "Forma de pagamento não registrada" }, paymentChoice: { required: true, chosen: null, options: [{ method: "pix", label: "PIX" }, { method: "dinheiro", label: "Dinheiro" }] } }) }] });
+    expect(consumptionIssuePlan(choosing)).toMatchObject({ ready: true, paymentOptions: [{ method: "pix", label: "PIX" }, { method: "dinheiro", label: "Dinheiro" }] });
+    expect(consumptionIssuePlan(panel({}, { accounts: [{ accountId: ACCOUNT, suiteLabel: "Suíte 03", state: "pending", document: null, preview: preview() }] })))
+      .toMatchObject({ ready: true, paymentOptions: [] });
+  });
+
   it("conta que mudou depois da conferência: nada é enviado e a confirmação reabre com o valor novo", async () => {
     const changedPreview = { accounts: [{ accountId: ACCOUNT, suiteLabel: "Suíte 03", state: "pending", preview: preview({ amountCents: 4500, productsCents: 4500, itemsHash: "b".repeat(64) }), document: null }] };
     const net = fakeTransport({ loads: [panel({}, changedPreview)],
@@ -206,14 +223,11 @@ describe("o que a confirmação mostra", () => {
   it("hospedagem pronta: valor que vai sair, revisão e quem recebe", () => {
     const plan = lodgingIssuePlan(panel({ recipient: { document: "11222333000181", name: "Empresa Sintética Ltda", email: "" }, consumptionOutsideCents: 8450 }));
     expect(plan).toMatchObject({ ready: true, amountCents: 100000, revision: 0, consumptionOutsideCents: 8450, includesConsumption: false, recipient: { name: "Empresa Sintética Ltda" } });
-    // Enquanto a nota de consumo de verdade não está ligada, a nota de hospedagem leva o consumo junto.
-    expect(lodgingIssuePlan(panel({ scope: "total", amountCents: 108450 }))).toMatchObject({ ready: true, amountCents: 108450, includesConsumption: true });
-    // Rascunho gravado com o consumo junto antes de a nota de consumo ser ligada: a nota de agora sai sem o consumo do
-    // aplicativo, e a confirmação não pode dizer que ela leva o consumo da estadia.
-    expect(lodgingIssuePlan(panel({ scope: "total", amountCents: 100000, consumptionOutsideCents: 8450 })))
-      .toMatchObject({ ready: true, amountCents: 100000, consumptionOutsideCents: 8450, includesConsumption: false, carriesConsumption: false });
-    expect(lodgingIssuePlan(panel({ scope: "total", amountCents: 104000, consumptionOutsideCents: 8450, includesConsumption: true })))
-      .toMatchObject({ ready: true, includesConsumption: false, carriesConsumption: true });
+    // A nota que vai sair AGORA nunca leva consumo, com a nota de consumo ligada, em teste ou desligada, e mesmo com um
+    // rascunho ou recusa gravados no modelo antigo (scope "total", ou marcado como levando consumo).
+    for (const extra of [{ scope: "total" as const }, { scope: "total" as const, consumptionOutsideCents: 8450 }, { includesConsumption: true, consumptionOutsideCents: 8450 },
+      { scope: "total" as const, includesConsumption: true }])
+      expect(lodgingIssuePlan(panel(extra))).toMatchObject({ ready: true, amountCents: 100000, includesConsumption: false, carriesConsumption: false });
   });
 
   it("hospedagem pronta leva a composição do valor (hospedagem, extras e consumo dentro da nota) para a confirmação", () => {
@@ -224,15 +238,20 @@ describe("o que a confirmação mostra", () => {
     expect(lodgingIssuePlan(panel({ breakdown: { ...breakdown, extrasCents: 1 } }))).toMatchObject({ ready: true, breakdown: null });
   });
 
-  it("consumo incluído na nota de hospedagem: em teste, a conta liberada pelo servidor abre a confirmação como nota de teste", () => {
+  it("consumo que já saiu numa nota de hospedagem antiga: em teste, a conta liberada pelo servidor abre a confirmação como nota de teste", () => {
     const included = (environment: string, issue: boolean) => panel({ scope: "total" }, { environment, state: "included_in_lodging",
       accounts: [{ accountId: ACCOUNT, suiteLabel: "Suíte 03", state: "included_in_lodging", preview: preview({ environment }), document: null,
         actions: { issue, query: false, cancel: false, download: false } }] });
     expect(consumptionIssuePlan(included("homologation", true))).toMatchObject({ ready: true, test: true, amountCents: 3000 });
     const real = consumptionIssuePlan(included("production", true));
     expect(real.ready).toBe(false);
-    if (!real.ready) expect(real.message).toBe("O consumo desta reserva sai na nota de hospedagem. Não há nota de consumo a emitir.");
+    if (!real.ready) expect(real.message).toBe("Incluído na hospedagem (nota antiga): o consumo desta reserva já saiu na nota de hospedagem. Não há nota de consumo a emitir.");
     expect(consumptionIssuePlan(included("homologation", false)).ready).toBe(false);
+    // Consumo pendente com a nota de consumo em TESTE: a confirmação abre como nota de teste, se o servidor liberar.
+    const pending = panel({}, { environment: "homologation", state: "pending",
+      accounts: [{ accountId: ACCOUNT, suiteLabel: "Suíte 03", state: "pending", preview: preview({ environment: "homologation" }), document: null,
+        routeMessage: "A nota de consumo está em teste", actions: { issue: true, query: false, cancel: false, download: false } }] });
+    expect(consumptionIssuePlan(pending)).toMatchObject({ ready: true, test: true });
   });
 
   it("hospedagem: check-out, emissão desligada, falta de valor, falta de permissão e nota já existente impedem a confirmação", () => {

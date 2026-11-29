@@ -124,7 +124,7 @@ export type ReservationConsumptionNote = {
   includedInLodgingCount?: number;
   /** Contas com consumo ainda sem pagamento. */
   awaitingPaymentCount?: number;
-  /** Frase curta que explica o estado, quando há (ex.: "Consumo lançado sem os produtos. Informe os produtos para emitir a nota."). */
+  /** Frase curta que explica o estado, quando há (ex.: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo..."). */
   detail?: string;
 };
 export type ReservationNotesSummary = { lodging: ReservationLodgingNote; consumption: ReservationConsumptionNote };
@@ -495,8 +495,6 @@ export type NfcePreviewItem = {
   classification: NfceItemClassification | null;
   blocks: NfceBlock[];
 };
-/** Um produto informado na emissão de um consumo lançado à mão (escolhido da lista real do frigobar e do bar). */
-export type NfceManualItemInput = { category: ConsumptionCategory; productId: string; quantity: number; unitPriceCents: number };
 /** Formas de pagamento que a confirmação da emissão oferece quando a conta não tem forma registrada. */
 export type NfcePaymentOption = { method: string; label: string };
 export type NfceIssuePreview = {
@@ -509,7 +507,7 @@ export type NfceIssuePreview = {
    * com a escolhida, gravada só na nota. chosen = a forma já escolhida nesta prévia.
    */
   paymentChoice?: { required: true; options: NfcePaymentOption[]; chosen: string | null };
-  /** f) Consumo lançado à mão: faltam os produtos. A emissão pede os produtos (ação "Informar produtos"). */
+  /** f) Consumo lançado à mão sem os produtos gravados: não há nota até os produtos serem lançados pelo aplicativo de consumo. */
   manualItemsRequired?: boolean;
   /** Avisos que NÃO bloqueiam (ex.: "Conta antiga: confira antes de emitir"). */
   warnings?: string[];

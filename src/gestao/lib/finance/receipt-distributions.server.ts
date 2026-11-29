@@ -1,7 +1,7 @@
 import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { getStaysHospitalitySnapshot } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
-import { increasesOtaLodging, manualConsumptionChargeItems, staysChargeSnapshot, staysCollectionMode, type ConsumptionChargeItem, type DistributionInput, type DistributionState, type ImportedConsumptionEditInput, type ManualConsumptionInput, type StayCharge } from "./receipt-distributions";
+import { increasesOtaLodging, staysChargeSnapshot, staysCollectionMode, type ConsumptionChargeItem, type DistributionInput, type DistributionState, type ImportedConsumptionEditInput, type ManualConsumptionInput, type StayCharge } from "./receipt-distributions";
 import { getConsumptionAccount } from "@/gestao/lib/integrations/consumos/consumos-client.server";
 import { batchDisplayTitle } from "./ota-batch-policy";
 
@@ -210,29 +210,10 @@ export async function saveManualConsumption(reference: string, input: ManualCons
     target_property: property, target_charge: input.chargeId, expected_revision: input.expectedRevision,
     request_key: input.requestId, cancel_charge: input.cancel, actor_name: actor,
     snapshot: { reservation_external_id: reservation.externalId, reservation_reference: reservation.reference,
-      listing_name: listing.internalName, description: input.description, amount_cents: input.amountCents, competence_date: input.competenceDate,
-      // Produtos do lançamento, no formato dos itens da cobrança. A função do banco de hoje ainda NÃO grava este
-      // campo (ela só lê descrição, valor e competência): ver manualConsumptionItemsStored.
-      ...(input.items?.length ? { items: manualConsumptionChargeItems(input.items) } : {}) },
+      listing_name: listing.internalName, description: input.description, amount_cents: input.amountCents, competence_date: input.competenceDate },
   });
   if (error) fail(error);
   return data as string;
-}
-
-/**
- * Os produtos de um consumo lançado à mão ficaram gravados na cobrança (local_items)? Hoje a resposta é sempre
- * "não": save_manual_consumption não grava itens e o servidor só tem leitura em stay_charges. Enquanto o banco não
- * mudar, os produtos são informados na hora de emitir a nota de consumo (ação "Informar produtos") e vão só na nota.
- * null = não foi possível conferir.
- */
-export async function manualConsumptionItemsStored(chargeId: string): Promise<boolean | null> {
-  try {
-    const { client, property } = await context();
-    const { data, error } = await client.from("stay_charges").select("local_items").eq("property_id", property)
-      .eq("id", chargeId).eq("source", "manual").maybeSingle();
-    if (error || !data) return null;
-    return Array.isArray(data.local_items) && data.local_items.length > 0;
-  } catch { return null; }
 }
 
 /** Local corrections never write to the consumption app. The database RPC checks revision, scope, and distributed balance. */

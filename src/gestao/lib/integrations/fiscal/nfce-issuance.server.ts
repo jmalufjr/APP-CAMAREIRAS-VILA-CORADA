@@ -2,7 +2,7 @@ import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import { getManualConsumptionCharge, listImportedConsumptionCharges } from "@/gestao/lib/integrations/consumos/consumption-charge.server";
-import { listConsumptionProducts, readConsumptionBillVersion, readRawConsumptionBill, type ConsumptionProduct } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
+import { readConsumptionBillVersion, readRawConsumptionBill } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
 import { listConsumptionExclusions, listConsumptionReviews } from "@/gestao/lib/integrations/consumos/consumption-review.server";
 import { clearReservationMapResponseCache } from "@/gestao/lib/reservations/reservation-map-response-cache.server";
 import {
@@ -27,7 +27,7 @@ import type {
 import {
   FISCAL_ENV, NFCE_DEFAULTS, NFCE_DOCUMENT_COLUMNS, NFCE_NUMBER_TAKEN_CODES, fiscalDbErrorCode, nfceDocumentFromRow, productMapKey,
   type NfceBlock, type NfceDocumentRow, type NfceDocumentRowWithPayload, type NfceDocumentStatus, type NfceDocumentSummary,
-  type NfceEnvironment, type NfceIssuePreview, type NfceManualItemInput, type NfcePaymentOption, type NfceReserveSnapshot, type NfceServiceFeeMode, type NfceTransitionChanges,
+  type NfceEnvironment, type NfceIssuePreview, type NfcePaymentOption, type NfceReserveSnapshot, type NfceServiceFeeMode, type NfceTransitionChanges,
   type ProductMapEntry, type ReserveNfceDocumentArgs, type TransitionNfceDocumentArgs,
 } from "./notes-contract";
 import { getNfceDocumentPayload, listAcceptedTestQrVersions, listNfceDocuments, listProductMap, nfceReadEnvironment } from "./notes-read.server";
@@ -137,8 +137,6 @@ export type NfcePreviewOptions = {
   source?: "account" | "manual";
   /** d) Forma de pagamento escolhida na confirmação. Só vale quando a conta não tem forma registrada; vai gravada só na nota. */
   paymentMethod?: string | null;
-  /** f) Produtos informados para um consumo lançado à mão (lista real do frigobar e do bar). */
-  manualItems?: readonly NfceManualItemInput[] | null;
   /**
    * Quanto a nota só de hospedagem da reserva valeria hoje (diárias + extras), quando quem chama já leu. Só o
    * servidor informa (o painel da reserva); as rotas nunca aceitam este valor do navegador.
@@ -342,25 +340,13 @@ async function computePreview(accountInput: string, options: NfcePreviewOptions 
   return { preview, recheck };
 }
 
-/** f) Produtos informados na emissão viram linhas de nota: cada um tem de existir na lista real do frigobar e do bar. */
-function manualNfceLines(items: readonly NfceManualItemInput[], products: readonly ConsumptionProduct[]): RawNfceLine[] {
-  if (!Array.isArray(items) || !items.length || items.length > 200) throw new NfceError("INVALID_INPUT");
-  const byKey = new Map(products.map(product => [productMapKey(product.category, product.productId), product]));
-  return items.map(item => {
-    if (!item || typeof item !== "object" || (item.category !== "minibar" && item.category !== "pool_bar") || typeof item.productId !== "string" || !UUID.test(item.productId)
-      || !Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 100000
-      || !Number.isSafeInteger(item.unitPriceCents) || item.unitPriceCents < 1 || item.unitPriceCents > 100_000_000) throw new NfceError("INVALID_INPUT");
-    const product = byKey.get(productMapKey(item.category, item.productId.toLowerCase()));
-    if (!product) throw new NfceError("INVALID_INPUT", { text: "Um dos produtos informados não existe mais na lista do frigobar e do bar. Atualize a página e escolha de novo." });
-    return { category: item.category, productId: product.productId, description: product.name, quantity: item.quantity, unitPriceCents: item.unitPriceCents };
-  });
-}
-
 /**
  * f) Prévia da nota de consumo de um CONSUMO LANÇADO À MÃO na reserva (não há conta no aplicativo). A chave da nota é
- * a própria cobrança. Os produtos vêm da cobrança, quando gravados nela, ou do pedido de emissão (manualItems):
- * produto escolhido da lista real, quantidade e preço. A soma tem de fechar com o valor lançado. A forma de
- * pagamento é sempre pedida na confirmação. Nada aqui altera a reserva.
+ * a própria cobrança. Os produtos só valem quando estão GRAVADOS na cobrança (local_items), com a soma fechando com o
+ * valor lançado. Hoje o banco não grava produtos num lançamento à mão: a prévia fica pendente com a frase da regra
+ * (lançar os produtos pelo aplicativo de consumo, na conta da suíte). Produto digitado na hora de emitir NÃO é
+ * aceito: a nota tem de bater com o que está registrado. A forma de pagamento é sempre pedida na confirmação.
+ * Nada aqui altera a reserva.
  */
 async function computeManualPreview(chargeInput: string, options: NfcePreviewOptions): Promise<PreviewContext> {
   if (typeof chargeInput !== "string" || !UUID.test(chargeInput)) throw new NfceError("INVALID_INPUT");
@@ -379,13 +365,8 @@ async function computeManualPreview(chargeInput: string, options: NfcePreviewOpt
   if (charge.status !== "active")
     blocks.push({ code: "ACCOUNT_NOT_LINKED", message: "Este consumo foi cancelado na reserva. Não há nota a emitir.", href: reservationHref });
 
-  // Produtos: os informados agora têm preferência; sem eles, os gravados na cobrança (quando houver).
-  let lines: RawNfceLine[] | null;
-  if (options.manualItems) {
-    const products = await listConsumptionProducts();
-    if (products.state !== "ready") throw new NfceError("SOURCE_UNAVAILABLE");
-    lines = manualNfceLines(options.manualItems, products.products);
-  } else lines = itemizedConsumptionLines(charge.localItems, charge.amountCents);
+  // Produtos: só os gravados na cobrança.
+  const lines: RawNfceLine[] | null = itemizedConsumptionLines(charge.localItems, charge.amountCents);
   const manualItemsRequired = !lines;
   if (!lines) blocks.push({ code: "MANUAL_ITEMS_REQUIRED", message: CONSUMPTION_ROUTE_MESSAGES.manual_without_items!, href: reservationHref });
 
@@ -645,8 +626,6 @@ export type NfceIssueInput = {
    * lançado à mão). Fica gravada só na nota; a conta do aplicativo não é alterada. Com forma registrada, é ignorada.
    */
   paymentMethod?: string | null;
-  /** f) Produtos do consumo lançado à mão, informados na emissão (lista real do frigobar e do bar). */
-  manualItems?: readonly NfceManualItemInput[] | null;
 };
 
 /**
@@ -661,7 +640,8 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
     || (input.expectedItemsHash !== undefined && !/^[0-9a-f]{64}$/.test(input.expectedItemsHash))
     || (input.source !== undefined && input.source !== "account" && input.source !== "manual")
     || (input.paymentMethod !== undefined && input.paymentMethod !== null && typeof input.paymentMethod !== "string")
-    || (input.manualItems !== undefined && input.manualItems !== null && (!Array.isArray(input.manualItems) || input.source !== "manual"))) throw new NfceError("INVALID_INPUT");
+    // Produto digitado na hora de emitir não é aceito: a nota sai só com o que está registrado.
+    || (input as { manualItems?: unknown }).manualItems !== undefined) throw new NfceError("INVALID_INPUT");
   const accountId = input.accountId.toLowerCase();
   const requestId = input.requestId.toLowerCase();
   const cpfText = typeof input.consumerCpf === "string" ? input.consumerCpf.replace(/[.\-\s]/g, "") : "";
@@ -689,7 +669,7 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
 
   // Camada 2: conta relida ao vivo, com todos os bloqueios.
   const { preview, recheck } = await computePreview(accountId, { source: input.source ?? "account",
-    paymentMethod: input.paymentMethod ?? null, manualItems: input.manualItems ?? null });
+    paymentMethod: input.paymentMethod ?? null });
   if (!preview.canIssue) {
     const blocks = [...preview.blocks, ...preview.items.flatMap(item => item.blocks)];
     const code = blocks[0]?.code === "ALREADY_ISSUED" ? "ALREADY_ISSUED" : blocks[0]?.code === "IN_PROGRESS" ? "IN_PROGRESS"
