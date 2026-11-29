@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import type { AccountantCatalogProduct } from "./nfce-accountant-catalog";
+import { nfcePaymentForMethod } from "./nfce/payments";
 import type { NfceItemInput, NfcePaymentInput, NfceSealedItem } from "./nfce/types";
 import {
   productMapKey,
@@ -108,17 +109,12 @@ export function allocateServiceFee(items: readonly { category: ConsumptionCatego
   return shares;
 }
 
-const PAYMENTS: Record<string, { label: string; tPag: string; tpIntegra?: "2" }> = {
-  dinheiro: { label: "Dinheiro", tPag: "01" },
-  cartao_credito: { label: "Cartão de crédito", tPag: "03", tpIntegra: "2" },
-  cartao_debito: { label: "Cartão de débito", tPag: "04", tpIntegra: "2" },
-  boleto: { label: "Boleto", tPag: "15" },
-  pix: { label: "PIX", tPag: "17", tpIntegra: "2" },
-  transferencia_bancaria: { label: "Transferência bancária", tPag: "18" },
-};
-/** Forma de pagamento da conta -> meio de pagamento da nota. Forma desconhecida não vira nota. */
+/**
+ * Forma de pagamento da conta -> meio de pagamento da nota. O mapa é o do núcleo da NFC-e (./nfce/payments), para
+ * a prévia, o hash e o XML usarem sempre o mesmo código. Forma desconhecida não vira nota.
+ */
 export function nfcePayment(method: string | null): { method: string | null; label: string; tPag: string | null; tpIntegra?: "2" } {
-  const known = method ? PAYMENTS[method] : undefined;
+  const known = nfcePaymentForMethod(method);
   if (!known) return { method, label: method ? "Forma de pagamento não reconhecida" : "Forma de pagamento não registrada", tPag: null };
   return { method, ...known };
 }

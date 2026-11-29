@@ -57,7 +57,7 @@ describe("NFC-e configuration fails closed", () => {
       "Falta escolher o ambiente da nota de consumo: teste ou produção (FISCAL_NFCE_ENVIRONMENT).",
       "Falta o CNPJ da empresa, ou ele está incorreto (FISCAL_CNPJ).",
       "Faltam os dados da empresa para a nota de consumo (FISCAL_NFCE_EMITTER_JSON).",
-      "A série da nota de consumo precisa ser um número de 1 a 999 (FISCAL_NFCE_SERIES).",
+      "A série da nota de consumo precisa ser um número de 1 a 889 (FISCAL_NFCE_SERIES).",
       "O tratamento da taxa de serviço precisa ser \"excluded\" ou \"voutro\" (FISCAL_NFCE_SERVICE_FEE_MODE).",
       "O endereço do QR Code da nota está em formato inválido (FISCAL_NFCE_URL_QR).",
       "A versão do QR Code precisa ser 2 ou 3 (FISCAL_NFCE_QR_VERSION).",
@@ -76,7 +76,7 @@ describe("NFC-e configuration fails closed", () => {
       "Dados da empresa: confira o código do município, com 7 números e começando por 24 (campo cMun de FISCAL_NFCE_EMITTER_JSON).",
       "Dados da empresa: confira o CEP, com 8 números (campo CEP de FISCAL_NFCE_EMITTER_JSON).",
       "Dados da empresa: confira a inscrição estadual (campo IE de FISCAL_NFCE_EMITTER_JSON).",
-      "Dados da empresa: confira o regime tributário, de 1 a 4 (campo CRT de FISCAL_NFCE_EMITTER_JSON).",
+      "Dados da empresa: o regime tributário precisa ser 1 (Simples Nacional) ou 4 (MEI) (campo CRT de FISCAL_NFCE_EMITTER_JSON).",
       "Dados da empresa: confira o telefone, só números (campo fone de FISCAL_NFCE_EMITTER_JSON).",
     ]);
   });

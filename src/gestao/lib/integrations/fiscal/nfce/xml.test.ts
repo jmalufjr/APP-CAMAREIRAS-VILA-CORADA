@@ -214,7 +214,7 @@ describe("XML da NFC-e (NF-e 4.00, modelo 65)", () => {
 
   it("mapeia a forma de pagamento para tPag e põe o grupo card (tpIntegra=2) em cartão e PIX", () => {
     expect(Object.fromEntries(Object.entries(NFCE_PAYMENT_BY_METHOD).map(([method, value]) => [method, value.tPag]))).toEqual({
-      pix: "17", cartao_credito: "03", cartao_debito: "04", dinheiro: "01", boleto: "15", transferencia_bancaria: "16" });
+      pix: "17", cartao_credito: "03", cartao_debito: "04", dinheiro: "01", boleto: "15", transferencia_bancaria: "18" });
     expect(nfcePaymentForMethod("cheque")).toBeNull();
     expect(nfcePaymentForMethod(null)).toBeNull();
     expect(nfcePaymentForMethod("toString")).toBeNull();
@@ -275,7 +275,7 @@ describe("XML da NFC-e (NF-e 4.00, modelo 65)", () => {
 
   it("valida o cadastro do emitente com mensagens claras e só emite pelo RN", () => {
     expect(nfceEmitterProblems(syntheticEmitter)).toEqual([]);
-    expect(nfceEmitterProblems({ ...syntheticEmitter, fone: "8432460000" })).toEqual([]);
+    expect(nfceEmitterProblems({ ...syntheticEmitter, fone: "8430000000" })).toEqual([]);
     expect(nfceEmitterProblems(null)).toHaveLength(1);
     const problems = nfceEmitterProblems({ cnpj: "123", xNome: "", xFant: "x".repeat(61), xLgr: "Rua", nro: "1", xBairro: "Centro", cMun: "3550308", xMun: "Cidade", UF: "SP", CEP: "59178-000", IE: "isento", CRT: "3", fone: "abc" });
     expect(problems).toHaveLength(9);
@@ -286,7 +286,7 @@ describe("XML da NFC-e (NF-e 4.00, modelo 65)", () => {
     for (const changed of [{ UF: "SP" }, { cMun: "3550308" }, { cnpj: "11222333000180" }, { CEP: "5917800" }, { IE: "" }, { CRT: "3" }, { xNome: "" }]) {
       expect(() => buildNfceXml(buildInput({ emitter: { ...syntheticEmitter, ...changed } })), JSON.stringify(changed)).toThrow("NFCE_EMITTER_INVALID");
     }
-    expect(buildNfceXml(buildInput({ emitter: { ...syntheticEmitter, fone: "8432460000" } })).xml).toContain("<xPais>BRASIL</xPais><fone>8432460000</fone></enderEmit>");
+    expect(buildNfceXml(buildInput({ emitter: { ...syntheticEmitter, fone: "8430000000" } })).xml).toContain("<xPais>BRASIL</xPais><fone>8430000000</fone></enderEmit>");
   });
 
   it("recusa série, número, cNF, ambiente e endereços fora do aceito, antes de montar qualquer coisa", () => {

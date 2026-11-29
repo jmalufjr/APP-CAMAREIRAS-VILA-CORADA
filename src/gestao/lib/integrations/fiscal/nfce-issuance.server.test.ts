@@ -20,7 +20,7 @@ const state = vi.hoisted(() => ({
   clearMap: vi.fn(),
   core: {
     buildNfceXml: vi.fn(), signNfceXml: vi.fn(), buildQrCodeUrl: vi.fn(), appendSupplement: vi.fn(), authorizeNfce: vi.fn(),
-    queryNfceProtocol: vi.fn(), nfceServiceStatus: vi.fn(), buildCancelEvent: vi.fn(), sendCancelEvent: vi.fn(), buildNfeProc: vi.fn(),
+    queryNfceProtocol: vi.fn(), nfceServiceStatus: vi.fn(), buildCancelEvent: vi.fn(), signCancelEvent: vi.fn(), sendCancelEvent: vi.fn(), buildNfeProc: vi.fn(),
     renderDanfeNfcePdf: vi.fn(),
   },
   clock: 0,
@@ -236,6 +236,7 @@ beforeEach(() => {
   state.core.buildNfeProc.mockImplementation((signedXml: string, protocol: string) => `<nfeProc>${signedXml}${protocol}</nfeProc>`);
   state.core.authorizeNfce.mockImplementation(async (signedXml: string) => authorized(Number(/<nNF>(\d+)<\/nNF>/.exec(signedXml)![1])));
   state.core.buildCancelEvent.mockImplementation((input: { accessKey: string }) => ({ xml: `<evento>${input.accessKey}</evento>`, eventId: `ID110111${input.accessKey}01` }));
+  state.core.signCancelEvent.mockImplementation((xml: string) => xml.replace("</evento>", "<Signature>synthetic</Signature></evento>"));
   state.core.renderDanfeNfcePdf.mockResolvedValue(new Uint8Array([37, 80, 68, 70]));
   clearNfceServiceStatusCache();
   const emitter = { xNome: "EMPRESA SINTETICA LTDA", xFant: "Pousada Sintética", xLgr: "Rua Sintética", nro: "100", xBairro: "Centro",
@@ -652,8 +653,10 @@ describe("NFC-e cancellation, files and service probe", () => {
 
   it("cancels an issued note by event, recording the request before sending it", async () => {
     await issue();
-    state.core.sendCancelEvent.mockImplementation(async () => {
-      expect(sealed().cancellation).toMatchObject({ reason: REASON, eventXml: `<evento>${keyFor(1)}</evento>` });
+    state.core.sendCancelEvent.mockImplementation(async (eventXml: string) => {
+      // o evento ASSINADO é gravado antes do envio, e é exatamente ele que segue para a SEFAZ
+      expect(eventXml).toBe(`<evento>${keyFor(1)}<Signature>synthetic</Signature></evento>`);
+      expect(sealed().cancellation).toMatchObject({ reason: REASON, eventXml });
       expect(doc()).toMatchObject({ status: "issued", revision: 4 });
       return { outcome: "cancelled", statusCode: "135", message: "Evento registrado e vinculado a NF-e", protocol: "124260000000099",
         registeredAt: "2026-11-20T09:20:00-03:00", procEventoXml: "<procEventoNFe>synthetic</procEventoNFe>", responseXml: "<retEnvEvento>135</retEnvEvento>" };

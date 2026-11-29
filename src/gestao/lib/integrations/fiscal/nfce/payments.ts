@@ -2,7 +2,8 @@ import type { NfcePaymentInput } from "./types";
 
 /**
  * Forma de pagamento da conta (public.room_bills.payment_method) -> tPag da NF-e 4.00.
- * Decisão do projeto: pix 17, crédito 03, débito 04, dinheiro 01, boleto 15, transferência 16.
+ * Mapa único do sistema (o serviço de emissão usa este mesmo): pix 17, crédito 03, débito 04, dinheiro 01,
+ * boleto 15, transferência 18 (na tabela da NF-e, 16 é "Depósito bancário" e 18 é "Transferência bancária").
  *
  * Cartão e PIX levam o grupo <card> com tpIntegra=2 (pagamento NÃO integrado ao sistema: a maquininha e o
  * PIX não conversam com este sistema), que dispensa CNPJ da credenciadora, bandeira e autorização. A regra
@@ -17,7 +18,7 @@ export const NFCE_PAYMENT_BY_METHOD: Record<NfcePaymentMethod, { tPag: string; l
   cartao_debito: { tPag: "04", label: "Cartão de débito", tpIntegra: "2" },
   dinheiro: { tPag: "01", label: "Dinheiro" },
   boleto: { tPag: "15", label: "Boleto bancário" },
-  transferencia_bancaria: { tPag: "16", label: "Transferência bancária" },
+  transferencia_bancaria: { tPag: "18", label: "Transferência bancária" },
 };
 
 /** null quando a forma de pagamento não tem tPag definido: quem chama bloqueia a nota. */

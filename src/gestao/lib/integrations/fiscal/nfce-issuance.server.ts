@@ -279,6 +279,11 @@ async function resolveByQuery(db: Db, property: string, core: NfceCore, certific
     catch (error) { throw new NfceError(dbCode(error) === "NFCE_CHANGED" ? "NFCE_CHANGED" : "FISCAL_UNAVAILABLE", { document: current }); }
   };
   const sameKey = (key: string) => key === document.accessKey;
+  // O núcleo recusa montar o documento de guarda quando o protocolo não confere com a nota gravada (chave, ambiente
+  // ou resumo da assinatura): nesse caso nada muda e a pessoa vê que é preciso conferir, em vez de um erro genérico.
+  const proc = (signedXml: string, protNFeXml: string) => {
+    try { return core.buildNfeProc(signedXml, protNFeXml); } catch { throw new NfceError("NFCE_INCONSISTENT", { document }); }
+  };
 
   if (document.status === "rejected") {
     if (result.outcome === "absent") return document.numberReleased || NUMBER_TAKEN_CODES.has(document.rejectionCode ?? "") ? document
@@ -301,12 +306,12 @@ async function resolveByQuery(db: Db, property: string, core: NfceCore, certific
   }
   // submitting (já transmitida) ou unknown
   if (result.outcome === "authorized" && sameKey(result.accessKey) && /^\d{15}$/.test(result.protocol)) {
-    next.nfeProcXml = core.buildNfeProc(payload.signedXml, result.protNFeXml);
+    next.nfeProcXml = proc(payload.signedXml, result.protNFeXml);
     return apply(document, "issued", { protocol: result.protocol, issued_at: isoInstant(result.receivedAt), sealed_payload: seal(next) });
   }
   if (result.outcome === "cancelled" && sameKey(result.accessKey) && result.protocol && /^\d{15}$/.test(result.protocol) && result.protNFeXml) {
     // Autorizada e depois cancelada fora do sistema: registra as duas etapas, na ordem.
-    next.nfeProcXml = core.buildNfeProc(payload.signedXml, result.protNFeXml);
+    next.nfeProcXml = proc(payload.signedXml, result.protNFeXml);
     const issued = await apply(document, "issued", { protocol: result.protocol, issued_at: isoInstant(result.receivedAt), sealed_payload: seal(next) });
     next.cancellation = { reason: "Cancelamento registrado fora do sistema", procEventoXml: result.cancellation.procEventoXml,
       protocol: result.cancellation.protocol, registeredAt: result.cancellation.registeredAt };
@@ -570,19 +575,22 @@ export async function cancelNfce(id: string, reasonInput: string, actor: string)
   const certificate = certificateOrThrow();
   try {
     const core = await loadNfceCore();
-    let event: { xml: string; eventId: string };
+    let signedEvent: string;
     try {
-      event = core.buildCancelEvent({ environment: document.environment, cnpj: certificate.cnpj, accessKey: document.accessKey,
+      const event = core.buildCancelEvent({ environment: document.environment, cnpj: certificate.cnpj, accessKey: document.accessKey,
         protocol: document.protocol, reason, occurredAt: new Date() });
+      // Assinado aqui para o que fica gravado ser exatamente o que vai para a SEFAZ.
+      signedEvent = core.signCancelEvent(event.xml, certificate);
+      if (!/<Signature[\s>]/.test(signedEvent) || !signedEvent.includes(document.accessKey)) throw new Error("NFCE_EVENT_INVALID");
     } catch { throw new NfceError("PREPARATION_FAILED", { document }); }
-    // O pedido de cancelamento é gravado ANTES do envio; só quem vence a troca de revisão envia.
-    payload.cancellation = { reason, eventXml: event.xml };
+    // O pedido de cancelamento (evento assinado) é gravado ANTES do envio; só quem vence a troca de revisão envia.
+    payload.cancellation = { reason, eventXml: signedEvent };
     let claimed: NfceDocumentSummary;
     try { claimed = nfceDocumentFromRow(await transition(db, property, document, "issued", { sealed_payload: sealNfcePayload(payload, identity) }, actor)); }
     catch (error) { throw new NfceError(dbCode(error) === "NFCE_CHANGED" ? "NFCE_CHANGED" : "FISCAL_UNAVAILABLE", { document }); }
 
     let result: Awaited<ReturnType<NfceCore["sendCancelEvent"]>>;
-    try { result = await core.sendCancelEvent(event.xml, certificate, document.environment); }
+    try { result = await core.sendCancelEvent(signedEvent, certificate, document.environment); }
     catch { result = { outcome: "unknown", reason: "network", statusCode: null, message: null, responseXml: null }; }
     payload.cancellation = { ...payload.cancellation, responseXml: result.responseXml };
     if (result.outcome === "cancelled") {

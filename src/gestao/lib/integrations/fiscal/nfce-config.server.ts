@@ -1,6 +1,7 @@
 import "server-only";
 import { isValidCnpj } from "./fiscal-company.server";
 import type { NfceCertificate, NfceConfiguration, NfceEmitter, NfceQrConfig } from "./nfce/types";
+import { nfceEmitterProblems } from "./nfce/xml";
 import { FISCAL_ENV, NFCE_DEFAULTS, type NfceEnvironment, type NfceServiceFeeMode } from "./notes-contract";
 
 /**
@@ -61,11 +62,17 @@ export function parseNfceEmitter(json: string | undefined, cnpj: string): { emit
   const IE = digits(raw.IE);
   if (!/^\d{2,14}$/.test(IE)) problems.push(`Dados da empresa: confira a inscrição estadual (campo IE de ${name}).`);
   const CRT = clean(typeof raw.CRT === "number" ? String(raw.CRT) : raw.CRT);
-  if (!/^[1-4]$/.test(CRT)) problems.push(`Dados da empresa: confira o regime tributário, de 1 a 4 (campo CRT de ${name}).`);
+  // O núcleo da NFC-e só monta os grupos de imposto do Simples Nacional (1) e do MEI (4).
+  if (CRT !== "1" && CRT !== "4") problems.push(`Dados da empresa: o regime tributário precisa ser 1 (Simples Nacional) ou 4 (MEI) (campo CRT de ${name}).`);
   const fone = raw.fone === undefined || raw.fone === null || raw.fone === "" ? undefined : digits(raw.fone);
   if (fone !== undefined && !/^\d{6,14}$/.test(fone)) problems.push(`Dados da empresa: confira o telefone, só números (campo fone de ${name}).`);
   if (problems.length) return { emitter: null, problems };
-  return { emitter: { cnpj, xNome, xFant, xLgr, nro, xBairro, cMun, xMun, UF, CEP, IE, CRT, ...(fone ? { fone } : {}) }, problems };
+  const emitter: NfceEmitter = { cnpj, xNome, xFant, xLgr, nro, xBairro, cMun, xMun, UF, CEP, IE, CRT, ...(fone ? { fone } : {}) };
+  // Última conferência com as MESMAS regras de quem monta a nota: o que passa aqui não pode falhar só na hora de emitir.
+  // (O CNPJ é conferido à parte, por quem chama.)
+  const remaining = nfceEmitterProblems(emitter).filter(problem => !problem.startsWith("CNPJ"));
+  if (remaining.length) return { emitter: null, problems: remaining.map(problem => `Dados da empresa: ${problem} (${name})`) };
+  return { emitter, problems };
 }
 
 /** Código do QR (CSC) do ambiente pedido: nome com sufixo do ambiente; depois os nomes antigos; por fim o nome sem sufixo. */
@@ -108,8 +115,9 @@ export function readNfceConfiguration(env: Env = process.env): NfceConfiguration
 
   const seriesText = env[FISCAL_ENV.nfceSeries]?.trim() || String(NFCE_DEFAULTS.series);
   const series = Number(seriesText);
-  if (!/^\d{1,3}$/.test(seriesText) || series < 1 || series > 999)
-    problems.push(`A série da nota de consumo precisa ser um número de 1 a 999 (${FISCAL_ENV.nfceSeries}).`);
+  // De 890 a 999 a série é reservada e a SEFAZ recusa.
+  if (!/^\d{1,3}$/.test(seriesText) || series < 1 || series > 889)
+    problems.push(`A série da nota de consumo precisa ser um número de 1 a 889 (${FISCAL_ENV.nfceSeries}).`);
 
   const feeText = env[FISCAL_ENV.nfceServiceFeeMode]?.trim();
   const serviceFeeMode = (feeText || NFCE_DEFAULTS.serviceFeeMode) as NfceServiceFeeMode;
