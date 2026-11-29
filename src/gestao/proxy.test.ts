@@ -32,22 +32,36 @@ vi.mock("@supabase/ssr", () => ({
   },
 }));
 
-import { createSessionToken, getSessionIdentity, JOAO_SESSION_TTL_SECONDS, SESSION_COOKIE, type SessionIdentity } from "./lib/auth/session-auth.server";
+import { createSessionToken, getSessionIdentity, JOAO_SESSION_TTL_SECONDS, SESSION_COOKIE, supabaseSessionBinding, type SessionIdentity } from "./lib/auth/session-auth.server";
 import * as appAccess from "./lib/auth/app-access";
 import { gestaoProxy } from "./proxy";
 
 const ORIGIN = "https://production.example.test";
 const SECRET = "synthetic-session-secret";
 
-/** `path` é o caminho INTERNO da área; o pedido sai com o prefixo real /gestao */
-function request(path: string, token?: string, method = "GET") {
-  return new NextRequest(`${ORIGIN}/gestao${path === "/" ? "" : path}`, {
-    headers: token ? { cookie: `${SESSION_COOKIE}=${token}` } : {}, method,
-  });
+/** cookie de sessão do sistema principal (Supabase) SINTÉTICO que acompanha os pedidos dos testes */
+const SB_COOKIE = "sb-synthetic-auth-token";
+const SB_ADMIN = "sessao-sintetica-do-admin";
+const bindingOf = (sb: string) => supabaseSessionBinding(sb.split("; ").map((part) => {
+  const at = part.indexOf("=");
+  return { name: part.slice(0, at), value: part.slice(at + 1) };
+}), SECRET)!;
+const cookieHeader = (token?: string, sb: string | null = `${SB_COOKIE}=${SB_ADMIN}`) =>
+  [sb, token ? `${SESSION_COOKIE}=${token}` : null].filter(Boolean).join("; ");
+
+/**
+ * `path` é o caminho INTERNO da área; o pedido sai com o prefixo real /gestao.
+ * `sb`: cookies do sistema principal no pedido ("nome=valor; ..."); null = navegador sem sessão principal.
+ */
+function request(path: string, token?: string, method = "GET", sb: string | null = `${SB_COOKIE}=${SB_ADMIN}`) {
+  const cookie = cookieHeader(token, sb);
+  return new NextRequest(`${ORIGIN}/gestao${path === "/" ? "" : path}`, { headers: cookie ? { cookie } : {}, method });
 }
 /** cookie da área com a marca "emitido pela sessão principal" (o único tipo que o proxy aceita) */
 function areaToken(identity: Partial<SessionIdentity> = {}, nowMs = Date.now(), ttl = JOAO_SESSION_TTL_SECONDS) {
-  return createSessionToken(SECRET, { username: "joao:admin@example.test", pageAccess: appAccess.allPageKeys, joao: true, ...identity }, nowMs, ttl);
+  return createSessionToken(SECRET, {
+    username: "joao:admin@example.test", pageAccess: appAccess.allPageKeys, joao: true, binding: bindingOf(`${SB_COOKIE}=${SB_ADMIN}`), ...identity,
+  }, nowMs, ttl);
 }
 function loginAs(kind: "admin" | "camareira" | "inativo" | "sem-perfil" | "ninguem") {
   joao.user = kind === "ninguem" ? null : { id: "00000000-0000-4000-8000-000000000001", email: "Admin@Example.test" };
@@ -93,7 +107,9 @@ describe("proxy da área /gestao: entrada pela sessão do sistema principal", ()
       expect(cookie?.sameSite).toBe("strict");
       expect(cookie?.path).toBe("/gestao");
       const identity = getSessionIdentity(cookie?.value, SECRET);
-      expect(identity).toEqual({ username: "joao:admin@example.test", pageAccess: appAccess.allPageKeys, joao: true });
+      expect(identity).toEqual({
+        username: "joao:admin@example.test", pageAccess: appAccess.allPageKeys, joao: true, binding: bindingOf(`${SB_COOKIE}=${SB_ADMIN}`),
+      });
       // vence em 15 min: um segundo depois disso já não vale
       expect(getSessionIdentity(cookie?.value, SECRET, process.env, Date.now() + 14 * 60 * 1000)).not.toBeNull();
       expect(getSessionIdentity(cookie?.value, SECRET, process.env, Date.now() + 15 * 60 * 1000 + 1000)).toBeNull();
@@ -199,6 +215,14 @@ describe("proxy da área /gestao: entrada pela sessão do sistema principal", ()
     expectRefreshed(ok);
     // o token renovado também segue no pedido, para a página central ler a sessão já atualizada
     expect(ok.headers.get("x-middleware-request-cookie")).toContain("sb-synthetic-auth-token=renovado");
+    // o cookie da área fica preso ao token JÁ renovado (o que o navegador terá depois desta resposta)
+    const emitido = ok.cookies.get(SESSION_COOKIE)!.value;
+    expect(getSessionIdentity(emitido, SECRET)?.binding).toBe(bindingOf("sb-synthetic-auth-token=renovado"));
+    joao.refreshed = [];
+    const antes = joao.getUserCalls;
+    expect((await gestaoProxy(request("/reservas", emitido, "GET", "sb-synthetic-auth-token=renovado"))).status).toBe(200);
+    expect(joao.getUserCalls).toBe(antes);
+    joao.refreshed = [{ name: "sb-synthetic-auth-token", value: "renovado", options: { path: "/", maxAge: 3600 } }];
     const semPermissao = await gestaoProxy(request("/hospedagem/receita"));
     expect(semPermissao.status).toBe(303);
     expectRefreshed(semPermissao);
@@ -252,7 +276,7 @@ describe("proxy da área /gestao: entrada pela sessão do sistema principal", ()
 
   it("endereço codificado com %XX passa pelo mesmo controle: sem sessão não abre página nem API", async () => {
     const encoded = (path: string, token?: string) => new NextRequest(`${ORIGIN}${path}`, {
-      headers: token ? { cookie: `${SESSION_COOKIE}=${token}`, "x-vila-real-data-authorized": "1" } : { "x-vila-real-data-authorized": "1" },
+      headers: { cookie: cookieHeader(token), "x-vila-real-data-authorized": "1" },
     });
     for (const path of ["/%67estao/reservas", "/gestao%2Freservas", "/gest%61o/fiscal/notas", "/gestao/%72eservas"]) {
       const page = await gestaoProxy(encoded(path));
@@ -272,6 +296,106 @@ describe("proxy da área /gestao: entrada pela sessão do sistema principal", ()
     expect((await gestaoProxy(encoded("/gestao/%61pi/auth/login"))).status).toBe(404);
     vi.stubEnv("GESTAO_ENABLED", "false");
     expect((await gestaoProxy(encoded("/%67estao/reservas"))).status).toBe(404);
+  });
+
+  it("saiu do sistema principal: o cookie da área ainda dentro dos 15 min deixa de valer na hora", async () => {
+    loginAs("ninguem");
+    const token = areaToken();
+    // o "Sair" do sistema principal apaga os cookies sb-*; o da área (path /gestao) continua no navegador
+    for (const sb of [null, `${SB_COOKIE}=`, "sb-synthetic-auth-token-code-verifier=qualquer"]) {
+      const page = await gestaoProxy(request("/financeiro/contas", token, "GET", sb));
+      expect(page.status).toBe(307);
+      expect(page.headers.get("location")).toBe(`${ORIGIN}/login`);
+      expect(page.cookies.get(SESSION_COOKIE)).toBeUndefined();
+      expect((await gestaoProxy(request("/api/financeiro/contas", token, "POST", sb))).status).toBe(401);
+    }
+    expect(joao.getUserCalls).toBe(6);
+  });
+
+  it("troca de usuário no mesmo navegador: camareira ou gerente NÃO herda a Gestão do administrador", async () => {
+    const doAdmin = areaToken();
+    for (const kind of ["camareira", "inativo", "sem-perfil"] as const) {
+      loginAs(kind);
+      const outraSessao = `${SB_COOKIE}=sessao-de-outra-pessoa`;
+      const page = await gestaoProxy(request("/financeiro/contas", doAdmin, "GET", outraSessao));
+      expect(page.status).toBe(303);
+      expect(page.headers.get("location")).toBe(`${ORIGIN}/`);
+      expect(page.cookies.get(SESSION_COOKIE)).toBeUndefined();
+      const gravar = await gestaoProxy(request("/api/financeiro/contas", doAdmin, "POST", outraSessao));
+      expect(gravar.status).toBe(403);
+      expect(gravar.cookies.get(SESSION_COOKIE)).toBeUndefined();
+    }
+    expect(joao.getUserCalls).toBe(6);
+  });
+
+  it("troca de usuário para OUTRO administrador: o cookie é refeito com o nome de quem está logado agora", async () => {
+    joao.user = { id: "00000000-0000-4000-8000-000000000002", email: "segundo@example.test" };
+    joao.profile = { role: "admin", active: true };
+    const outraSessao = `${SB_COOKIE}=sessao-do-segundo-admin`;
+    const response = await gestaoProxy(request("/api/financeiro/contas", areaToken(), "POST", outraSessao));
+    expect(response.status).toBe(200);
+    const novo = getSessionIdentity(response.cookies.get(SESSION_COOKIE)?.value, SECRET);
+    expect(novo?.username).toBe("joao:segundo@example.test");
+    expect(novo?.binding).toBe(bindingOf(outraSessao));
+    // a rota (auditoria) recebe o cookie novo, não o do administrador anterior
+    expect(forwardedAreaCookie(response)).toBe(response.cookies.get(SESSION_COOKIE)?.value);
+  });
+
+  it("sessão principal em pedaços (.0, .1): qualquer pedaço diferente invalida; a ordem dos cookies não importa", async () => {
+    loginAs("ninguem");
+    const pedacos = `${SB_COOKIE}.0=parte-a; ${SB_COOKIE}.1=parte-b`;
+    const token = areaToken({ binding: bindingOf(pedacos) });
+    expect((await gestaoProxy(request("/reservas", token, "GET", pedacos))).status).toBe(200);
+    expect((await gestaoProxy(request("/reservas", token, "GET", `${SB_COOKIE}.1=parte-b; ${SB_COOKIE}.0=parte-a`))).status).toBe(200);
+    expect(joao.clients).toBe(0);
+    expect((await gestaoProxy(request("/reservas", token, "GET", `${SB_COOKIE}.0=parte-a; ${SB_COOKIE}.1=outra`))).status).toBe(307);
+    expect((await gestaoProxy(request("/reservas", token, "GET", `${SB_COOKIE}.0=parte-a`))).status).toBe(307);
+  });
+
+  it("cookie com a marca mas sem o vínculo (emitido pela versão anterior) não vale: confere a sessão principal", async () => {
+    const semVinculo = createSessionToken(SECRET, { username: "joao:admin@example.test", pageAccess: appAccess.allPageKeys, joao: true }, Date.now(), JOAO_SESSION_TTL_SECONDS);
+    loginAs("ninguem");
+    expect((await gestaoProxy(request("/reservas", semVinculo))).status).toBe(307);
+    loginAs("admin");
+    const response = await gestaoProxy(request("/reservas", semVinculo));
+    expect(response.status).toBe(200);
+    expect(getSessionIdentity(response.cookies.get(SESSION_COOKIE)?.value, SECRET)?.binding).toBe(bindingOf(`${SB_COOKIE}=${SB_ADMIN}`));
+  });
+
+  it("vínculo calculado com outro segredo não serve", async () => {
+    loginAs("ninguem");
+    const forjado = areaToken({ binding: supabaseSessionBinding([{ name: SB_COOKIE, value: SB_ADMIN }], "outro-segredo")! });
+    expect((await gestaoProxy(request("/reservas", forjado))).status).toBe(307);
+  });
+
+  it("administrador confirmado mas sem cookie de sessão principal no pedido: não emite cookie (404)", async () => {
+    loginAs("admin");
+    const response = await gestaoProxy(request("/reservas", undefined, "GET", null));
+    expect(response.status).toBe(404);
+    expect(response.cookies.get(SESSION_COOKIE)).toBeUndefined();
+  });
+
+  it("endereço com barra codificada (%2F) não usa as liberações sem sessão", async () => {
+    vi.stubEnv("CRON_SECRET", "synthetic-cron-secret");
+    loginAs("ninguem");
+    const raw = (path: string, init: ConstructorParameters<typeof NextRequest>[1] = {}) => new NextRequest(`${ORIGIN}${path}`, init);
+    for (const method of ["GET", "POST"]) {
+      expect((await gestaoProxy(raw("/gestao/api%2Fauth%2Flogout", { method }))).status).toBe(401);
+      expect((await gestaoProxy(raw("/gestao/api/auth%2flogout", { method }))).status).toBe(401);
+    }
+    for (const path of ["/gestao/banks%2Fbanco-do-brasil-logo.svg", "/gestao%2Ficon.svg", "/gestao/ota%2fdecolar.svg", "/gestao/banks%5Cbanco-do-brasil-logo.svg"]) {
+      expect((await gestaoProxy(raw(path))).status).toBe(307);
+    }
+    const cron = await gestaoProxy(raw("/gestao/api%2Ffiscal%2Fsync", { headers: { authorization: "Bearer synthetic-cron-secret" } }));
+    expect(cron.status).toBe(401);
+    expect(joao.getUserCalls).toBe(9);
+    // escritos com barras de verdade continuam liberados, sem consultar o sistema principal
+    expect((await gestaoProxy(raw("/gestao/api/auth/logout", { method: "POST" }))).status).toBe(200);
+    expect((await gestaoProxy(raw("/gestao/icon.svg"))).status).toBe(200);
+    expect((await gestaoProxy(raw("/gestao/api/fiscal/sync", { headers: { authorization: "Bearer synthetic-cron-secret" } }))).status).toBe(200);
+    expect(joao.getUserCalls).toBe(9);
+    // mesmo com sessão válida o endereço codificado não vira "voltar ao sistema": cai na regra geral de páginas (403)
+    expect((await gestaoProxy(raw("/gestao/api%2Fauth%2Flogout", { method: "POST", headers: { cookie: cookieHeader(areaToken()) } }))).status).toBe(403);
   });
 
   it("a raiz é a página central: abre para quem tem sessão, sem ciclo de redirecionamento", async () => {

@@ -2,8 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
-vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined }) }));
-vi.mock("@/gestao/lib/auth/session-auth.server", () => ({ SESSION_COOKIE: "session", getSessionIdentity: () => null }));
+vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined, getAll: () => [] }) }));
+vi.mock("@/gestao/lib/auth/session-auth.server", () => ({ getBoundSessionIdentity: () => null }));
 
 const { getDashboard, listAccounts, listRooms, listImported, listReviews, listExclusions, getStays, getGuestNames, getStoredNames } = vi.hoisted(() => ({ getDashboard: vi.fn(), listAccounts: vi.fn(), listRooms: vi.fn(), listImported: vi.fn(), listReviews: vi.fn(), listExclusions: vi.fn(), getStays: vi.fn(), getGuestNames: vi.fn(), getStoredNames: vi.fn() }));
 vi.mock("@/gestao/lib/integrations/consumos/consumption-dashboard-source.server", () => ({ getConsumptionDashboardSourceForPage: getDashboard }));

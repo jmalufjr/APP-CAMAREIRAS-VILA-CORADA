@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
-import { SESSION_COOKIE, getSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
+import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { type ConsumptionAccount } from "@/gestao/lib/integrations/consumos/consumos-client.server";
 import { getConsumptionDashboardSourceForPage } from "@/gestao/lib/integrations/consumos/consumption-dashboard-source.server";
 import { listImportedConsumptionCharges, type ImportedConsumptionCharge } from "@/gestao/lib/integrations/consumos/consumption-charge.server";
@@ -133,7 +133,7 @@ export default async function ConsumptionPage({ searchParams }: { searchParams: 
   const staysPromise = prefetchProduction ? getStaysHospitalitySnapshotForPage() : Promise.resolve(null);
   const [dashboard, requested, cookieStore] = await Promise.all([getConsumptionDashboardSourceForPage(), searchParams, cookies()]);
   const { result, rooms } = dashboard;
-  const readOnly = getSessionIdentity(cookieStore.get(SESSION_COOKIE)?.value, process.env.APP_SESSION_SECRET)?.readOnly === true;
+  const readOnly = getBoundSessionIdentity(cookieStore.getAll())?.readOnly === true;
   const isProduction = result.source === "production";
   const sourceName = isProduction ? "produção" : "homologação";
   const q = (requested.q ?? "").trim().slice(0, 60);

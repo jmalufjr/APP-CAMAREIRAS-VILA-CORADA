@@ -3,13 +3,15 @@ import "server-only";
 import type { NextRequest } from "next/server";
 import { canAccessPath } from "./app-access";
 import { stripGestaoPath } from "../base-path";
-import { SESSION_COOKIE, getSessionIdentity } from "./session-auth.server";
+import { getBoundSessionIdentity } from "./session-auth.server";
 
+// Segunda trava (a primeira e o proxy da area): so vale o cookie emitido pela sessao do sistema principal
+// e preso aos cookies dessa sessao. Cookie antigo do login proprio (8 h) ou de outro usuario devolve null.
 export function requestHasDirectorSession(request: NextRequest) {
-  const identity = getSessionIdentity(request.cookies.get(SESSION_COOKIE)?.value, process.env.APP_SESSION_SECRET);
+  const identity = requestSessionIdentity(request);
   return Boolean(identity && canAccessPath(identity.pageAccess, stripGestaoPath(request.nextUrl.pathname)));
 }
 
 export function requestSessionIdentity(request: NextRequest) {
-  return getSessionIdentity(request.cookies.get(SESSION_COOKIE)?.value, process.env.APP_SESSION_SECRET);
+  return getBoundSessionIdentity(request.cookies.getAll());
 }

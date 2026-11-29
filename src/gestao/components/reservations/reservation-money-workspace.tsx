@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { getSessionIdentity, SESSION_COOKIE } from "@/gestao/lib/auth/session-auth.server";
+import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { listReservationFinancialReceipts } from "@/gestao/lib/finance/financial-receipts.server";
 import { listFinancialAccountChoices } from "@/gestao/lib/finance/financial-accounts.server";
 import type { StayCharge } from "@/gestao/lib/finance/receipt-distributions";
@@ -20,7 +20,7 @@ export async function ReservationMoneyWorkspace({ reservation, charges, receivab
   financial: ReturnType<typeof reservationFinancialSnapshot>; paymentsAvailable: boolean;
   commissionStore: Awaited<ReturnType<typeof listReservationCommissions>>;
 }) {
-  const identity = getSessionIdentity((await cookies()).get(SESSION_COOKIE)?.value, process.env.APP_SESSION_SECRET);
+  const identity = getBoundSessionIdentity((await cookies()).getAll());
   const financialAccess = identity?.pageAccess.includes("financial_receipts") ?? false;
   const [receipts, accountStore] = financialAccess ? await Promise.all([listReservationFinancialReceipts(reservation.externalId), listFinancialAccountChoices()]) : [null, null];
   const { book, sourceBook, split, summary, stale, settlement, mode, ready, status, pricesAvailable, chargesAvailable } = financial;

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
-import { SESSION_COOKIE, getSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
+import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
 import { getFiscalOverview, type FiscalTab } from "@/gestao/lib/integrations/fiscal/fiscal-overview.server";
 import { adnCollectionConfigured, getInvoiceArchive } from "@/gestao/lib/integrations/fiscal/invoice-archive.server";
@@ -43,7 +43,7 @@ async function AdnNotes({ searchParams }: {searchParams:Promise<Search>}) {
   const result = await getFiscalOverview(tab, requestedPage, true);
   const configured=adnCollectionConfigured();
   const canSync = result.state === "ready" && configured
-    && await canStartFiscalSync(getSessionIdentity((await cookies()).get(SESSION_COOKIE)?.value, process.env.APP_SESSION_SECRET));
+    && await canStartFiscalSync(getBoundSessionIdentity((await cookies()).getAll()));
   const queryTab = (key: FiscalTab) => key === "received" ? "recebidas" : key === "events" ? "eventos" : "emitidas";
   return <>
     <section className={styles.notice}><div><h2>Distribuição nacional · consulta externa</h2><p>Esta consulta tem coleta própria. Emitir pela SEFIN não importa automaticamente documentos do ADN. O PDF das notas desta lista é preparado a partir do XML original arquivado, sem alterar a nota. NF-e e CT-e do SIEG ficam na aba Documentos.</p><p>{configured?"Busca automática diária e consulta adicional pelo administrador, em lotes.":"Coleta ADN não habilitada neste ambiente. A emissão de notas pela SEFIN é independente e não está bloqueada por isso."}</p></div></section>

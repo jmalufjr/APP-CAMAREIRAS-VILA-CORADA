@@ -5,7 +5,7 @@ import {
   REAL_DATA_AUTHORIZED_HEADER,
 } from "./lib/auth/real-data-access.server";
 import { allPageKeys, canAccessPath, firstAccessiblePath, isSharedAssetPath } from "./lib/auth/app-access";
-import { JOAO_SESSION_TTL_SECONDS, SESSION_COOKIE, createSessionToken, getSessionIdentity, type SessionIdentity } from "./lib/auth/session-auth.server";
+import { JOAO_SESSION_TTL_SECONDS, SESSION_COOKIE, createSessionToken, getBoundSessionIdentity, supabaseSessionBinding, type SessionIdentity } from "./lib/auth/session-auth.server";
 import { GESTAO_BASE, gestaoPath, stripGestaoPath } from "./lib/base-path";
 import { gestaoEnabled } from "./lib/flag";
 
@@ -25,13 +25,19 @@ const NO_STORE = { "Cache-Control": "private, no-store" } as const;
  * Qualquer erro interno responde 404, sem afetar enderecos fora de /gestao.
  *
  * A area NAO tem login proprio: entra quem esta logado no sistema principal como administrador ativo.
- * O cookie da area (vila_session) so e aceito quando traz a marca de "emitido pela sessao principal";
- * ele dura 15 min e, ao vencer, a sessao principal e conferida de novo. Assim, sair do sistema principal
- * encerra a area em no maximo 15 min. Cookies antigos do login proprio (8 h) sao ignorados.
+ * O cookie da area (vila_session) so e aceito quando traz a marca de "emitido pela sessao principal" E
+ * esta preso (resumo assinado) aos cookies de sessao do sistema principal presentes no pedido. Se a pessoa
+ * sair do sistema principal, ou outra pessoa entrar no mesmo navegador, o resumo deixa de bater e a sessao
+ * principal e conferida de novo NA HORA. O cookie dura 15 min; ao vencer, a sessao principal tambem e
+ * conferida de novo (pega o administrador desativado ou rebaixado). Cookies antigos do login proprio (8 h) sao ignorados.
  */
 export async function gestaoProxy(request: NextRequest): Promise<NextResponse> {
   try {
     const path = stripGestaoPath(request.nextUrl.pathname);
+    // stripGestaoPath desfaz %2F, mas o roteador do Next nao trata %2F como barra. As liberacoes SEM sessao
+    // abaixo (voltar ao sistema, arquivos compartilhados, rotas agendadas) so valem para o endereco escrito
+    // com barras de verdade; um endereco com barra codificada segue para a conferencia de sessao.
+    const literalPath = !/%(2f|5c)/i.test(request.nextUrl.pathname);
     if (!gestaoEnabled()) {
       // Area desligada: as rotas agendadas respondem 204 (o agendador nao registra falha); todo o resto, 404.
       if (request.method === "GET" && CRON_PATHS.includes(path)) return new NextResponse(null, { status: 204 });
@@ -46,12 +52,12 @@ export async function gestaoProxy(request: NextRequest): Promise<NextResponse> {
       return response;
     }
     // "Voltar ao sistema": so apaga o cookie da area e redireciona; nao precisa de sessao.
-    if (path === "/api/auth/logout" || isSharedAssetPath(path)) {
+    if (literalPath && (path === "/api/auth/logout" || isSharedAssetPath(path))) {
       return NextResponse.next({ headers: PROTECTED_HEADERS });
     }
     // Scheduled readers have no browser session. Each exact route checks the
     // same token again before accessing the fiscal archive, the consumption source or the OTA ledger.
-    if (CRON_PATHS.includes(path) && request.method === "GET"
+    if (literalPath && CRON_PATHS.includes(path) && request.method === "GET"
       && process.env.VERCEL_ENV === "production" && process.env.CRON_SECRET
       && request.headers.get("authorization") === `Bearer ${process.env.CRON_SECRET}`) {
       return NextResponse.next({ headers: PROTECTED_HEADERS });
@@ -59,8 +65,7 @@ export async function gestaoProxy(request: NextRequest): Promise<NextResponse> {
 
     const isApi = path.startsWith("/api/");
     const secret = process.env.APP_SESSION_SECRET;
-    const current = getSessionIdentity(request.cookies.get(SESSION_COOKIE)?.value, secret);
-    let identity: SessionIdentity | null = current?.joao === true ? current : null;
+    let identity: SessionIdentity | null = getBoundSessionIdentity(request.cookies.getAll(), secret);
     // Cookies que precisam voltar ao navegador em QUALQUER resposta daqui para baixo:
     // os do sistema principal (token renovado) e o da area, quando acabou de ser emitido.
     let finish = (response: NextResponse) => response;
@@ -84,7 +89,11 @@ export async function gestaoProxy(request: NextRequest): Promise<NextResponse> {
         return withJoaoCookies(NextResponse.redirect(new URL("/", request.url), 303));
       }
       if (!secret) throw new Error("APP_SESSION_SECRET ausente");
-      identity = { username: joao.username, pageAccess: allPageKeys, joao: true };
+      // Depois de readJoaoSession os cookies do pedido ja sao os renovados (se houve renovacao): o resumo
+      // e calculado sobre o que o navegador tera a partir desta resposta.
+      const binding = supabaseSessionBinding(request.cookies.getAll(), secret);
+      if (!binding) throw new Error("sessao principal sem cookie");
+      identity = { username: joao.username, pageAccess: allPageKeys, joao: true, binding };
       const token = createSessionToken(secret, identity, Date.now(), JOAO_SESSION_TTL_SECONDS);
       // Layout, paginas e rotas de API leem o cookie do PEDIDO: ele precisa seguir adiante ja neste pedido,
       // senao a primeira tela viria sem menu e a primeira chamada de API responderia 401.

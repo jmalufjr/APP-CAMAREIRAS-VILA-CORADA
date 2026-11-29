@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
-import { SESSION_COOKIE, getSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
+import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
 import { getInvoiceEditor, issuanceConfigured, listInvoices } from "@/gestao/lib/integrations/fiscal/invoice.server";
 import { invoiceCheckoutPassed, invoiceLabel } from "@/gestao/lib/integrations/fiscal/invoice";
@@ -22,7 +22,7 @@ async function SelectedInvoice({reference}:{reference:string}) {
   const editor = await getInvoiceEditor(reference).catch(()=>null);
   if (!editor) return <section className={styles.notice}>Não foi possível conferir todos os valores desta reserva. Nenhuma emissão foi iniciada. Atualize a página para tentar novamente.</section>;
   const {current,invoice,recipient,changed}=editor;
-  const identity=getSessionIdentity((await cookies()).get(SESSION_COOKIE)?.value,process.env.APP_SESSION_SECRET);
+  const identity=getBoundSessionIdentity((await cookies()).getAll());
   const canWrite=await canStartFiscalSync(identity);
   return <section className={styles.panel} id="preparacao">
     <div className={styles.panelHeader}><div><span className={styles.kicker}>Preparação e autorização</span><h2>Reserva {reference}</h2><p className={styles.hint}>Estadia de {date(current.reservation.checkInDate)} a {date(current.reservation.checkOutDate)}</p></div><Link className={styles.secondary} href={gestaoPath(`/reservas/${encodeURIComponent(reference)}`)}>Ver reserva</Link></div>

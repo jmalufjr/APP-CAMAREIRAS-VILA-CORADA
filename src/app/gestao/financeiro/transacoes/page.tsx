@@ -8,7 +8,7 @@ import { financialReceiptMethods, financialReceiptStatuses } from "@/gestao/lib/
 import { financialReceiptTotals, listFinancialReceipts, type FinancialReceiptFilters } from "@/gestao/lib/finance/financial-receipts.server";
 import { listFinancialAccountChoices } from "@/gestao/lib/finance/financial-accounts.server";
 import { measureServerPage } from "@/gestao/lib/observability/performance-observability.server";
-import { getSessionIdentity, SESSION_COOKIE } from "@/gestao/lib/auth/session-auth.server";
+import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { gestaoPath } from "@/gestao/lib/base-path";
 
 export const dynamic = "force-dynamic";
@@ -20,7 +20,7 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
     const filters: FinancialReceiptFilters = { dateFrom: search.dateFrom, dateTo: search.dateTo, method: search.method, status: search.status, receiptId: search.receiptId };
     const requested = Number(search.page), page = Number.isInteger(requested) && requested > 0 ? requested : 1;
     const [store, totalsStore, accountStore, cookieStore] = await Promise.all([listFinancialReceipts({ page, pageSize: 50, filters }), financialReceiptTotals(filters), listFinancialAccountChoices(), cookies()]);
-    const readOnly = getSessionIdentity(cookieStore.get(SESSION_COOKIE)?.value, process.env.APP_SESSION_SECRET)?.readOnly === true;
+    const readOnly = getBoundSessionIdentity(cookieStore.getAll())?.readOnly === true;
     const receipts = store.state === "connected" ? store.receipts : [];
     const registeredReceiptVisible = search.registered === "1" && receipts.some(receipt => receipt.id === search.receiptId);
     const totals = totalsStore.state === "connected" ? totalsStore.totals : null;
