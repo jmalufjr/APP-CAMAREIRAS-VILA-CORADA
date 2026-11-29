@@ -1,0 +1,668 @@
+import "server-only";
+import { createClient } from "@supabase/supabase-js";
+import { gestaoPath } from "@/gestao/lib/base-path";
+import { listImportedConsumptionCharges } from "@/gestao/lib/integrations/consumos/consumption-charge.server";
+import { readConsumptionBillVersion, readRawConsumptionBill, type RawConsumptionBill } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
+import { listConsumptionExclusions, listConsumptionReviews } from "@/gestao/lib/integrations/consumos/consumption-review.server";
+import { clearReservationMapResponseCache } from "@/gestao/lib/reservations/reservation-map-response-cache.server";
+import { validTaxDocument } from "./invoice";
+import { loadNfceCertificate, nfceIssuanceEnabled, nfceIssuanceEnvironment, nfceIssuanceProblems, readNfceConfiguration } from "./nfce-config.server";
+import { loadNfceCore } from "./nfce-core.server";
+import { NFCE_ERROR_MESSAGES, NfceError } from "./nfce-errors";
+import {
+  NFCE_MAX_ITEMS, classifyNfceItem, formatBrl, groupNfceLines, nfceItemInputs, nfceItemsHash, nfcePayment, nfcePaymentInputs, sealedNfceItems,
+} from "./nfce-items";
+import { sealNfcePayload, type NfceSealIdentity } from "./nfce/sealed-payload.server";
+import type {
+  NfceAuthorizationResult, NfceCertificate, NfceCore, NfceProtocolQueryResult, NfceQrConfig, NfceSealedPayload, NfceServiceStatusResult,
+} from "./nfce/types";
+import {
+  FISCAL_ENV, NFCE_DEFAULTS, NFCE_DOCUMENT_COLUMNS, fiscalDbErrorCode, nfceDocumentFromRow, productMapKey,
+  type NfceBlock, type NfceDocumentRow, type NfceDocumentRowWithPayload, type NfceDocumentStatus, type NfceDocumentSummary,
+  type NfceEnvironment, type NfceIssuePreview, type NfceReserveSnapshot, type NfceServiceFeeMode, type NfceTransitionChanges,
+  type ProductMapEntry, type ReserveNfceDocumentArgs, type TransitionNfceDocumentArgs,
+} from "./notes-contract";
+import { getNfceDocumentPayload, listNfceDocuments, listProductMap, nfceReadEnvironment } from "./notes-read.server";
+
+/**
+ * Nota de consumo (NFC-e): prévia, emissão, consulta, cancelamento, PDF e XML. Uma nota por CONTA de consumo.
+ *
+ * Camadas de segurança da emissão (as mesmas da nota de hospedagem):
+ *  1. chave de ambiente ligada + configuração completa + certificado (quem chama já conferiu a sessão de admin);
+ *  2. a conta é relida AO VIVO do banco do sistema principal: paga, associada a reserva, com todos os produtos
+ *     vinculados; a versão da conta é reconferida no instante de enviar;
+ *  3. requestId idempotente: o mesmo pedido repetido devolve a mesma nota; outro pedido para a mesma conta é recusado;
+ *  4. o número é reservado e a linha nasce "submitting" antes de qualquer envio; o XML assinado é gravado ANTES do POST,
+ *     numa troca de revisão que só um chamador vence (só ele envia);
+ *  5. resposta incerta vira "unknown" e NUNCA é reenviada: só sai pela consulta de protocolo;
+ *  6. rejeição guarda código e motivo; o número só volta a ficar livre quando a consulta confirma que a nota não consta.
+ *
+ * Nunca registrar em log XML, CPF, nomes ou itens: este arquivo não escreve log nenhum.
+ */
+
+export { NfceError, nfceErrorMessage, type NfceErrorCode } from "./nfce-errors";
+
+const PROPERTY_NAME = "Vila Corada";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SOFTWARE_VERSION = "VilaCoradaGestao-1";
+/** Reserva de número que nunca chegou a transmitir: depois disto é considerada abandonada. */
+const ORPHAN_MS = 2 * 60 * 1000;
+/** Depois de um envio sem resposta, "não consta" só é aceito como definitivo passado este tempo. */
+const ABSENT_GRACE_MS = 5 * 60 * 1000;
+const STATUS_CACHE_MS = 2 * 60 * 1000;
+/** A SEFAZ disse que já existe nota com este número (duplicidade): o número está ocupado lá e nunca é liberado aqui. */
+const NUMBER_TAKEN_CODES = new Set(["204", "539"]);
+const NUMBER_TAKEN_MESSAGE = "A SEFAZ informou que já existe outra nota com este número. Nada foi emitido; a próxima tentativa usa outro número.";
+
+async function context() {
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) throw new NfceError("FISCAL_UNAVAILABLE");
+  const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY,
+    { db: { schema: "gestao" }, auth: { persistSession: false, autoRefreshToken: false } });
+  const { data, error } = await db.from("properties").select("id").eq("name", PROPERTY_NAME).single();
+  const id = (data as { id?: unknown } | null)?.id;
+  if (error || typeof id !== "string") throw new NfceError("FISCAL_UNAVAILABLE");
+  return { db, property: id };
+}
+type Db = Awaited<ReturnType<typeof context>>["db"];
+
+class DbCodeError extends Error {}
+async function rpcDocument(db: Db, name: "reserve_nfce_document" | "transition_nfce_document",
+  args: ReserveNfceDocumentArgs | TransitionNfceDocumentArgs): Promise<NfceDocumentRowWithPayload> {
+  const { data, error } = await db.rpc(name, args);
+  // Só o código conhecido do banco segue adiante; texto cru de erro nunca chega à tela.
+  if (error) throw new DbCodeError(fiscalDbErrorCode(error) ?? "FISCAL_UNAVAILABLE");
+  const row = (Array.isArray(data) ? data[0] : data) as NfceDocumentRowWithPayload | null;
+  if (!row || typeof row.id !== "string" || typeof row.status !== "string") throw new DbCodeError("FISCAL_UNAVAILABLE");
+  return row;
+}
+const dbCode = (error: unknown) => error instanceof DbCodeError ? error.message : "FISCAL_UNAVAILABLE";
+
+function transition(db: Db, property: string, document: Pick<NfceDocumentSummary, "id" | "revision">, status: NfceDocumentStatus,
+  changes: NfceTransitionChanges, actor: string) {
+  return rpcDocument(db, "transition_nfce_document", { target_property: property, target_document: document.id,
+    expected_revision: document.revision, next_status: status, changes, actor_name: actor });
+}
+
+const isoInstant = (value: string | null | undefined) =>
+  value && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value) && Number.isFinite(Date.parse(value)) ? value : new Date().toISOString();
+const shortCode = (value: string | null | undefined, fallback: string) => (value ?? "").replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 40) || fallback;
+const shortMessage = (value: string | null | undefined, fallback: string) =>
+  (value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 500) || fallback;
+const identityOf = (property: string, document: Pick<NfceDocumentSummary, "environment" | "accountId" | "requestId">): NfceSealIdentity =>
+  ({ property_id: property, environment: document.environment, account_id: document.accountId, request_id: document.requestId });
+
+function requireSealingKey() {
+  if (Buffer.from(process.env[FISCAL_ENV.issuanceKey] ?? "", "base64").length !== 32) throw new NfceError("FISCAL_KEY_MISSING");
+}
+function certificateOrThrow(): NfceCertificate {
+  try { return loadNfceCertificate(); } catch { throw new NfceError("CERTIFICATE_MISSING"); }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Prévia
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Situação das chaves do servidor para a emissão de nota de consumo (sem valores, só frases). */
+export function nfceIssuanceReadiness(): { enabled: boolean; environment: NfceEnvironment | null; ready: boolean; problems: string[] } {
+  const problems = nfceIssuanceProblems();
+  return { enabled: nfceIssuanceEnabled(), environment: nfceIssuanceEnvironment(), ready: problems.length === 0, problems };
+}
+
+type PreviewContext = { preview: NfceIssuePreview; bill: RawConsumptionBill };
+
+async function computePreview(accountInput: string): Promise<PreviewContext> {
+  if (typeof accountInput !== "string" || !UUID.test(accountInput)) throw new NfceError("INVALID_INPUT");
+  const accountId = accountInput.toLowerCase();
+  const configuration = readNfceConfiguration();
+  const environment = nfceIssuanceEnvironment() ?? nfceReadEnvironment();
+  const feeModeText = process.env[FISCAL_ENV.nfceServiceFeeMode]?.trim();
+  const serviceFeeMode: NfceServiceFeeMode = configuration.ok ? configuration.configuration.serviceFeeMode
+    : feeModeText === "voutro" ? "voutro" : NFCE_DEFAULTS.serviceFeeMode;
+
+  const [read, links, charges, reviews, exclusions, documents] = await Promise.all([
+    readRawConsumptionBill(accountId), listProductMap(), listImportedConsumptionCharges([accountId]),
+    listConsumptionReviews([accountId]), listConsumptionExclusions([accountId]),
+    listNfceDocuments({ environment, accountId, pageSize: 50 }),
+  ]);
+  if (read.state === "not_found") throw new NfceError("ACCOUNT_NOT_FOUND");
+  if (read.state !== "ready") throw new NfceError("SOURCE_UNAVAILABLE");
+  if (!links.available || !documents.available || charges.state !== "connected" || reviews.state !== "connected" || exclusions.state !== "connected")
+    throw new NfceError("FISCAL_UNAVAILABLE");
+  const bill = read.bill;
+  const consumoHref = gestaoPath("/consumo");
+  const blocks: NfceBlock[] = [];
+
+  // 2. Situação da conta
+  if (bill.status !== "paid")
+    blocks.push({ code: "ACCOUNT_NOT_PAID", message: bill.status === "open" ? "A conta ainda está aberta. A nota só sai depois do pagamento."
+      : "A conta está fechada, mas ainda não foi paga. A nota só sai depois do pagamento.", href: consumoHref });
+  const payment = nfcePayment(bill.paymentMethod);
+  if (bill.status === "paid" && (!payment.tPag || !bill.paidAt))
+    blocks.push({ code: "PAYMENT_METHOD_UNSUPPORTED", message: !bill.paymentMethod || !bill.paidAt
+      ? "A conta foi paga sem a forma de pagamento registrada. A nota precisa dessa informação."
+      : "A forma de pagamento desta conta não é reconhecida para a nota de consumo." });
+
+  // 3. Associação à reserva (o que vale é o registro da gestão, conferido contra o sistema principal)
+  const charge = charges.charges.find(item => item.accountId.toLowerCase() === accountId && item.status === "active");
+  const review = reviews.reviews.find(item => item.accountId.toLowerCase() === accountId);
+  const excluded = exclusions.exclusions.some(item => item.accountId.toLowerCase() === accountId && item.excluded);
+  const reservation = charge ? { externalId: charge.reservationExternalId, reference: charge.reservationReference }
+    : review && review.state !== "unlinked" && review.reservationExternalId && review.reservationReference
+      ? { externalId: review.reservationExternalId, reference: review.reservationReference } : null;
+  if (excluded)
+    blocks.push({ code: "ACCOUNT_NOT_LINKED", message: "Esta conta foi retirada do controle de consumo. Restaure a conta antes de emitir a nota.", href: consumoHref });
+  else if (!reservation)
+    blocks.push({ code: "ACCOUNT_NOT_LINKED", message: "Esta conta ainda não está associada a uma reserva. Associe a conta antes de emitir a nota.", href: consumoHref });
+  else if (bill.staysReservationId !== reservation.externalId)
+    blocks.push({ code: "ACCOUNT_NOT_LINKED", message: "No aplicativo, esta conta aponta para outra reserva. Confira a associação antes de emitir a nota.", href: consumoHref });
+
+  // 4. Valores: as linhas têm de fechar com o que o hóspede pagou e com o que a reserva registra
+  if (!bill.totals.consistent)
+    blocks.push({ code: "TOTAL_MISMATCH", message: "Os itens desta conta não fecham com o total cobrado. A emissão fica bloqueada até a conta ser conferida." });
+  if (charge && charge.amountCents !== charge.sourceAmountCents)
+    blocks.push({ code: "LOCAL_ADJUSTMENT", message: `O consumo desta conta foi corrigido à mão na reserva (${formatBrl(charge.amountCents)} no lugar de ${formatBrl(charge.sourceAmountCents)}). `
+      + "A nota automática fica bloqueada para não sair com valor diferente do cobrado.", href: gestaoPath(`/reservas/${encodeURIComponent(charge.reservationReference)}`) });
+  else if (charge && charge.sourceAmountCents !== bill.totals.totalCents)
+    blocks.push({ code: "TOTAL_MISMATCH", message: `O valor desta conta no aplicativo (${formatBrl(bill.totals.totalCents)}) é diferente do valor lançado na reserva (${formatBrl(charge.sourceAmountCents)}). `
+      + "Atualize o consumo da reserva antes de emitir a nota.", href: consumoHref });
+
+  // 5. Itens e classificação fiscal (vínculo aprovado por pessoa)
+  const linkMap = new Map<string, ProductMapEntry>(links.entries.filter(entry => entry.status === "approved")
+    .map(entry => [productMapKey(entry.category, entry.productId), entry]));
+  let grouped: ReturnType<typeof groupNfceLines>;
+  try { grouped = groupNfceLines(bill.lines); } catch { throw new NfceError("SOURCE_UNAVAILABLE"); }
+  const items = grouped.map(item => classifyNfceItem(item, linkMap));
+  const productsCents = items.reduce((sum, item) => sum + item.totalCents, 0);
+  const serviceFeeCents = Math.max(0, bill.totals.serviceFeeCents);
+  const amountCents = productsCents + (serviceFeeMode === "voutro" ? serviceFeeCents : 0);
+  if (!items.length || productsCents < 1) blocks.push({ code: "ACCOUNT_EMPTY", message: "Esta conta não tem consumo para emitir nota." });
+  if (items.length > NFCE_MAX_ITEMS) blocks.push({ code: "ACCOUNT_EMPTY", message: "Esta conta tem itens demais para uma única nota. Fale com o suporte." });
+  if (productsCents !== bill.totals.productsCents) blocks.push({ code: "TOTAL_MISMATCH", message: "A soma dos itens não fechou com a conta. A emissão fica bloqueada até conferir." });
+
+  // 6. Servidor pronto para emitir
+  const situationHref = gestaoPath("/fiscal/situacao");
+  const serverProblems = nfceIssuanceProblems();
+  if (!nfceIssuanceEnabled()) {
+    blocks.push({ code: "ISSUANCE_DISABLED", message: serverProblems.shift() ?? NFCE_ERROR_MESSAGES.ISSUANCE_DISABLED, href: situationHref });
+  }
+  for (const problem of serverProblems) blocks.push({ code: "CONFIGURATION_MISSING", message: problem, href: situationHref });
+
+  const itemsHash = nfceItemsHash({ accountId, items, serviceFeeMode, serviceFeeCents, amountCents, tPag: payment.tPag });
+
+  // 1. Nota que já existe para esta conta (neste ambiente): vem na frente de qualquer outro aviso.
+  const live = documents.documents.find(document => document.status === "issued")
+    ?? documents.documents.find(document => document.status === "submitting" || document.status === "unknown");
+  const existing = live ?? documents.documents[0] ?? null;
+  if (live?.status === "issued") {
+    const first: NfceBlock[] = [{ code: "ALREADY_ISSUED", message: `Esta conta já tem a nota de consumo nº ${live.number} emitida.` }];
+    // Versão diferente sozinha não basta (pagar e reenviar recibo também mexem na conta): o conteúdo tem de ter mudado.
+    if (live.accountVersion !== bill.version && live.itemsHash !== itemsHash)
+      first.push({ code: "ACCOUNT_CHANGED", message: "A conta mudou depois que a nota foi emitida. Confira se a nota precisa ser cancelada e emitida de novo." });
+    blocks.unshift(...first);
+  } else if (live) {
+    blocks.unshift({ code: "IN_PROGRESS", message: "Já existe uma nota desta conta aguardando resposta da SEFAZ. Consulte o resultado antes de qualquer novo envio." });
+  }
+  const preview: NfceIssuePreview = {
+    accountId, reservationExternalId: reservation?.externalId ?? null, reservationReference: reservation?.reference ?? null,
+    environment, suiteLabel: bill.suiteLabel, accountStatus: bill.status, accountVersion: bill.version, itemsHash, items,
+    productsCents, serviceFeeCents, serviceFeeMode, amountCents, paidCents: bill.totals.totalCents,
+    payment: { method: payment.method, label: payment.label, tPag: payment.tPag }, paidAt: bill.paidAt,
+    blocks, canIssue: blocks.length === 0 && items.every(item => item.blocks.length === 0), existing,
+  };
+  return { preview, bill };
+}
+
+/**
+ * Prévia da nota de consumo de uma conta, lida AO VIVO. Bloqueios vêm em frases prontas (preview.blocks e
+ * preview.items[].blocks). Lança NfceError só quando nem dá para montar a prévia (conta não encontrada, leitura
+ * indisponível).
+ */
+export async function previewNfce(accountId: string): Promise<NfceIssuePreview> {
+  return (await computePreview(accountId)).preview;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Emissão
+// ---------------------------------------------------------------------------------------------------------------
+
+export type NfceActionResult = {
+  outcome: "issued" | "rejected" | "unknown" | "processing" | "cancelled";
+  document: NfceDocumentSummary;
+  /** Frase pronta para a tela. */
+  message: string;
+};
+
+function outcomeOf(document: NfceDocumentSummary): NfceActionResult {
+  switch (document.status) {
+    case "issued": return { outcome: "issued", document, message: `Nota de consumo nº ${document.number} emitida.` };
+    case "cancelled": return { outcome: "cancelled", document, message: `Nota de consumo nº ${document.number} cancelada.` };
+    case "rejected": return { outcome: "rejected", document, message: rejectionText(document) };
+    case "unknown": return { outcome: "unknown", document, message: NFCE_ERROR_MESSAGES.NFCE_UNCERTAIN };
+    default: return { outcome: document.transmissionStartedAt ? "unknown" : "processing", document,
+      message: document.transmissionStartedAt ? NFCE_ERROR_MESSAGES.NFCE_UNCERTAIN : "Esta nota já está sendo enviada. Aguarde um instante e consulte o resultado." };
+  }
+}
+function rejectionText(document: Pick<NfceDocumentSummary, "rejectionCode" | "rejectionMessage" | "transmissionStartedAt">): string {
+  // Recusas escritas por este serviço (nada enviado, conta mudou, SEFAZ confirmou que a nota não consta) já são frases prontas.
+  const own = !document.transmissionStartedAt || document.rejectionCode === "217" || !/^\d+$/.test(document.rejectionCode ?? "")
+    || document.rejectionMessage === NUMBER_TAKEN_MESSAGE;
+  if (own) return document.rejectionMessage ?? "A nota não foi enviada.";
+  return `A SEFAZ recusou a nota. Motivo: ${document.rejectionMessage ?? "não informado"} (código ${document.rejectionCode}). Corrija e emita de novo.`;
+}
+
+function supplemented(core: NfceCore, signedXml: string, accessKey: string, environment: NfceEnvironment,
+  configuration: { qr: NfceQrConfig; urlChave: string }): string {
+  // O núcleo pode já devolver a nota com o bloco do QR Code; quando não devolve, ele é acrescentado aqui.
+  if (/<infNFeSupl[\s>]/.test(signedXml)) return signedXml;
+  const digestValue = /<DigestValue>([^<]+)<\/DigestValue>/.exec(signedXml)?.[1];
+  const qrCode = core.buildQrCodeUrl({ accessKey, environment, qr: configuration.qr, ...(digestValue ? { digestValue } : {}) });
+  return core.appendSupplement(signedXml, { qrCode, urlChave: configuration.urlChave });
+}
+
+/**
+ * Tira uma nota de "submitting"/"unknown"/"rejected sem número liberado" usando SÓ a consulta de protocolo.
+ * Nunca envia nada. afterDefinitiveAnswer = a SEFAZ já respondeu a esta nota (rejeição ou duplicidade), então
+ * "não consta" pode ser aceito na hora; depois de um envio sem resposta, só passado o tempo de segurança.
+ * numberTaken = a SEFAZ respondeu que o NÚMERO já pertence a outra nota: esta é encerrada sem liberar o número.
+ */
+async function resolveByQuery(db: Db, property: string, core: NfceCore, certificate: NfceCertificate, document: NfceDocumentSummary,
+  payload: NfceSealedPayload, actor: string, afterDefinitiveAnswer: boolean, numberTaken: string | null = null): Promise<NfceDocumentSummary> {
+  if (!document.accessKey || !payload.signedXml) throw new NfceError("NFCE_INCONSISTENT", { document });
+  let result: NfceProtocolQueryResult;
+  try { result = await core.queryNfceProtocol(document.accessKey, certificate, document.environment); }
+  catch { throw new NfceError("QUERY_UNAVAILABLE", { document }); }
+  if (result.outcome === "unknown") throw new NfceError(document.status === "issued" || document.status === "rejected" ? "QUERY_UNAVAILABLE" : "QUERY_PENDING", { document });
+  const next: NfceSealedPayload = { ...payload, queryResponseXml: result.responseXml };
+  const seal = (value: NfceSealedPayload) => sealNfcePayload(value, identityOf(property, document));
+  const apply = async (current: NfceDocumentSummary, status: NfceDocumentStatus, changes: NfceTransitionChanges) => {
+    try { return nfceDocumentFromRow(await transition(db, property, current, status, changes, actor)); }
+    catch (error) { throw new NfceError(dbCode(error) === "NFCE_CHANGED" ? "NFCE_CHANGED" : "FISCAL_UNAVAILABLE", { document: current }); }
+  };
+  const sameKey = (key: string) => key === document.accessKey;
+
+  if (document.status === "rejected") {
+    if (result.outcome === "absent") return document.numberReleased || NUMBER_TAKEN_CODES.has(document.rejectionCode ?? "") ? document
+      : apply(document, "rejected", { release_number: true });
+    if (result.outcome === "denied") return document;
+    throw new NfceError("NFCE_INCONSISTENT", { document });
+  }
+  if (document.status === "issued") {
+    if (result.outcome === "authorized" && sameKey(result.accessKey)) return document;
+    if (result.outcome === "cancelled" && sameKey(result.accessKey)) {
+      next.cancellation = { ...(payload.cancellation ?? { reason: null }), reason: payload.cancellation?.reason ?? "Cancelamento registrado fora do sistema",
+        procEventoXml: result.cancellation.procEventoXml ?? payload.cancellation?.procEventoXml ?? null,
+        protocol: result.cancellation.protocol, registeredAt: result.cancellation.registeredAt };
+      return apply(document, "cancelled", { cancelled_at: isoInstant(result.cancellation.registeredAt),
+        cancellation_reason: shortMessage(next.cancellation.reason, "Cancelamento registrado fora do sistema").slice(0, 255),
+        ...(result.cancellation.protocol && /^\d{15}$/.test(result.cancellation.protocol) ? { cancellation_protocol: result.cancellation.protocol } : {}),
+        sealed_payload: seal(next) });
+    }
+    throw new NfceError("NFCE_INCONSISTENT", { document });
+  }
+  // submitting (já transmitida) ou unknown
+  if (result.outcome === "authorized" && sameKey(result.accessKey) && /^\d{15}$/.test(result.protocol)) {
+    next.nfeProcXml = core.buildNfeProc(payload.signedXml, result.protNFeXml);
+    return apply(document, "issued", { protocol: result.protocol, issued_at: isoInstant(result.receivedAt), sealed_payload: seal(next) });
+  }
+  if (result.outcome === "cancelled" && sameKey(result.accessKey) && result.protocol && /^\d{15}$/.test(result.protocol) && result.protNFeXml) {
+    // Autorizada e depois cancelada fora do sistema: registra as duas etapas, na ordem.
+    next.nfeProcXml = core.buildNfeProc(payload.signedXml, result.protNFeXml);
+    const issued = await apply(document, "issued", { protocol: result.protocol, issued_at: isoInstant(result.receivedAt), sealed_payload: seal(next) });
+    next.cancellation = { reason: "Cancelamento registrado fora do sistema", procEventoXml: result.cancellation.procEventoXml,
+      protocol: result.cancellation.protocol, registeredAt: result.cancellation.registeredAt };
+    return apply(issued, "cancelled", { cancelled_at: isoInstant(result.cancellation.registeredAt), cancellation_reason: "Cancelamento registrado fora do sistema",
+      ...(result.cancellation.protocol && /^\d{15}$/.test(result.cancellation.protocol) ? { cancellation_protocol: result.cancellation.protocol } : {}),
+      sealed_payload: seal(next) });
+  }
+  if (result.outcome === "absent") {
+    const sentAt = document.transmissionStartedAt ? Date.parse(document.transmissionStartedAt) : Date.now();
+    if (!afterDefinitiveAnswer && Date.now() - sentAt < ABSENT_GRACE_MS) throw new NfceError("QUERY_PENDING", { document });
+    if (numberTaken) return apply(document, "rejected", { rejection_code: numberTaken, rejection_message: NUMBER_TAKEN_MESSAGE, sealed_payload: seal(next) });
+    return apply(document, "rejected", { rejection_code: "217", release_number: true, sealed_payload: seal(next),
+      rejection_message: "A SEFAZ confirmou que esta nota não foi registrada. Nada foi emitido; a conta pode ter a nota emitida de novo." });
+  }
+  if (result.outcome === "denied")
+    return apply(document, "rejected", { rejection_code: shortCode(result.statusCode, "DENIED"), sealed_payload: seal(next),
+      rejection_message: shortMessage(result.message, "A SEFAZ negou a autorização desta nota.") });
+  throw new NfceError("NFCE_INCONSISTENT", { document });
+}
+
+export type NfceIssueInput = {
+  accountId: string;
+  /** CPF do consumidor, quando ele pediu CPF na nota. */
+  consumerCpf?: string | null;
+  /** Identificador do clique (uuid gerado na tela): o mesmo pedido repetido nunca gera duas notas. */
+  requestId: string;
+  actor: string;
+  /** O que a pessoa viu na conferência; se a conta mudou desde então, nada é enviado. */
+  expectedAccountVersion?: number;
+  expectedItemsHash?: string;
+};
+
+/**
+ * Emite a nota de consumo de uma conta. Devolve a situação final da nota (emitida, recusada ou aguardando
+ * confirmação); lança NfceError quando nada chega a ser enviado.
+ */
+export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult> {
+  if (typeof input.accountId !== "string" || !UUID.test(input.accountId) || typeof input.requestId !== "string" || !UUID.test(input.requestId)
+    || typeof input.actor !== "string" || !input.actor.trim() || input.actor.length > 120
+    || (input.expectedAccountVersion !== undefined && !Number.isSafeInteger(input.expectedAccountVersion))
+    || (input.expectedItemsHash !== undefined && !/^[0-9a-f]{64}$/.test(input.expectedItemsHash))) throw new NfceError("INVALID_INPUT");
+  const accountId = input.accountId.toLowerCase();
+  const requestId = input.requestId.toLowerCase();
+  const cpfText = typeof input.consumerCpf === "string" ? input.consumerCpf.replace(/[.\-\s]/g, "") : "";
+  if (input.consumerCpf != null && typeof input.consumerCpf !== "string") throw new NfceError("CONSUMER_INVALID");
+  if (cpfText && (!/^\d{11}$/.test(cpfText) || !validTaxDocument(cpfText))) throw new NfceError("CONSUMER_INVALID");
+  const consumerCpf = cpfText || null;
+
+  // Camada 1: chave ligada, configuração completa, cifra e certificado. Sem qualquer um deles, nada é transmitido.
+  if (!nfceIssuanceEnabled()) throw new NfceError("ISSUANCE_DISABLED");
+  const configurationRead = readNfceConfiguration();
+  if (!configurationRead.ok) throw new NfceError("CONFIGURATION_MISSING", { text: configurationRead.problems[0] });
+  const configuration = configurationRead.configuration;
+  requireSealingKey();
+  const { db, property } = await context();
+
+  // Camada 3: o mesmo pedido de novo devolve a nota que ele já criou, sem reler a conta e sem enviar.
+  const { data: priorData, error: priorError } = await db.from("nfce_documents").select(NFCE_DOCUMENT_COLUMNS)
+    .eq("property_id", property).eq("request_id", requestId).maybeSingle();
+  if (priorError) throw new NfceError("FISCAL_UNAVAILABLE");
+  if (priorData) {
+    const prior = nfceDocumentFromRow(priorData as unknown as NfceDocumentRow);
+    if (prior.accountId !== accountId || prior.environment !== configuration.environment) throw new NfceError("REQUEST_REUSED");
+    return outcomeOf(prior);
+  }
+
+  // Camada 2: conta relida ao vivo, com todos os bloqueios.
+  const { preview } = await computePreview(accountId);
+  if (!preview.canIssue) {
+    const blocks = [...preview.blocks, ...preview.items.flatMap(item => item.blocks)];
+    const code = blocks[0]?.code === "ALREADY_ISSUED" ? "ALREADY_ISSUED" : blocks[0]?.code === "IN_PROGRESS" ? "IN_PROGRESS" : "ISSUE_BLOCKED";
+    throw new NfceError(code, { text: blocks[0]?.message, blocks, ...(preview.existing ? { document: preview.existing } : {}) });
+  }
+  if ((input.expectedAccountVersion !== undefined && input.expectedAccountVersion !== preview.accountVersion)
+    || (input.expectedItemsHash !== undefined && input.expectedItemsHash !== preview.itemsHash)) throw new NfceError("ACCOUNT_CHANGED");
+  if (preview.environment !== configuration.environment || !preview.reservationExternalId || !preview.reservationReference) throw new NfceError("ISSUE_BLOCKED");
+
+  const items = sealedNfceItems(preview.items, preview.serviceFeeMode, preview.serviceFeeCents);
+  const payment = nfcePayment(preview.payment.method);
+  const payments = nfcePaymentInputs(payment, preview.amountCents);
+  const identity: NfceSealIdentity = { property_id: property, environment: configuration.environment, account_id: accountId, request_id: requestId };
+  const payload: NfceSealedPayload = {
+    version: 1, consumer: { cpf: consumerCpf },
+    account: { id: accountId, version: preview.accountVersion, paidAt: preview.paidAt, paymentMethod: preview.payment.method,
+      paidCents: preview.paidCents, suiteLabel: preview.suiteLabel },
+    items, payments,
+  };
+  const certificate = certificateOrThrow();
+  try {
+    // Camada 4a: reserva do número. A linha nasce "submitting", ainda sem nada transmitido.
+    const snapshot: NfceReserveSnapshot = {
+      account_id: accountId, reservation_external_id: preview.reservationExternalId, reservation_reference: preview.reservationReference,
+      amount_cents: preview.amountCents, service_fee_cents: preview.serviceFeeCents, service_fee_mode: preview.serviceFeeMode,
+      item_count: preview.items.length, items_hash: preview.itemsHash, account_version: preview.accountVersion,
+      consumer_identified: consumerCpf !== null, sealed_payload: sealNfcePayload(payload, identity),
+    };
+    let reserved: NfceDocumentSummary;
+    try {
+      reserved = nfceDocumentFromRow(await rpcDocument(db, "reserve_nfce_document", { target_property: property,
+        target_environment: configuration.environment, target_series: configuration.series, request_key: requestId, snapshot, actor_name: input.actor.trim() }));
+    } catch (error) {
+      const code = dbCode(error);
+      if (code === "NFCE_ACCOUNT_BUSY") {
+        // Outro pedido chegou primeiro para a mesma conta: esta chamada não envia nada.
+        const current = await listNfceDocuments({ environment: configuration.environment, accountId, statuses: ["issued", "submitting", "unknown"], pageSize: 5 });
+        const live = current.documents[0];
+        throw new NfceError(live?.status === "issued" ? "ALREADY_ISSUED" : "IN_PROGRESS", live ? { document: live } : {});
+      }
+      throw new NfceError(code === "NFCE_REQUEST_REUSED" ? "REQUEST_REUSED" : "FISCAL_UNAVAILABLE");
+    }
+    // A mesma chave de pedido pode ter devolvido uma nota que outro clique já levou adiante.
+    if (reserved.status !== "submitting" || reserved.revision !== 1 || reserved.transmissionStartedAt) return outcomeOf(reserved);
+
+    const rejectUnsent = (code: string, message: string) =>
+      transition(db, property, reserved, "rejected", { rejection_code: code, rejection_message: message }, input.actor).then(nfceDocumentFromRow).catch(() => null);
+
+    // Montagem e assinatura, com o número reservado. Falha aqui devolve o número e não envia nada.
+    let core: NfceCore; let signedXml: string; let accessKey: string;
+    const issuedAt = new Date();
+    try {
+      core = await loadNfceCore();
+      const built = core.buildNfceXml({ environment: configuration.environment, emitter: configuration.emitter, series: reserved.series,
+        number: reserved.number, issuedAt, items: nfceItemInputs(items), payments, consumerCpf, qr: configuration.qr,
+        urlChave: configuration.urlChave, softwareVersion: SOFTWARE_VERSION });
+      accessKey = built.accessKey;
+      signedXml = supplemented(core, core.signNfceXml(built.xml, certificate), accessKey, configuration.environment, configuration);
+      if (!/^\d{44}$/.test(accessKey) || !signedXml.includes(`NFe${accessKey}`) || !/<Signature[\s>]/.test(signedXml)) throw new Error("NFCE_XML_INVALID");
+    } catch {
+      await rejectUnsent("NOT_SENT", "A nota não pôde ser preparada. Nada foi enviado.");
+      throw new NfceError("PREPARATION_FAILED");
+    }
+
+    // Camada 2 de novo, no instante de enviar: a conta tem de estar igual à que foi conferida.
+    const recheck = await readConsumptionBillVersion(accountId);
+    if (recheck.state !== "ready" || recheck.version !== preview.accountVersion || recheck.status !== "paid") {
+      await rejectUnsent("ACCOUNT_CHANGED", "A conta mudou enquanto a nota era preparada. Nada foi enviado.");
+      throw new NfceError(recheck.state === "unavailable" ? "SOURCE_UNAVAILABLE" : "ACCOUNT_CHANGED");
+    }
+
+    // Camada 4b: XML assinado gravado ANTES do envio. Só quem vence esta troca de revisão transmite.
+    payload.issuedAt = issuedAt.toISOString();
+    payload.signedXml = signedXml;
+    let claimed: NfceDocumentSummary;
+    try {
+      claimed = nfceDocumentFromRow(await transition(db, property, reserved, "submitting",
+        { access_key: accessKey, sealed_payload: sealNfcePayload(payload, identity), transmission_started: true }, input.actor));
+    } catch (error) {
+      if (dbCode(error) === "NFCE_CHANGED") {
+        const { data } = await db.from("nfce_documents").select(NFCE_DOCUMENT_COLUMNS).eq("property_id", property).eq("id", reserved.id).maybeSingle();
+        if (data) return outcomeOf(nfceDocumentFromRow(data as unknown as NfceDocumentRow));
+      }
+      throw new NfceError("FISCAL_UNAVAILABLE");
+    }
+
+    // Envio único. Qualquer falha a partir daqui é tratada como "pode ter chegado": nunca reenviar.
+    let result: NfceAuthorizationResult;
+    try { result = await core.authorizeNfce(signedXml, certificate, configuration.environment, { lotId: String(Date.now()) }); }
+    catch { result = { outcome: "unknown", reason: "network", statusCode: null, message: null, responseXml: null }; }
+
+    try {
+      if (result.outcome === "authorized" && result.accessKey === accessKey && /^\d{15}$/.test(result.protocol) && result.nfeProcXml.includes(accessKey)) {
+        payload.authorizationResponseXml = result.responseXml;
+        payload.nfeProcXml = result.nfeProcXml;
+        let issued: NfceDocumentSummary;
+        try {
+          issued = nfceDocumentFromRow(await transition(db, property, claimed, "issued",
+            { protocol: result.protocol, issued_at: isoInstant(result.receivedAt), sealed_payload: sealNfcePayload(payload, identity) }, input.actor));
+        } catch {
+          // Autorizada na SEFAZ, mas a gravação falhou: a linha continua "enviando" e a consulta de protocolo conclui.
+          throw new NfceError("NFCE_UNCERTAIN", { document: claimed });
+        }
+        return outcomeOf(issued);
+      }
+      if (result.outcome === "rejected") {
+        payload.authorizationResponseXml = result.responseXml;
+        let rejected: NfceDocumentSummary;
+        try {
+          rejected = nfceDocumentFromRow(await transition(db, property, claimed, "rejected", { rejection_code: shortCode(result.statusCode, "REJECTED"),
+            rejection_message: shortMessage(result.message, "A SEFAZ recusou a nota sem informar o motivo."), sealed_payload: sealNfcePayload(payload, identity) }, input.actor));
+        } catch {
+          throw new NfceError("NFCE_UNCERTAIN", { document: claimed });
+        }
+        // A SEFAZ já respondeu: se a consulta confirmar que a nota não consta, o número volta a ficar livre
+        // (menos quando a recusa foi "número já usado": aí o número está ocupado na SEFAZ e fica preso aqui).
+        rejected = await resolveByQuery(db, property, core, certificate, rejected, payload, input.actor, true).catch(() => rejected);
+        return outcomeOf(rejected);
+      }
+      // Sem resposta conclusiva (ou resposta que não bate com a nota enviada).
+      const uncertain: Extract<NfceAuthorizationResult, { outcome: "unknown" }> = result.outcome === "unknown" ? result
+        : { outcome: "unknown", reason: "invalid_response", statusCode: null, message: null, responseXml: null };
+      payload.authorizationResponseXml = uncertain.responseXml;
+      let unknown = await transition(db, property, claimed, "unknown", { sealed_payload: sealNfcePayload(payload, identity) }, input.actor)
+        .then(nfceDocumentFromRow).catch(() => claimed);
+      // "Já existe" é resposta da própria SEFAZ: a consulta pode concluir na hora. Sem resposta, só a consulta manual.
+      if (uncertain.reason === "duplicate" && unknown.status === "unknown")
+        unknown = await resolveByQuery(db, property, core, certificate, unknown, payload, input.actor, true, shortCode(uncertain.statusCode, "204")).catch(() => unknown);
+      return outcomeOf(unknown);
+    } finally {
+      clearReservationMapResponseCache();
+    }
+  } finally {
+    certificate.pfx.fill(0);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Consulta e cancelamento
+// ---------------------------------------------------------------------------------------------------------------
+
+async function loadDocument(id: string) {
+  if (typeof id !== "string" || !UUID.test(id)) throw new NfceError("NFCE_NOT_FOUND");
+  let loaded: Awaited<ReturnType<typeof getNfceDocumentPayload>>;
+  try { loaded = await getNfceDocumentPayload(id); }
+  catch (error) { throw new NfceError(error instanceof Error && error.message === "FISCAL_KEY_MISSING" ? "FISCAL_KEY_MISSING" : "FISCAL_UNAVAILABLE"); }
+  if (!loaded) throw new NfceError("NFCE_NOT_FOUND");
+  return loaded;
+}
+
+/**
+ * "Consultar resultado": pergunta à SEFAZ pela chave e atualiza a nota. Nunca envia nem reenvia nada.
+ * Também encerra uma reserva de número que nunca chegou a ser transmitida.
+ */
+export async function queryNfce(id: string, actor: string): Promise<NfceActionResult> {
+  const { document, payload } = await loadDocument(id);
+  if (document.status === "cancelled") return outcomeOf(document);
+  if (document.status === "rejected" && (document.numberReleased || !document.transmissionStartedAt)) return outcomeOf(document);
+  const { db, property } = await context();
+  if (!document.transmissionStartedAt) {
+    // Reservou o número e parou antes de enviar (queda no meio). Nada chegou à SEFAZ.
+    if (Date.now() - Date.parse(document.createdAt) < ORPHAN_MS) throw new NfceError("NFCE_PREPARING", { document });
+    try {
+      const closed = nfceDocumentFromRow(await transition(db, property, document, "rejected",
+        { rejection_code: "NOT_SENT", rejection_message: "A nota não chegou a ser enviada para a SEFAZ. A conta pode ter a nota emitida de novo." }, actor));
+      clearReservationMapResponseCache();
+      return outcomeOf(closed);
+    } catch (error) { throw new NfceError(dbCode(error) === "NFCE_CHANGED" ? "NFCE_CHANGED" : "FISCAL_UNAVAILABLE", { document }); }
+  }
+  requireSealingKey();
+  const certificate = certificateOrThrow();
+  try {
+    const core = await loadNfceCore();
+    const resolved = await resolveByQuery(db, property, core, certificate, document, payload, actor, document.status === "rejected");
+    return outcomeOf(resolved);
+  } finally {
+    certificate.pfx.fill(0);
+    clearReservationMapResponseCache();
+  }
+}
+
+/** Cancela uma nota emitida (evento de cancelamento na SEFAZ). O motivo tem de 15 a 255 caracteres. */
+export async function cancelNfce(id: string, reasonInput: string, actor: string): Promise<NfceActionResult> {
+  const reason = typeof reasonInput === "string" ? reasonInput.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim() : "";
+  if (reason.length < 15 || reason.length > 255) throw new NfceError("CANCEL_REASON_INVALID");
+  if (!nfceIssuanceEnabled()) throw new NfceError("ISSUANCE_DISABLED");
+  const { document, payload } = await loadDocument(id);
+  if (document.status === "cancelled") return outcomeOf(document);
+  if (document.status !== "issued" || !document.accessKey || !document.protocol) throw new NfceError("NOT_ISSUED", { document });
+  requireSealingKey();
+  const { db, property } = await context();
+  const identity = identityOf(property, document);
+  const certificate = certificateOrThrow();
+  try {
+    const core = await loadNfceCore();
+    let event: { xml: string; eventId: string };
+    try {
+      event = core.buildCancelEvent({ environment: document.environment, cnpj: certificate.cnpj, accessKey: document.accessKey,
+        protocol: document.protocol, reason, occurredAt: new Date() });
+    } catch { throw new NfceError("PREPARATION_FAILED", { document }); }
+    // O pedido de cancelamento é gravado ANTES do envio; só quem vence a troca de revisão envia.
+    payload.cancellation = { reason, eventXml: event.xml };
+    let claimed: NfceDocumentSummary;
+    try { claimed = nfceDocumentFromRow(await transition(db, property, document, "issued", { sealed_payload: sealNfcePayload(payload, identity) }, actor)); }
+    catch (error) { throw new NfceError(dbCode(error) === "NFCE_CHANGED" ? "NFCE_CHANGED" : "FISCAL_UNAVAILABLE", { document }); }
+
+    let result: Awaited<ReturnType<NfceCore["sendCancelEvent"]>>;
+    try { result = await core.sendCancelEvent(event.xml, certificate, document.environment); }
+    catch { result = { outcome: "unknown", reason: "network", statusCode: null, message: null, responseXml: null }; }
+    payload.cancellation = { ...payload.cancellation, responseXml: result.responseXml };
+    if (result.outcome === "cancelled") {
+      payload.cancellation = { ...payload.cancellation, procEventoXml: result.procEventoXml, protocol: result.protocol, registeredAt: result.registeredAt };
+      try {
+        return outcomeOf(nfceDocumentFromRow(await transition(db, property, claimed, "cancelled", {
+          cancelled_at: isoInstant(result.registeredAt), cancellation_reason: reason,
+          ...(result.protocol && /^\d{15}$/.test(result.protocol) ? { cancellation_protocol: result.protocol } : {}),
+          sealed_payload: sealNfcePayload(payload, identity) }, actor)));
+      } catch {
+        // Cancelada na SEFAZ, mas a gravação falhou: a consulta de protocolo registra o cancelamento depois.
+        throw new NfceError("CANCEL_UNCERTAIN", { document: claimed });
+      }
+    }
+    // Recusado ou sem resposta: a nota continua emitida. A resposta fica guardada para conferência.
+    const kept = await transition(db, property, claimed, "issued", { sealed_payload: sealNfcePayload(payload, identity) }, actor)
+      .then(nfceDocumentFromRow).catch(() => claimed);
+    if (result.outcome === "rejected") {
+      const code = /^\d+$/.test(result.statusCode) ? ` (código ${result.statusCode})` : "";
+      throw new NfceError("CANCEL_REJECTED", { document: kept,
+        text: `A SEFAZ não aceitou o cancelamento. Motivo: ${shortMessage(result.message, "não informado")}${code}. A nota continua emitida.` });
+    }
+    throw new NfceError("CANCEL_UNCERTAIN", { document: kept });
+  } finally {
+    certificate.pfx.fill(0);
+    clearReservationMapResponseCache();
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// PDF, XML e situação do serviço
+// ---------------------------------------------------------------------------------------------------------------
+
+/** DANFE da nota de consumo, gerado na hora a partir do XML guardado cifrado. Nada é gravado em disco. */
+export async function getNfcePdf(id: string): Promise<{ pdf: Uint8Array; filename: string; cancelled: boolean }> {
+  const { document, payload } = await loadDocument(id);
+  if ((document.status !== "issued" && document.status !== "cancelled") || !payload.nfeProcXml) throw new NfceError("NOT_ISSUED", { document });
+  const core = await loadNfceCore();
+  const cancelled = document.status === "cancelled";
+  try {
+    return { pdf: await core.renderDanfeNfcePdf(payload.nfeProcXml, { cancelled }), cancelled,
+      filename: `nfce-${document.number}-serie-${document.series}${cancelled ? "-cancelada" : ""}.pdf` };
+  } catch { throw new NfceError("DOCUMENT_UNAVAILABLE", { document }); }
+}
+
+/** XML de guarda da nota (nfeProc) ou, com kind "cancellation", o do evento de cancelamento. */
+export async function getNfceXml(id: string, kind: "note" | "cancellation" = "note"): Promise<{ xml: string; filename: string }> {
+  const { document, payload } = await loadDocument(id);
+  if ((document.status !== "issued" && document.status !== "cancelled") || !payload.nfeProcXml || !document.accessKey) throw new NfceError("NOT_ISSUED", { document });
+  if (kind === "cancellation") {
+    if (document.status !== "cancelled" || !payload.cancellation?.procEventoXml) throw new NfceError("DOCUMENT_UNAVAILABLE", { document });
+    return { xml: payload.cancellation.procEventoXml, filename: `nfce-${document.accessKey}-cancelamento.xml` };
+  }
+  return { xml: payload.nfeProcXml, filename: `nfce-${document.accessKey}.xml` };
+}
+
+let statusCache: { at: number; environment: NfceEnvironment; result: NfceServiceStatusResult } | null = null;
+/** Só para teste. */
+export function clearNfceServiceStatusCache() { statusCache = null; }
+
+/**
+ * Sonda do serviço da SEFAZ para a nota de consumo. Sem ambiente ou sem certificado responde "unconfigured" sem
+ * chamar ninguém. O resultado vale por 2 minutos, para a tela não consultar a SEFAZ a cada abertura.
+ */
+export async function getNfceServiceStatus(): Promise<NfceServiceStatusResult> {
+  const environment = nfceIssuanceEnvironment();
+  const unconfigured = (target: NfceEnvironment): NfceServiceStatusResult =>
+    ({ environment: target, state: "unconfigured", statusCode: null, message: null, checkedAt: new Date().toISOString() });
+  if (!environment) return unconfigured(nfceReadEnvironment());
+  if (statusCache && statusCache.environment === environment && Date.now() - statusCache.at < STATUS_CACHE_MS) return statusCache.result;
+  let certificate: NfceCertificate;
+  try { certificate = loadNfceCertificate(); } catch { return unconfigured(environment); }
+  try {
+    const core = await loadNfceCore();
+    const result = await core.nfceServiceStatus(environment, certificate);
+    statusCache = { at: Date.now(), environment, result };
+    return result;
+  } catch {
+    return { environment, state: "unreachable", statusCode: null, message: null, checkedAt: new Date().toISOString() };
+  } finally {
+    certificate.pfx.fill(0);
+  }
+}

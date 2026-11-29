@@ -1,0 +1,758 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+
+type Row = Record<string, unknown>;
+const state = vi.hoisted(() => ({
+  docs: [] as Record<string, unknown>[],
+  events: [] as { id: string; status: string; revision: number }[],
+  lastNumber: 0,
+  failRpc: null as null | ((name: string, args: Record<string, unknown>) => string | null),
+  bill: null as Record<string, unknown> | null,
+  billUnavailable: false,
+  /** Roda antes de cada reconferência da versão (instante de enviar). */
+  beforeRecheck: null as null | (() => void),
+  links: [] as Record<string, unknown>[],
+  linksAvailable: true,
+  charges: [] as Record<string, unknown>[],
+  reviews: [] as Record<string, unknown>[],
+  exclusions: [] as Record<string, unknown>[],
+  clearMap: vi.fn(),
+  core: {
+    buildNfceXml: vi.fn(), signNfceXml: vi.fn(), buildQrCodeUrl: vi.fn(), appendSupplement: vi.fn(), authorizeNfce: vi.fn(),
+    queryNfceProtocol: vi.fn(), nfceServiceStatus: vi.fn(), buildCancelEvent: vi.fn(), sendCancelEvent: vi.fn(), buildNfeProc: vi.fn(),
+    renderDanfeNfcePdf: vi.fn(),
+  },
+  clock: 0,
+}));
+
+// ---------------------------------------------------------------------------------------------------------------
+// Banco em memória com as MESMAS regras das funções de supabase/gestao/04-gestao-notas-fiscais.sql
+// (reserve_nfce_document e transition_nfce_document), para o teste provar a máquina de estados de verdade.
+// ---------------------------------------------------------------------------------------------------------------
+vi.mock("@supabase/supabase-js", () => {
+  const LIVE = ["submitting", "unknown", "issued"];
+  const fail = (code: string) => ({ data: null, error: { message: code } });
+  const stamp = () => new Date(Date.UTC(2026, 10, 20, 12, 0, 0) + (state.clock += 1000)).toISOString();
+  const reserve = (args: Row) => {
+    const snapshot = args.snapshot as Row;
+    const existing = state.docs.find(doc => doc.property_id === args.target_property && doc.request_id === args.request_key);
+    if (existing) {
+      if (existing.environment !== args.target_environment || existing.series !== args.target_series || existing.account_id !== snapshot.account_id
+        || existing.items_hash !== snapshot.items_hash) return fail("NFCE_REQUEST_REUSED");
+      return { data: structuredClone(existing), error: null };
+    }
+    if (state.docs.some(doc => doc.environment === args.target_environment && doc.account_id === snapshot.account_id && LIVE.includes(String(doc.status))))
+      return fail("NFCE_ACCOUNT_BUSY");
+    const released = state.docs.filter(doc => doc.environment === args.target_environment && doc.series === args.target_series && doc.number_released_at
+      && !state.docs.some(other => other.environment === doc.environment && other.series === doc.series && other.number === doc.number && !other.number_released_at))
+      .map(doc => Number(doc.number)).sort((a, b) => a - b)[0];
+    const number = released ?? (state.lastNumber += 1);
+    const now = stamp();
+    const created: Row = {
+      id: `d0000000-0000-4000-8000-${String(state.docs.length + 1).padStart(12, "0")}`, property_id: args.target_property, environment: args.target_environment,
+      series: args.target_series, number, access_key: null, account_id: snapshot.account_id, reservation_external_id: snapshot.reservation_external_id,
+      reservation_reference: snapshot.reservation_reference, status: "submitting", revision: 1, amount_cents: snapshot.amount_cents,
+      service_fee_cents: snapshot.service_fee_cents, service_fee_mode: snapshot.service_fee_mode, item_count: snapshot.item_count, items_hash: snapshot.items_hash,
+      account_version: snapshot.account_version, consumer_identified: snapshot.consumer_identified, sealed_payload: snapshot.sealed_payload,
+      transmission_started_at: null, rejection_code: null, rejection_message: null, protocol: null, issued_at: null, cancelled_at: null,
+      cancellation_protocol: null, cancellation_reason: null, number_released_at: null, actor: args.actor_name, request_id: args.request_key,
+      created_at: now, updated_at: now,
+    };
+    state.docs.push(created);
+    state.events.push({ id: String(created.id), status: "submitting", revision: 1 });
+    return { data: structuredClone(created), error: null };
+  };
+  const transition = (args: Row) => {
+    const changes = args.changes as Row;
+    const allowed = ["sealed_payload", "access_key", "transmission_started", "protocol", "issued_at", "rejection_code", "rejection_message",
+      "release_number", "cancelled_at", "cancellation_protocol", "cancellation_reason"];
+    if (Object.keys(changes).some(key => !allowed.includes(key))
+      || ("access_key" in changes && !/^\d{44}$/.test(String(changes.access_key)))
+      || ("protocol" in changes && !/^\d{15}$/.test(String(changes.protocol)))
+      || ("cancellation_protocol" in changes && !/^\d{15}$/.test(String(changes.cancellation_protocol)))
+      || ("issued_at" in changes && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(changes.issued_at)))
+      || ("cancelled_at" in changes && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(changes.cancelled_at)))
+      || ("rejection_code" in changes && (String(changes.rejection_code).length < 1 || String(changes.rejection_code).length > 40))
+      || ("rejection_message" in changes && (String(changes.rejection_message).length < 1 || String(changes.rejection_message).length > 500))
+      || ("cancellation_reason" in changes && (String(changes.cancellation_reason).length < 15 || String(changes.cancellation_reason).length > 255))
+      || ("sealed_payload" in changes && String(changes.sealed_payload).length < 40)) return fail("NFCE_INPUT_INVALID");
+    const current = state.docs.find(doc => doc.id === args.target_document && doc.property_id === args.target_property);
+    if (!current) return fail("NFCE_NOT_FOUND");
+    if (current.revision !== args.expected_revision) return fail("NFCE_CHANGED");
+    const next = String(args.next_status);
+    const has = (key: string) => key in changes;
+    let release = false;
+    if (next === "submitting") {
+      if (current.status !== "submitting" || current.transmission_started_at || !has("access_key") || !has("sealed_payload") || changes.transmission_started !== true)
+        return fail("NFCE_TRANSITION_INVALID");
+    } else if (next === "unknown") {
+      if (!["submitting", "unknown"].includes(String(current.status)) || !current.transmission_started_at) return fail("NFCE_TRANSITION_INVALID");
+    } else if (next === "issued") {
+      if (current.status === "issued") { if (!has("sealed_payload")) return fail("NFCE_TRANSITION_INVALID"); }
+      else if (!["submitting", "unknown"].includes(String(current.status)) || !current.transmission_started_at || !has("protocol") || !has("issued_at") || !has("sealed_payload"))
+        return fail("NFCE_TRANSITION_INVALID");
+    } else if (next === "rejected") {
+      if (current.status === "rejected") {
+        if (current.number_released_at || changes.release_number !== true) return fail("NFCE_TRANSITION_INVALID");
+        release = true;
+      } else {
+        if (!["submitting", "unknown"].includes(String(current.status)) || !has("rejection_code") || !has("rejection_message")) return fail("NFCE_TRANSITION_INVALID");
+        release = !current.transmission_started_at || changes.release_number === true;
+      }
+    } else if (next === "cancelled") {
+      if (current.status !== "issued" || !has("cancelled_at") || !has("sealed_payload")) return fail("NFCE_TRANSITION_INVALID");
+    } else return fail("NFCE_INPUT_INVALID");
+    const now = stamp();
+    const wasIssued = current.status === "issued";
+    Object.assign(current, {
+      status: next, revision: Number(current.revision) + 1, actor: args.actor_name, updated_at: now,
+      sealed_payload: changes.sealed_payload ?? current.sealed_payload,
+      access_key: next === "submitting" ? changes.access_key : current.access_key,
+      transmission_started_at: next === "submitting" ? now : current.transmission_started_at,
+      protocol: next === "issued" && !wasIssued ? changes.protocol : current.protocol,
+      issued_at: next === "issued" && !wasIssued ? changes.issued_at : current.issued_at,
+      rejection_code: next === "rejected" ? current.rejection_code ?? changes.rejection_code : null,
+      rejection_message: next === "rejected" ? current.rejection_message ?? changes.rejection_message : null,
+      number_released_at: release ? now : current.number_released_at,
+      cancelled_at: next === "cancelled" ? changes.cancelled_at : null,
+      cancellation_protocol: next === "cancelled" ? changes.cancellation_protocol ?? null : null,
+      cancellation_reason: next === "cancelled" ? changes.cancellation_reason ?? null : null,
+    });
+    state.events.push({ id: String(current.id), status: next, revision: Number(current.revision) });
+    return { data: structuredClone(current), error: null };
+  };
+  return { createClient: () => ({
+    rpc: async (name: string, args: Row) => {
+      // cada chamada cede a vez, como uma ida real ao banco: é o que deixa dois cliques se cruzarem no teste
+      await Promise.resolve();
+      const forced = state.failRpc?.(name, args);
+      if (forced) return fail(forced);
+      return name === "reserve_nfce_document" ? reserve(args) : name === "transition_nfce_document" ? transition(args) : fail("unknown function");
+    },
+    from: (table: string) => {
+      const filters: [string, unknown][] = [];
+      const query = {
+        select: () => query,
+        eq: (column: string, value: unknown) => { filters.push([column, value]); return query; },
+        single: async () => table === "properties" ? { data: { id: "property-synthetic" }, error: null } : { data: null, error: { message: "unexpected" } },
+        maybeSingle: async () => {
+          if (table !== "nfce_documents") return { data: null, error: { message: "unexpected" } };
+          const found = state.docs.find(doc => filters.every(([column, value]) => doc[column] === value));
+          return { data: found ? structuredClone(found) : null, error: null };
+        },
+      };
+      return query;
+    },
+  }) };
+});
+
+vi.mock("@/gestao/lib/integrations/consumos/consumption-raw-lines.server", () => ({
+  readRawConsumptionBill: async () => state.billUnavailable ? { state: "unavailable", issue: "database_error" }
+    : state.bill ? { state: "ready", bill: structuredClone(state.bill) } : { state: "not_found" },
+  readConsumptionBillVersion: async () => {
+    state.beforeRecheck?.();
+    return state.billUnavailable ? { state: "unavailable", issue: "database_error" }
+      : state.bill ? { state: "ready", version: state.bill.version, status: state.bill.status } : { state: "not_found" };
+  },
+}));
+vi.mock("@/gestao/lib/integrations/consumos/consumption-charge.server", () => ({
+  listImportedConsumptionCharges: async () => ({ state: "connected", charges: structuredClone(state.charges) }) }));
+vi.mock("@/gestao/lib/integrations/consumos/consumption-review.server", () => ({
+  listConsumptionReviews: async () => ({ state: "connected", reviews: structuredClone(state.reviews) }),
+  listConsumptionExclusions: async () => ({ state: "connected", exclusions: structuredClone(state.exclusions) }) }));
+vi.mock("@/gestao/lib/reservations/reservation-map-response-cache.server", () => ({ clearReservationMapResponseCache: () => state.clearMap() }));
+vi.mock("./nfce-core.server", () => ({ loadNfceCore: async () => state.core }));
+// As leituras da Base, em cima do mesmo banco em memória (a abertura do conteúdo cifrado é a de verdade).
+vi.mock("./notes-read.server", async () => {
+  const { nfceDocumentFromRow } = await import("./notes-contract");
+  const { unsealNfcePayload } = await import("./nfce/sealed-payload.server");
+  return {
+    nfceReadEnvironment: () => process.env.FISCAL_NFCE_ENVIRONMENT === "homologation" ? "homologation" : "production",
+    listProductMap: async () => ({ available: state.linksAvailable, entries: structuredClone(state.links) }),
+    listNfceDocuments: async (filters: { environment?: string; accountId?: string; statuses?: string[] }) => {
+      const documents = state.docs.filter(doc => (!filters.environment || doc.environment === filters.environment)
+        && (!filters.accountId || doc.account_id === filters.accountId) && (!filters.statuses || filters.statuses.includes(String(doc.status))))
+        .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).map(doc => nfceDocumentFromRow(structuredClone(doc) as never));
+      return { available: true, documents, total: documents.length, page: 1, pageSize: 50 };
+    },
+    getNfceDocumentPayload: async (id: string) => {
+      const row = state.docs.find(doc => doc.id === id);
+      return row ? { document: nfceDocumentFromRow(structuredClone(row) as never), payload: unsealNfcePayload(structuredClone(row) as never) } : null;
+    },
+  };
+});
+
+import { SYNTHETIC_CNPJ } from "./certificate.test-fixture";
+import {
+  NfceError, cancelNfce, clearNfceServiceStatusCache, getNfcePdf, getNfceServiceStatus, getNfceXml, issueNfce, nfceErrorMessage, previewNfce, queryNfce,
+} from "./nfce-issuance.server";
+import { unsealNfcePayload } from "./nfce/sealed-payload.server";
+import { ACCOUNTANT_CATALOG_VERSION } from "./notes-contract";
+
+const ACCOUNT = "11111111-1111-4111-8111-111111111111";
+const WATER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const SNACK = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const DOUBT = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const REQUEST_A = "a0000000-0000-4000-8000-000000000001";
+const REQUEST_B = "b0000000-0000-4000-8000-000000000002";
+const PROTOCOL = "124260000000001";
+// CPF fictício com dígitos verificadores válidos (o mesmo dos testes de nota de hospedagem).
+const CPF = "52998224725";
+const keyFor = (number: number) => `242611${"1".repeat(14)}65001${String(number).padStart(9, "0")}1${"7".repeat(8)}0`;
+const link = (category: string, productId: string, catalogSourceRow: number) => ({ category, productId, catalogVersion: ACCOUNTANT_CATALOG_VERSION,
+  catalogSourceRow, productName: "sintético", status: "approved", revision: 1, actor: "synthetic", note: null, updatedAt: "2026-11-20T12:00:00Z" });
+const line = (category: string, productId: string, description: string, quantity: number, unitPriceCents: number) => ({ category, productId, description, quantity, unitPriceCents });
+function setBill(extra: Row = {}, lines = [line("minibar", WATER, "Água sem gás", 2, 500), line("pool_bar", SNACK, "Bolinho", 1, 6000)]) {
+  const productsCents = lines.reduce((sum, item) => sum + item.quantity * item.unitPriceCents, 0);
+  const serviceFeeCents = Math.round(lines.filter(item => item.category === "pool_bar").reduce((sum, item) => sum + item.quantity * item.unitPriceCents, 0) / 10);
+  state.bill = { accountId: ACCOUNT, version: 9, status: "paid", staysReservationId: "stays-synthetic", suiteLabel: "Suíte 07", serviceChargeWaived: false,
+    paymentMethod: "pix", paidAt: "2026-11-20T15:00:00Z", updatedAt: "2026-11-20T15:00:00Z", lines,
+    totals: { productsCents, serviceFeeCents, totalCents: productsCents + serviceFeeCents, consistent: true }, ...extra };
+  state.charges = [{ accountId: ACCOUNT, reservationExternalId: "stays-synthetic", reservationReference: "QA01", amountCents: productsCents + serviceFeeCents,
+    sourceAmountCents: productsCents + serviceFeeCents, distributedCents: 0, sourceVersion: 8, status: "active" }];
+}
+const authorized = (number = 1) => ({ outcome: "authorized", accessKey: keyFor(number), protocol: PROTOCOL, receivedAt: "2026-11-20T12:10:00-03:00",
+  statusCode: "100", message: "Autorizado o uso da NF-e", protNFeXml: "<protNFe>synthetic</protNFe>",
+  nfeProcXml: `<nfeProc><NFe><infNFe Id="NFe${keyFor(number)}"/></NFe><protNFe>synthetic</protNFe></nfeProc>`, responseXml: "<retEnviNFe>100</retEnviNFe>" });
+const issue = (requestId = REQUEST_A, extra: Row = {}) => issueNfce({ accountId: ACCOUNT, requestId, actor: "synthetic-admin", ...extra });
+const doc = (index = 0) => state.docs[index];
+const sealed = (index = 0) => unsealNfcePayload(structuredClone(doc(index)) as never);
+const code = async (promise: Promise<unknown>) => promise.then(() => "resolved", error => error instanceof NfceError ? error.code : `unexpected:${String(error)}`);
+
+beforeEach(() => {
+  state.docs = []; state.events = []; state.lastNumber = 0; state.failRpc = null; state.billUnavailable = false; state.beforeRecheck = null;
+  state.linksAvailable = true; state.reviews = []; state.exclusions = []; state.clock = 0;
+  state.links = [link("minibar", WATER, 7), link("pool_bar", SNACK, 12), link("pool_bar", DOUBT, 22)];
+  setBill();
+  state.clearMap.mockReset();
+  for (const mock of Object.values(state.core)) mock.mockReset();
+  state.core.buildNfceXml.mockImplementation((input: { number: number }) =>
+    ({ xml: `<NFe><infNFe Id="NFe${keyFor(input.number)}"><nNF>${input.number}</nNF></infNFe></NFe>`, accessKey: keyFor(input.number) }));
+  state.core.signNfceXml.mockImplementation((xml: string) => xml.replace("</NFe>", "<Signature><DigestValue>c3ludGhldGlj</DigestValue></Signature></NFe>"));
+  state.core.buildQrCodeUrl.mockImplementation((input: { accessKey: string }) => `https://qr.example.test/?p=${input.accessKey}|3|2`);
+  state.core.appendSupplement.mockImplementation((xml: string, supplement: { qrCode: string; urlChave: string }) =>
+    xml.replace("<Signature>", `<infNFeSupl><qrCode>${supplement.qrCode}</qrCode><urlChave>${supplement.urlChave}</urlChave></infNFeSupl><Signature>`));
+  state.core.buildNfeProc.mockImplementation((signedXml: string, protocol: string) => `<nfeProc>${signedXml}${protocol}</nfeProc>`);
+  state.core.authorizeNfce.mockImplementation(async (signedXml: string) => authorized(Number(/<nNF>(\d+)<\/nNF>/.exec(signedXml)![1])));
+  state.core.buildCancelEvent.mockImplementation((input: { accessKey: string }) => ({ xml: `<evento>${input.accessKey}</evento>`, eventId: `ID110111${input.accessKey}01` }));
+  state.core.renderDanfeNfcePdf.mockResolvedValue(new Uint8Array([37, 80, 68, 70]));
+  clearNfceServiceStatusCache();
+  const emitter = { xNome: "EMPRESA SINTETICA LTDA", xFant: "Pousada Sintética", xLgr: "Rua Sintética", nro: "100", xBairro: "Centro",
+    cMun: "2400000", xMun: "MUNICIPIO SINTETICO", UF: "RN", CEP: "59000000", IE: "200000000", CRT: "1" };
+  for (const [key, value] of Object.entries({
+    SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "synthetic", FISCAL_ISSUANCE_KEY_BASE64: Buffer.alloc(32, 1).toString("base64"),
+    FISCAL_NFCE_ISSUANCE_ENABLED: "true", FISCAL_NFCE_ENVIRONMENT: "homologation", FISCAL_CNPJ: SYNTHETIC_CNPJ, FISCAL_NFCE_EMITTER_JSON: JSON.stringify(emitter),
+    FISCAL_NFSE_PFX_BASE64: Buffer.alloc(2000, 7).toString("base64"), FISCAL_NFSE_PFX_PASSPHRASE: "synthetic-passphrase",
+  })) vi.stubEnv(key, value);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-20T12:00:00Z"));
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+
+describe("NFC-e preview (live account, readable blocks)", () => {
+  it("computes items from raw lines, leaves the service fee out of the note and explains nothing is blocking", async () => {
+    const preview = await previewNfce(ACCOUNT);
+    expect(preview).toMatchObject({ accountId: ACCOUNT, reservationExternalId: "stays-synthetic", reservationReference: "QA01", environment: "homologation",
+      suiteLabel: "Suíte 07", accountStatus: "paid", accountVersion: 9, productsCents: 7000, serviceFeeCents: 600, serviceFeeMode: "excluded",
+      amountCents: 7000, paidCents: 7600, payment: { method: "pix", label: "PIX", tPag: "17" }, blocks: [], canIssue: true, existing: null });
+    expect(preview.items.map(item => [item.lineNumber, item.description, item.quantity, item.unitPriceCents, item.totalCents, item.classification?.cfop])).toEqual([
+      [1, "Água sem gás", 2, 500, 1000, "5405"], [2, "Bolinho", 1, 6000, 6000, "5101"]]);
+    expect(preview.itemsHash).toMatch(/^[0-9a-f]{64}$/);
+    // só leitura: nenhum número reservado, nada montado, nada enviado
+    expect(state.docs).toEqual([]);
+    expect(state.core.buildNfceXml).not.toHaveBeenCalled();
+  });
+
+  it("puts the service fee in the note total only in voutro mode", async () => {
+    vi.stubEnv("FISCAL_NFCE_SERVICE_FEE_MODE", "voutro");
+    expect(await previewNfce(ACCOUNT)).toMatchObject({ serviceFeeMode: "voutro", productsCents: 7000, serviceFeeCents: 600, amountCents: 7600, paidCents: 7600 });
+  });
+
+  it("blocks the whole note when a product has no approved link, saying which one and where to fix", async () => {
+    state.links = [link("minibar", WATER, 7)];
+    const preview = await previewNfce(ACCOUNT);
+    expect(preview.canIssue).toBe(false);
+    expect(preview.blocks).toEqual([]);
+    expect(preview.items[1].blocks).toEqual([{ code: "PRODUCT_UNMAPPED", productId: SNACK, productName: "Bolinho", href: "/gestao/fiscal/produtos",
+      message: "Falta vincular o produto \"Bolinho\" (bar da piscina) a um item da tabela da contabilidade." }]);
+    await expect(issue()).rejects.toMatchObject({ code: "ISSUE_BLOCKED", detail: { text: expect.stringContaining("Falta vincular o produto \"Bolinho\"") } });
+    expect(state.docs).toEqual([]);
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+  });
+
+  it("blocks the whole note when a product is linked to a row the accountant has not cleared", async () => {
+    setBill({}, [line("minibar", WATER, "Água sem gás", 1, 500), line("pool_bar", DOUBT, "Americano", 1, 3500)]);
+    const preview = await previewNfce(ACCOUNT);
+    expect(preview.canIssue).toBe(false);
+    expect(preview.items[1].classification).toBeNull();
+    expect(preview.items[1].blocks).toMatchObject([{ code: "PRODUCT_PENDING_REVIEW", productId: DOUBT, message: expect.stringContaining("a contabilidade ainda não liberou") }]);
+    expect(await code(issue())).toBe("ISSUE_BLOCKED");
+    expect(state.docs).toEqual([]);
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+  });
+
+  it("only issues for an account that is paid, with a known payment method", async () => {
+    setBill({ status: "closed_pending_payment", paymentMethod: null, paidAt: null });
+    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "ACCOUNT_NOT_PAID", message: "A conta está fechada, mas ainda não foi paga. A nota só sai depois do pagamento." }]);
+    setBill({ status: "open", paymentMethod: null, paidAt: null });
+    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "ACCOUNT_NOT_PAID", message: "A conta ainda está aberta. A nota só sai depois do pagamento." }]);
+    setBill({ paymentMethod: null });
+    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "PAYMENT_METHOD_UNSUPPORTED" }]);
+    setBill({ paymentMethod: "cheque" });
+    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "PAYMENT_METHOD_UNSUPPORTED", message: "A forma de pagamento desta conta não é reconhecida para a nota de consumo." }]);
+    expect(await code(issue())).toBe("ISSUE_BLOCKED");
+    expect(state.docs).toEqual([]);
+  });
+
+  it("only issues for an account associated with a reservation", async () => {
+    state.charges = [];
+    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "ACCOUNT_NOT_LINKED", href: "/gestao/consumo" }]);
+    // associada na revisão, mesmo ainda sem cobrança gravada: vale
+    state.reviews = [{ accountId: ACCOUNT, reservationExternalId: "stays-synthetic", reservationReference: "QA01", state: "linked", revision: 1 }];
+    expect(await previewNfce(ACCOUNT)).toMatchObject({ canIssue: true, reservationReference: "QA01" });
+    state.reviews = [{ ...state.reviews[0], state: "unlinked" }];
+    expect((await previewNfce(ACCOUNT)).canIssue).toBe(false);
+    // o aplicativo aponta para outra reserva
+    setBill({ staysReservationId: "another-stay" });
+    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "ACCOUNT_NOT_LINKED", message: expect.stringContaining("aponta para outra reserva") }]);
+    setBill();
+    state.exclusions = [{ accountId: ACCOUNT, excluded: true, revision: 1 }];
+    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "ACCOUNT_NOT_LINKED", message: expect.stringContaining("retirada do controle") }]);
+  });
+
+  it("blocks when the account does not close with what was charged or with what the reservation records", async () => {
+    setBill();
+    state.bill!.totals = { ...(state.bill!.totals as Row), consistent: false };
+    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "TOTAL_MISMATCH" }]);
+    setBill();
+    state.charges = [{ ...state.charges[0], sourceAmountCents: 7000, amountCents: 7000 }];
+    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "TOTAL_MISMATCH", message: expect.stringContaining("R$ 76,00") }]);
+    state.charges = [{ ...state.charges[0], sourceAmountCents: 7600, amountCents: 5000 }];
+    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "LOCAL_ADJUSTMENT", href: "/gestao/reservas/QA01" }]);
+    setBill({}, []);
+    expect((await previewNfce(ACCOUNT)).blocks.map(block => block.code)).toContain("ACCOUNT_EMPTY");
+  });
+
+  it("says in plain words what is missing on the server, without transmitting anything", async () => {
+    vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "false");
+    expect((await previewNfce(ACCOUNT)).blocks).toEqual([{ code: "ISSUANCE_DISABLED", href: "/gestao/fiscal/situacao",
+      message: "A emissão de notas de consumo ainda não foi ligada no servidor." }]);
+    expect(await code(issue())).toBe("ISSUANCE_DISABLED");
+    vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "true");
+    vi.stubEnv("FISCAL_NFCE_EMITTER_JSON", "");
+    const preview = await previewNfce(ACCOUNT);
+    expect(preview.canIssue).toBe(false);
+    expect(preview.blocks).toMatchObject([{ code: "CONFIGURATION_MISSING", message: "Faltam os dados da empresa para a nota de consumo (FISCAL_NFCE_EMITTER_JSON)." }]);
+    await expect(issue()).rejects.toMatchObject({ code: "CONFIGURATION_MISSING" });
+    vi.stubEnv("FISCAL_NFCE_EMITTER_JSON", process.env.FISCAL_NFCE_EMITTER_JSON!);
+    expect(state.docs).toEqual([]);
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+  });
+
+  it("fails closed without certificate, sealing key or environment", async () => {
+    vi.stubEnv("FISCAL_NFSE_PFX_BASE64", "");
+    expect(await code(issue())).toBe("ISSUE_BLOCKED");
+    vi.stubEnv("FISCAL_NFSE_PFX_BASE64", Buffer.alloc(2000, 7).toString("base64"));
+    vi.stubEnv("FISCAL_ISSUANCE_KEY_BASE64", "");
+    expect(await code(issue())).toBe("FISCAL_KEY_MISSING");
+    vi.stubEnv("FISCAL_ISSUANCE_KEY_BASE64", Buffer.alloc(32, 1).toString("base64"));
+    vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "");
+    expect(await code(issue())).toBe("CONFIGURATION_MISSING");
+    expect(state.docs).toEqual([]);
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+  });
+
+  it("never treats an unreadable account or an unreadable link table as an empty one", async () => {
+    state.billUnavailable = true;
+    expect(await code(previewNfce(ACCOUNT))).toBe("SOURCE_UNAVAILABLE");
+    state.billUnavailable = false; state.linksAvailable = false;
+    expect(await code(previewNfce(ACCOUNT))).toBe("FISCAL_UNAVAILABLE");
+    state.linksAvailable = true; state.bill = null;
+    expect(await code(previewNfce(ACCOUNT))).toBe("ACCOUNT_NOT_FOUND");
+    expect(await code(previewNfce("not-a-uuid"))).toBe("INVALID_INPUT");
+  });
+});
+
+describe("NFC-e issuance state machine", () => {
+  it("reserves the number, records the signed XML before sending, sends once and stores the authorized note sealed", async () => {
+    const order: string[] = [];
+    state.core.authorizeNfce.mockImplementation(async () => {
+      order.push(`post:${doc().status}:${doc().revision}:${doc().transmission_started_at ? "recorded" : "unrecorded"}`);
+      // no instante do envio o XML assinado já está gravado, cifrado, na linha
+      expect(sealed().signedXml).toContain(`NFe${keyFor(1)}`);
+      return authorized(1);
+    });
+    const result = await issue(REQUEST_A, { consumerCpf: "529.982.247-25" });
+    expect(order).toEqual(["post:submitting:2:recorded"]);
+    expect(result).toMatchObject({ outcome: "issued", message: "Nota de consumo nº 1 emitida.",
+      document: { status: "issued", state: "issued", number: 1, series: 1, environment: "homologation", accessKey: keyFor(1), protocol: PROTOCOL,
+        amountCents: 7000, serviceFeeCents: 600, serviceFeeMode: "excluded", itemCount: 2, accountVersion: 9, consumerIdentified: true, revision: 3 } });
+    expect(state.events.map(event => event.status)).toEqual(["submitting", "submitting", "issued"]);
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+    expect(state.core.authorizeNfce.mock.calls[0][2]).toBe("homologation");
+    // o que foi para o núcleo: itens crus classificados, pagamento = valor da nota, QR e chave de consulta configurados
+    expect(state.core.buildNfceXml).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      environment: "homologation", series: 1, number: 1, consumerCpf: CPF, urlChave: "www.set.rn.gov.br/nfce/consulta",
+      payments: [{ tPag: "17", amountCents: 7000, tpIntegra: "2" }],
+      items: [expect.objectContaining({ description: "Água sem gás", quantity: 2, unitPriceCents: 500, totalCents: 1000, ncm: "22011000", cfop: "5405" }),
+        expect.objectContaining({ description: "Bolinho", quantity: 1, unitPriceCents: 6000, totalCents: 6000, cfop: "5101" })] }));
+    expect(state.core.appendSupplement).toHaveBeenCalledOnce();
+    // guarda: CPF, itens, XML assinado e nfeProc só dentro do conteúdo cifrado
+    const payload = sealed();
+    expect(payload).toMatchObject({ version: 1, consumer: { cpf: CPF }, account: { id: ACCOUNT, version: 9, paymentMethod: "pix", paidCents: 7600 },
+      nfeProcXml: expect.stringContaining(keyFor(1)), authorizationResponseXml: "<retEnviNFe>100</retEnviNFe>" });
+    expect(JSON.stringify(doc())).not.toContain(CPF);
+    expect(JSON.stringify(doc())).not.toContain("Bolinho");
+    expect(state.clearMap).toHaveBeenCalled();
+  });
+
+  it("does not add the QR block twice when the core already returns it", async () => {
+    state.core.signNfceXml.mockImplementation((xml: string) => xml.replace("</NFe>", "<infNFeSupl><qrCode>x</qrCode></infNFeSupl><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"></Signature></NFe>"));
+    expect((await issue()).outcome).toBe("issued");
+    expect(state.core.appendSupplement).not.toHaveBeenCalled();
+  });
+
+  it("two clicks with the same request make one note and one send", async () => {
+    const results = await Promise.all([issue(REQUEST_A), issue(REQUEST_A)]);
+    expect(state.docs).toHaveLength(1);
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+    expect(doc()).toMatchObject({ status: "issued", number: 1 });
+    expect(results.map(result => result.document.id)).toEqual([doc().id, doc().id]);
+    // repetir depois de pronto devolve a mesma nota, sem reler a conta nem enviar
+    expect(await issue(REQUEST_A)).toMatchObject({ outcome: "issued", document: { id: doc().id, number: 1 } });
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+    expect(state.lastNumber).toBe(1);
+  });
+
+  it("two clicks with different requests still make one note for the account", async () => {
+    const results = await Promise.allSettled([issue(REQUEST_A), issue(REQUEST_B)]);
+    expect(state.docs).toHaveLength(1);
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    const refused = results.find(result => result.status === "rejected") as PromiseRejectedResult;
+    expect(["IN_PROGRESS", "ALREADY_ISSUED"]).toContain((refused.reason as NfceError).code);
+    // depois de emitida, um pedido novo é recusado antes de reservar qualquer número
+    await expect(issue("c0000000-0000-4000-8000-000000000003")).rejects.toMatchObject({ code: "ALREADY_ISSUED", detail: { document: { number: 1 } } });
+    expect(state.lastNumber).toBe(1);
+  });
+
+  it("refuses a request id that was already used for another account", async () => {
+    await issue(REQUEST_A);
+    expect(await code(issueNfce({ accountId: "99999999-9999-4999-8999-999999999999", requestId: REQUEST_A, actor: "synthetic-admin" }))).toBe("REQUEST_REUSED");
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks when the account changed since the confirmation the person saw", async () => {
+    const preview = await previewNfce(ACCOUNT);
+    setBill({ version: 10 }, [line("minibar", WATER, "Água sem gás", 3, 500), line("pool_bar", SNACK, "Bolinho", 1, 6000)]);
+    expect(await code(issue(REQUEST_A, { expectedAccountVersion: preview.accountVersion, expectedItemsHash: preview.itemsHash }))).toBe("ACCOUNT_CHANGED");
+    expect(await code(issue(REQUEST_A, { expectedItemsHash: preview.itemsHash }))).toBe("ACCOUNT_CHANGED");
+    expect(state.docs).toEqual([]);
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+  });
+
+  it("blocks when the account version changes at the instant of sending, and frees the number", async () => {
+    state.beforeRecheck = () => { state.bill = { ...state.bill!, version: 10 }; };
+    await expect(issue()).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+    expect(doc()).toMatchObject({ status: "rejected", rejection_code: "ACCOUNT_CHANGED", transmission_started_at: null, access_key: null,
+      rejection_message: "A conta mudou enquanto a nota era preparada. Nada foi enviado." });
+    expect(doc().number_released_at).not.toBeNull();
+    // a próxima emissão (conta já estável) reaproveita o número que nunca foi transmitido
+    state.beforeRecheck = null;
+    expect(await issue(REQUEST_B)).toMatchObject({ outcome: "issued", document: { number: 1, accountVersion: 10 } });
+    expect(state.lastNumber).toBe(1);
+  });
+
+  it("does not send when the account stops being paid or cannot be re-read at the instant of sending", async () => {
+    state.beforeRecheck = () => { state.bill = { ...state.bill!, status: "open" }; };
+    expect(await code(issue())).toBe("ACCOUNT_CHANGED");
+    state.beforeRecheck = () => { state.billUnavailable = true; };
+    setBill();
+    expect(await code(issue(REQUEST_B))).toBe("SOURCE_UNAVAILABLE");
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+    expect(state.docs.map(item => item.status)).toEqual(["rejected", "rejected"]);
+  });
+
+  it("frees the number and sends nothing when the note cannot be built or signed", async () => {
+    state.core.signNfceXml.mockImplementation(() => { throw new Error("CERTIFICATE_SIGNING_FAILED"); });
+    expect(await code(issue())).toBe("PREPARATION_FAILED");
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+    expect(doc()).toMatchObject({ status: "rejected", rejection_code: "NOT_SENT", transmission_started_at: null });
+    expect(doc().number_released_at).not.toBeNull();
+  });
+
+  it("does not send when the pre-send record cannot be written", async () => {
+    state.failRpc = (name, args) => name === "transition_nfce_document" && args.next_status === "submitting" ? "FISCAL_FORBIDDEN" : null;
+    expect(await code(issue())).toBe("FISCAL_UNAVAILABLE");
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+    expect(doc()).toMatchObject({ status: "submitting", revision: 1, transmission_started_at: null });
+  });
+
+  it("keeps the rejection code and reason, and frees the number only after the SEFAZ confirms the note is absent", async () => {
+    state.core.authorizeNfce.mockResolvedValue({ outcome: "rejected", statusCode: "878", message: "Rejeição: Endereço do site da UF da Consulta por chave de acesso diverge do previsto",
+      responseXml: "<retEnviNFe>878</retEnviNFe>" });
+    state.core.queryNfceProtocol.mockResolvedValue({ outcome: "unknown", reason: "timeout", statusCode: null, message: null, responseXml: null });
+    const result = await issue();
+    expect(result).toMatchObject({ outcome: "rejected", document: { status: "rejected", state: "rejected", rejectionCode: "878", numberReleased: false,
+      rejectionMessage: "Rejeição: Endereço do site da UF da Consulta por chave de acesso diverge do previsto" } });
+    expect(result.message).toBe("A SEFAZ recusou a nota. Motivo: Rejeição: Endereço do site da UF da Consulta por chave de acesso diverge do previsto (código 878). Corrija e emita de novo.");
+    expect(sealed().authorizationResponseXml).toBe("<retEnviNFe>878</retEnviNFe>");
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+    // número ainda preso: a próxima tentativa usa outro
+    expect(await issue(REQUEST_B)).toMatchObject({ document: { number: 2 } });
+    // a consulta confirma que a nota 1 não consta: só agora o número volta a ficar livre
+    state.core.queryNfceProtocol.mockResolvedValue({ outcome: "absent", statusCode: "217", message: "NF-e não consta na base de dados da SEFAZ", responseXml: "<retConsSitNFe>217</retConsSitNFe>" });
+    expect(await queryNfce(String(doc(0).id), "synthetic-admin")).toMatchObject({ outcome: "rejected", document: { numberReleased: true, rejectionCode: "878" } });
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(2);
+  });
+
+  it("frees the number right away when the absence is confirmed in the same request", async () => {
+    state.core.authorizeNfce.mockResolvedValueOnce({ outcome: "rejected", statusCode: "225", message: "Rejeição: Falha no Schema XML", responseXml: "<r/>" });
+    state.core.queryNfceProtocol.mockResolvedValue({ outcome: "absent", statusCode: "217", message: "não consta", responseXml: "<q/>" });
+    expect(await issue()).toMatchObject({ outcome: "rejected", document: { rejectionCode: "225", numberReleased: true } });
+    // rejeitada é final: outra tentativa é outra linha, e reaproveita o número liberado
+    expect(await issue(REQUEST_B)).toMatchObject({ outcome: "issued", document: { number: 1 } });
+    expect(state.docs.map(item => [item.status, item.number])).toEqual([["rejected", 1], ["issued", 1]]);
+    // o mesmo pedido da nota recusada continua devolvendo a recusa, sem reenviar
+    expect(await issue(REQUEST_A)).toMatchObject({ outcome: "rejected", document: { rejectionCode: "225" } });
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(2);
+  });
+
+  it("marks an uncertain answer as unknown and never sends again without a protocol query", async () => {
+    state.core.authorizeNfce.mockRejectedValueOnce(new Error("socket hang up"));
+    const result = await issue();
+    expect(result).toMatchObject({ outcome: "unknown", document: { status: "unknown", state: "processing", accessKey: keyFor(1) },
+      message: "Não foi possível confirmar se a SEFAZ registrou a nota. Não emita de novo: use \"Consultar resultado\"." });
+    // nada de consulta automática depois de um envio sem resposta
+    expect(state.core.queryNfceProtocol).not.toHaveBeenCalled();
+    // mesmo pedido, outro pedido, outro clique: ninguém reenvia
+    expect(await issue(REQUEST_A)).toMatchObject({ outcome: "unknown" });
+    await expect(issue(REQUEST_B)).rejects.toMatchObject({ code: "IN_PROGRESS" });
+    expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "IN_PROGRESS" }]);
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+    expect(state.docs).toHaveLength(1);
+  });
+
+  it("leaves unknown only through the protocol query: authorized becomes issued with the stored signed XML", async () => {
+    state.core.authorizeNfce.mockResolvedValueOnce({ outcome: "unknown", reason: "timeout", statusCode: null, message: null, responseXml: null });
+    await issue();
+    state.core.queryNfceProtocol.mockResolvedValueOnce({ outcome: "unknown", reason: "service_unavailable", statusCode: "108", message: "Serviço paralisado", responseXml: null });
+    expect(await code(queryNfce(String(doc().id), "synthetic-admin"))).toBe("QUERY_PENDING");
+    expect(doc().status).toBe("unknown");
+    state.core.queryNfceProtocol.mockResolvedValueOnce({ outcome: "authorized", accessKey: keyFor(1), protocol: PROTOCOL, receivedAt: "2026-11-20T09:00:05-03:00",
+      statusCode: "100", message: "Autorizado", protNFeXml: "<protNFe>q</protNFe>", responseXml: "<retConsSitNFe>100</retConsSitNFe>" });
+    expect(await queryNfce(String(doc().id), "synthetic-admin")).toMatchObject({ outcome: "issued", document: { status: "issued", protocol: PROTOCOL, number: 1 } });
+    expect(state.core.buildNfeProc).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`NFe${keyFor(1)}`), "<protNFe>q</protNFe>");
+    expect(sealed()).toMatchObject({ nfeProcXml: expect.stringContaining("<protNFe>q</protNFe>"), queryResponseXml: "<retConsSitNFe>100</retConsSitNFe>" });
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+    expect(state.events.map(event => event.status)).toEqual(["submitting", "submitting", "unknown", "issued"]);
+  });
+
+  it("accepts 'absent' for an unanswered send only after the safety interval, then frees the account and the number", async () => {
+    state.core.authorizeNfce.mockResolvedValueOnce({ outcome: "unknown", reason: "timeout", statusCode: null, message: null, responseXml: null });
+    await issue();
+    state.core.queryNfceProtocol.mockResolvedValue({ outcome: "absent", statusCode: "217", message: "não consta", responseXml: "<q/>" });
+    // logo depois do envio a nota ainda pode estar a caminho: "não consta" não conclui nada
+    vi.setSystemTime(new Date(Date.parse(String(doc().transmission_started_at)) + 60_000));
+    expect(await code(queryNfce(String(doc().id), "synthetic-admin"))).toBe("QUERY_PENDING");
+    expect(doc()).toMatchObject({ status: "unknown", number_released_at: null });
+    vi.setSystemTime(new Date(Date.parse(String(doc().transmission_started_at)) + 6 * 60_000));
+    expect(await queryNfce(String(doc().id), "synthetic-admin")).toMatchObject({ outcome: "rejected", document: { rejectionCode: "217", numberReleased: true } });
+    expect(await issue(REQUEST_B)).toMatchObject({ outcome: "issued", document: { number: 1 } });
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(2);
+  });
+
+  it("resolves a 'duplicate' answer with an immediate protocol query, still without resending", async () => {
+    state.core.authorizeNfce.mockResolvedValueOnce({ outcome: "unknown", reason: "duplicate", statusCode: "204", message: "Duplicidade de NF-e", responseXml: "<r>204</r>" });
+    state.core.queryNfceProtocol.mockResolvedValueOnce({ outcome: "authorized", accessKey: keyFor(1), protocol: PROTOCOL, receivedAt: "2026-11-20T09:00:05-03:00",
+      statusCode: "100", message: "Autorizado", protNFeXml: "<protNFe>q</protNFe>", responseXml: "<q>100</q>" });
+    expect(await issue()).toMatchObject({ outcome: "issued", document: { status: "issued", protocol: PROTOCOL } });
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+  });
+
+  it("never frees a number the SEFAZ says already belongs to another note", async () => {
+    // número 1 usado fora do sistema: a SEFAZ acusa duplicidade e a nossa chave não consta
+    state.core.authorizeNfce.mockResolvedValueOnce({ outcome: "unknown", reason: "duplicate", statusCode: "539", message: "Duplicidade de NF-e, com diferença na Chave de Acesso", responseXml: "<r>539</r>" });
+    state.core.queryNfceProtocol.mockResolvedValue({ outcome: "absent", statusCode: "217", message: "não consta", responseXml: "<q>217</q>" });
+    const first = await issue();
+    expect(first).toMatchObject({ outcome: "rejected", document: { rejectionCode: "539", numberReleased: false },
+      message: "A SEFAZ informou que já existe outra nota com este número. Nada foi emitido; a próxima tentativa usa outro número." });
+    // consultar de novo não libera o número ocupado
+    expect(await queryNfce(String(doc().id), "synthetic-admin")).toMatchObject({ outcome: "rejected", document: { numberReleased: false } });
+    // a próxima tentativa anda para o número seguinte, em vez de repetir a duplicidade para sempre
+    expect(await issue(REQUEST_B)).toMatchObject({ outcome: "issued", document: { number: 2 } });
+    // a mesma proteção quando a duplicidade chega como recusa direta
+    state.docs = []; state.lastNumber = 0; setBill();
+    state.core.authorizeNfce.mockResolvedValueOnce({ outcome: "rejected", statusCode: "204", message: "Rejeição: Duplicidade de NF-e", responseXml: "<r>204</r>" });
+    expect(await issue("c0000000-0000-4000-8000-000000000003")).toMatchObject({ outcome: "rejected", document: { rejectionCode: "204", numberReleased: false } });
+    expect(await issue("c0000000-0000-4000-8000-000000000004")).toMatchObject({ outcome: "issued", document: { number: 2 } });
+  });
+
+  it("treats an authorization that does not match the sent note as uncertain", async () => {
+    state.core.authorizeNfce.mockResolvedValueOnce({ ...authorized(1), accessKey: keyFor(77) });
+    expect(await issue()).toMatchObject({ outcome: "unknown", document: { status: "unknown", protocol: null } });
+    state.core.authorizeNfce.mockResolvedValueOnce({ ...authorized(1), protocol: "123" });
+    setBill();
+    state.docs = []; state.lastNumber = 0;
+    expect(await issue(REQUEST_B)).toMatchObject({ outcome: "unknown" });
+  });
+
+  it("recovers by query when the note was authorized but the result could not be recorded", async () => {
+    state.failRpc = (name, args) => name === "transition_nfce_document" && args.next_status === "issued" ? "FISCAL_FORBIDDEN" : null;
+    await expect(issue()).rejects.toMatchObject({ code: "NFCE_UNCERTAIN", detail: { document: { status: "submitting" } } });
+    expect(doc()).toMatchObject({ status: "submitting", protocol: null });
+    expect(doc().transmission_started_at).not.toBeNull();
+    state.failRpc = null;
+    await expect(issue(REQUEST_B)).rejects.toMatchObject({ code: "IN_PROGRESS" });
+    state.core.queryNfceProtocol.mockResolvedValueOnce({ outcome: "authorized", accessKey: keyFor(1), protocol: PROTOCOL, receivedAt: "2026-11-20T09:00:05-03:00",
+      statusCode: "100", message: "Autorizado", protNFeXml: "<protNFe>q</protNFe>", responseXml: "<q>100</q>" });
+    expect(await queryNfce(String(doc().id), "synthetic-admin")).toMatchObject({ outcome: "issued" });
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes a number reservation that never reached the SEFAZ, but not while it may still be in progress", async () => {
+    state.failRpc = (name, args) => name === "transition_nfce_document" && args.next_status === "submitting" ? "FISCAL_FORBIDDEN" : null;
+    await issue().catch(() => undefined);
+    state.failRpc = null;
+    expect(await issue(REQUEST_A)).toMatchObject({ outcome: "processing", document: { status: "submitting" } });
+    expect(await code(queryNfce(String(doc().id), "synthetic-admin"))).toBe("NFCE_PREPARING");
+    vi.setSystemTime(new Date(Date.parse(String(doc().created_at)) + 3 * 60_000));
+    expect(await queryNfce(String(doc().id), "synthetic-admin")).toMatchObject({ outcome: "rejected",
+      document: { rejectionCode: "NOT_SENT", numberReleased: true }, message: "A nota não chegou a ser enviada para a SEFAZ. A conta pode ter a nota emitida de novo." });
+    expect(state.core.queryNfceProtocol).not.toHaveBeenCalled();
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+    expect(await issue(REQUEST_B)).toMatchObject({ outcome: "issued", document: { number: 1 } });
+  });
+
+  it("records a denial reported by the query as rejected without freeing the number", async () => {
+    state.core.authorizeNfce.mockResolvedValueOnce({ outcome: "unknown", reason: "timeout", statusCode: null, message: null, responseXml: null });
+    await issue();
+    state.core.queryNfceProtocol.mockResolvedValueOnce({ outcome: "denied", statusCode: "302", message: "Uso Denegado: Irregularidade fiscal do destinatário", responseXml: "<q>302</q>" });
+    expect(await queryNfce(String(doc().id), "synthetic-admin")).toMatchObject({ outcome: "rejected", document: { rejectionCode: "302", numberReleased: false } });
+  });
+
+  it("validates the request before anything else", async () => {
+    expect(await code(issue("not-a-uuid"))).toBe("INVALID_INPUT");
+    expect(await code(issueNfce({ accountId: "x", requestId: REQUEST_A, actor: "synthetic-admin" }))).toBe("INVALID_INPUT");
+    expect(await code(issue(REQUEST_A, { actor: " " }))).toBe("INVALID_INPUT");
+    expect(await code(issue(REQUEST_A, { consumerCpf: "52998224724" }))).toBe("CONSUMER_INVALID");
+    expect(await code(issue(REQUEST_A, { consumerCpf: "11222333000181" }))).toBe("CONSUMER_INVALID");
+    expect(await code(issue(REQUEST_A, { expectedItemsHash: "abc" }))).toBe("INVALID_INPUT");
+    expect(state.docs).toEqual([]);
+    // sem CPF a nota sai sem consumidor identificado
+    expect(await issue(REQUEST_A, { consumerCpf: "" })).toMatchObject({ document: { consumerIdentified: false } });
+    expect(sealed().consumer).toEqual({ cpf: null });
+  });
+});
+
+describe("NFC-e cancellation, files and service probe", () => {
+  const REASON = "Nota emitida com item lançado por engano";
+
+  it("cancels an issued note by event, recording the request before sending it", async () => {
+    await issue();
+    state.core.sendCancelEvent.mockImplementation(async () => {
+      expect(sealed().cancellation).toMatchObject({ reason: REASON, eventXml: `<evento>${keyFor(1)}</evento>` });
+      expect(doc()).toMatchObject({ status: "issued", revision: 4 });
+      return { outcome: "cancelled", statusCode: "135", message: "Evento registrado e vinculado a NF-e", protocol: "124260000000099",
+        registeredAt: "2026-11-20T09:20:00-03:00", procEventoXml: "<procEventoNFe>synthetic</procEventoNFe>", responseXml: "<retEnvEvento>135</retEnvEvento>" };
+    });
+    const result = await cancelNfce(String(doc().id), `  ${REASON}  `, "synthetic-admin");
+    expect(result).toMatchObject({ outcome: "cancelled", message: "Nota de consumo nº 1 cancelada.",
+      document: { status: "cancelled", state: "cancelled", cancellationReason: REASON, cancellationProtocol: "124260000000099", protocol: PROTOCOL } });
+    expect(state.core.buildCancelEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ environment: "homologation", cnpj: SYNTHETIC_CNPJ,
+      accessKey: keyFor(1), protocol: PROTOCOL, reason: REASON }));
+    expect(sealed().cancellation).toMatchObject({ procEventoXml: "<procEventoNFe>synthetic</procEventoNFe>", protocol: "124260000000099" });
+    // cancelada é final: cancelar de novo não envia outro evento; a conta pode ter nova nota
+    expect(await cancelNfce(String(doc().id), REASON, "synthetic-admin")).toMatchObject({ outcome: "cancelled" });
+    expect(state.core.sendCancelEvent).toHaveBeenCalledTimes(1);
+    expect(await issue(REQUEST_B)).toMatchObject({ outcome: "issued", document: { number: 2 } });
+  });
+
+  it("requires a 15 to 255 character reason and an issued note, and the issuance switch on", async () => {
+    await issue();
+    const id = String(doc().id);
+    expect(await code(cancelNfce(id, "curto", "synthetic-admin"))).toBe("CANCEL_REASON_INVALID");
+    expect(await code(cancelNfce(id, "x".repeat(256), "synthetic-admin"))).toBe("CANCEL_REASON_INVALID");
+    expect(await code(cancelNfce("d0000000-0000-4000-8000-999999999999", REASON, "synthetic-admin"))).toBe("NFCE_NOT_FOUND");
+    vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "false");
+    expect(await code(cancelNfce(id, REASON, "synthetic-admin"))).toBe("ISSUANCE_DISABLED");
+    vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "true");
+    state.docs[0] = { ...doc(), status: "unknown", protocol: null };
+    expect(await code(cancelNfce(id, REASON, "synthetic-admin"))).toBe("NOT_ISSUED");
+    expect(state.core.sendCancelEvent).not.toHaveBeenCalled();
+  });
+
+  it("keeps the note issued when the SEFAZ refuses or does not answer the cancellation", async () => {
+    await issue();
+    const id = String(doc().id);
+    state.core.sendCancelEvent.mockResolvedValueOnce({ outcome: "rejected", statusCode: "501", message: "Rejeição: Pedido de Cancelamento intempestivo", responseXml: "<r>501</r>" });
+    await expect(cancelNfce(id, REASON, "synthetic-admin")).rejects.toMatchObject({ code: "CANCEL_REJECTED",
+      detail: { text: "A SEFAZ não aceitou o cancelamento. Motivo: Rejeição: Pedido de Cancelamento intempestivo (código 501). A nota continua emitida." } });
+    expect(doc().status).toBe("issued");
+    expect(sealed().cancellation).toMatchObject({ responseXml: "<r>501</r>" });
+    state.core.sendCancelEvent.mockRejectedValueOnce(new Error("timeout"));
+    expect(await code(cancelNfce(id, REASON, "synthetic-admin"))).toBe("CANCEL_UNCERTAIN");
+    expect(doc().status).toBe("issued");
+    // a consulta descobre o cancelamento que ficou sem resposta
+    state.core.queryNfceProtocol.mockResolvedValueOnce({ outcome: "cancelled", accessKey: keyFor(1), protocol: PROTOCOL, receivedAt: "2026-11-20T09:00:05-03:00",
+      statusCode: "101", message: "Cancelamento de NF-e homologado", protNFeXml: "<protNFe/>", responseXml: "<q>101</q>",
+      cancellation: { protocol: "124260000000099", registeredAt: "2026-11-20T09:20:00-03:00", procEventoXml: "<procEventoNFe>q</procEventoNFe>" } });
+    expect(await queryNfce(id, "synthetic-admin")).toMatchObject({ outcome: "cancelled", document: { status: "cancelled", cancellationReason: REASON, cancellationProtocol: "124260000000099" } });
+  });
+
+  it("confirms an issued note by query without changing it, and refuses to guess on a contradictory answer", async () => {
+    await issue();
+    const id = String(doc().id);
+    const before = structuredClone(doc());
+    state.core.queryNfceProtocol.mockResolvedValueOnce({ outcome: "authorized", accessKey: keyFor(1), protocol: PROTOCOL, receivedAt: "x", statusCode: "100", message: "ok", protNFeXml: "<p/>", responseXml: "<q/>" });
+    expect(await queryNfce(id, "synthetic-admin")).toMatchObject({ outcome: "issued" });
+    expect(doc()).toEqual(before);
+    state.core.queryNfceProtocol.mockResolvedValueOnce({ outcome: "absent", statusCode: "217", message: "não consta", responseXml: "<q/>" });
+    expect(await code(queryNfce(id, "synthetic-admin"))).toBe("NFCE_INCONSISTENT");
+    state.core.queryNfceProtocol.mockRejectedValueOnce(new Error("network"));
+    expect(await code(queryNfce(id, "synthetic-admin"))).toBe("QUERY_UNAVAILABLE");
+    expect(doc()).toEqual(before);
+  });
+
+  it("serves the PDF and the XML only for issued or cancelled notes, opening the sealed content", async () => {
+    state.core.authorizeNfce.mockResolvedValueOnce({ outcome: "unknown", reason: "timeout", statusCode: null, message: null, responseXml: null });
+    await issue();
+    const id = String(doc().id);
+    expect(await code(getNfcePdf(id))).toBe("NOT_ISSUED");
+    expect(await code(getNfceXml(id))).toBe("NOT_ISSUED");
+    state.core.queryNfceProtocol.mockResolvedValueOnce({ outcome: "authorized", accessKey: keyFor(1), protocol: PROTOCOL, receivedAt: "2026-11-20T09:00:05-03:00",
+      statusCode: "100", message: "ok", protNFeXml: "<protNFe>q</protNFe>", responseXml: "<q/>" });
+    await queryNfce(id, "synthetic-admin");
+    const pdf = await getNfcePdf(id);
+    expect(pdf).toMatchObject({ filename: "nfce-1-serie-1.pdf", cancelled: false });
+    expect([...pdf.pdf]).toEqual([37, 80, 68, 70]);
+    expect(state.core.renderDanfeNfcePdf).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("<nfeProc>"), { cancelled: false });
+    expect(await getNfceXml(id)).toEqual({ filename: `nfce-${keyFor(1)}.xml`, xml: expect.stringContaining("<protNFe>q</protNFe>") });
+    expect(await code(getNfceXml(id, "cancellation"))).toBe("DOCUMENT_UNAVAILABLE");
+    expect(await code(getNfcePdf("d0000000-0000-4000-8000-999999999999"))).toBe("NFCE_NOT_FOUND");
+    expect(await code(getNfcePdf("not-a-uuid"))).toBe("NFCE_NOT_FOUND");
+  });
+
+  it("probes the SEFAZ service only when configured, and caches the answer", async () => {
+    state.core.nfceServiceStatus.mockResolvedValue({ environment: "homologation", state: "online", statusCode: "107", message: "Serviço em Operação", checkedAt: "2026-11-20T12:00:00Z" });
+    expect(await getNfceServiceStatus()).toMatchObject({ state: "online", statusCode: "107" });
+    expect(await getNfceServiceStatus()).toMatchObject({ state: "online" });
+    expect(state.core.nfceServiceStatus).toHaveBeenCalledTimes(1);
+    expect(state.core.nfceServiceStatus.mock.calls[0][0]).toBe("homologation");
+    clearNfceServiceStatusCache();
+    vi.stubEnv("FISCAL_NFSE_PFX_BASE64", "");
+    expect(await getNfceServiceStatus()).toMatchObject({ environment: "homologation", state: "unconfigured" });
+    vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "");
+    expect(await getNfceServiceStatus()).toMatchObject({ environment: "production", state: "unconfigured" });
+    expect(state.core.nfceServiceStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("turns every error into a plain sentence and never leaks raw text", () => {
+    expect(nfceErrorMessage(new NfceError("ISSUANCE_DISABLED"))).toEqual({ code: "ISSUANCE_DISABLED", message: "A emissão de notas de consumo ainda não foi ligada no servidor. Nada foi enviado." });
+    expect(nfceErrorMessage(new NfceError("ISSUE_BLOCKED", { text: "Falta vincular o produto \"X\"." }))).toEqual({ code: "ISSUE_BLOCKED", message: "Falta vincular o produto \"X\"." });
+    expect(nfceErrorMessage(new Error("relation gestao.nfce_documents does not exist"))).toEqual({ code: "FISCAL_UNAVAILABLE",
+      message: "Não foi possível concluir. Atualize a página e confira a situação da nota antes de tentar de novo." });
+  });
+});
