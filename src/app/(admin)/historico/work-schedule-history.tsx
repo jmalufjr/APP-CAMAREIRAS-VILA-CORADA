@@ -16,7 +16,7 @@ export async function WorkScheduleHistoryCard({ from, to }: { from: string; to: 
   type Row = { key: string; when: string; name: string; what: string; hours: string; note: string };
   const rows: Row[] = [];
   for (const w of weeks) {
-    if (w.regime === "antigo") {
+    if (w.rows.every((r) => Object.keys(r.cells).length === 0)) {
       for (const r of w.rows) {
         rows.push({
           key: `${w.start}-${r.staffId}`,
@@ -39,8 +39,8 @@ export async function WorkScheduleHistoryCard({ from, to }: { from: string; to: 
           when: `${WEEKDAY_SHORT[weekdayIndex(d)]} ${ddmm(d)}`,
           name: r.name,
           what: c.kind === "trabalho" ? svcName.get(c.serviceId ?? "") ?? "—" : c.kind === "folga_domingo" ? "Folga (domingo)" : "Folga",
-          hours: c.kind === "trabalho" ? `${c.arrival} às ${c.departure}` : "—",
-          note: [c.substitute ? "substituição" : "", c.locked ? "editado à mão" : ""].filter(Boolean).join(", "),
+          hours: c.kind === "trabalho" && c.arrival ? `${c.arrival} às ${c.departure}` : "—",
+          note: [w.regime === "antigo" ? "regra anterior" : "", c.substitute ? "substituição" : "", c.locked ? "editado à mão" : ""].filter(Boolean).join(", "),
         });
       }
     }
@@ -51,7 +51,7 @@ export async function WorkScheduleHistoryCard({ from, to }: { from: string; to: 
       <CardHeader>
         <CardTitle className="font-heading text-lg">Escala de trabalho no período · {rows.length} registro(s)</CardTitle>
         <p className="text-xs text-muted-foreground">
-          A partir de 16/12/2026, dia a dia (jornada 5x2); antes disso, o serviço de cada camareira na semana.
+          Dia a dia: até 15/12/2026 pela regra anterior (6x1) e, a partir de 16/12/2026, pela jornada 5x2.
         </p>
       </CardHeader>
       <CardContent>

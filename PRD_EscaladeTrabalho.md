@@ -104,3 +104,17 @@ Decididas em 29/11/2026, depois da análise:
   `/escala` (camareira, só leitura, último item do menu) e um card no Histórico.
 - **Pontos a observar**: a passagem de 15/12 para 16/12/2026 não é conferida contra a regra antiga (as folgas da 6x1 não
   estão cadastradas); feriados aparecem marcados na escala, mas pagamento/compensação de feriado não é calculado.
+
+## Ajuste de 29/11/2026: folgas da regra antiga
+
+- Folga fixa semanal na regra antiga (6x1, até 15/12/2026): Josivete segunda, Viviane terça, Regiane quarta, Neiva
+  quinta, Karolina sexta, Geovana sábado (efetiva a partir de 30/11/2026). Na semana em que o grupo dela folga no domingo,
+  ela folga no dia fixo **e** no domingo (decisão do proprietário).
+- As semanas da regra antiga também passam a ter escala dia a dia (`work_days`), com as **mesmas regras de substituição**
+  da jornada nova e os horários da regra antiga (Suítes 9:00–17:20, Cozinha e Ajuda na cozinha 7:00–15:20, Lavanderia e
+  Ajuda geral 8:00–16:20; semanas antes de 30/11 sem horário cadastrado). Isso permite conferir a passagem de 15/12 para
+  16/12 (nenhum aviso de mais de 6 dias seguidos).
+- Migração `133` / `supabase/producao/61-escala-folga-regra-antiga.sql`: coluna `work_staff.legacy_off` e início da
+  Geovana em 30/11/2026.
+- Correção feita junto: quem é da Ajuda geral cobre primeiro as folgas dos serviços mais importantes e só depois fica na
+  Ajuda geral (antes, com duas na Ajuda geral, as Suítes podiam ficar sem ninguém).

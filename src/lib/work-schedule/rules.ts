@@ -341,7 +341,9 @@ export function allocateDay(input: {
   for (const id of present) {
     if (out.has(id)) continue;
     const home = homes.get(id);
-    if (home && needed.includes(home) && (!taken.has(home) || home === last)) {
+    // Quem é do último serviço (Ajuda geral) não fica nele de saída: primeiro cobre as folgas dos serviços mais
+    // importantes; quem sobrar volta para ele no fim.
+    if (home && home !== last && needed.includes(home) && !taken.has(home)) {
       out.set(id, { serviceId: home, substitute: false });
       taken.add(home);
     }
@@ -363,7 +365,7 @@ export function allocateDay(input: {
       return present.indexOf(a) - present.indexOf(b);
     });
     const chosen = candidates[0];
-    out.set(chosen, { serviceId: vacant, substitute: true });
+    out.set(chosen, { serviceId: vacant, substitute: homes.get(chosen) !== vacant });
     taken.add(vacant);
   }
   for (const id of present) {

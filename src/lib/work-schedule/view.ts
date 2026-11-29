@@ -146,8 +146,10 @@ export async function loadScheduleWeeks(supabase: SupabaseClient, from: string, 
     // Linhas de folga: folgas fixas em ordem e, por último, o domingo quinzenal.
     const folgas = rows
       .map((r) => {
-        const fixed = dates.filter((d) => r.cells[d]?.kind === "folga_fixa").map((d) => WEEKDAY_NAMES[weekdayIndex(d)]);
-        const sunday = dates.filter((d) => r.cells[d]?.kind === "folga_domingo").map(() => "domingo");
+        // Semana maior que 7 dias (07/12 a 15/12/2026): o mesmo dia da semana aparece duas vezes, então mostra a data.
+        const label = (d: string, name: string) => (dates.length > 7 ? `${name} (${d.slice(8, 10)}/${d.slice(5, 7)})` : name);
+        const fixed = dates.filter((d) => r.cells[d]?.kind === "folga_fixa").map((d) => label(d, WEEKDAY_NAMES[weekdayIndex(d)]));
+        const sunday = dates.filter((d) => r.cells[d]?.kind === "folga_domingo").map((d) => label(d, "domingo"));
         const parts = [...fixed, ...sunday];
         return parts.length > 0 ? { name: r.name, text: parts.join(", ") } : null;
       })
@@ -173,14 +175,14 @@ export async function loadScheduleWeeks(supabase: SupabaseClient, from: string, 
 export function scheduleWarnings(weeks: ScheduleWeek[]): string[] {
   const out: string[] = [];
   const byStaff = new Map<string, { name: string; days: { date: string; working: boolean }[] }>();
-  for (const w of weeks.filter((x) => x.regime === "5x2")) {
+  for (const w of weeks) {
     for (const r of w.rows) {
       const entry = byStaff.get(r.staffId) ?? { name: r.name, days: [] };
       w.dates.forEach((d) => {
         if (r.cells[d]) entry.days.push({ date: d, working: r.cells[d].kind === "trabalho" });
       });
       byStaff.set(r.staffId, entry);
-      const fullWeek = w.dates.length === 7;
+      const fullWeek = w.regime === "5x2" && w.dates.length === 7;
       const offs = w.dates.filter((d) => r.cells[d] && r.cells[d].kind !== "trabalho").length;
       if (fullWeek && Object.keys(r.cells).length === 7 && offs !== 2) {
         out.push(`${r.name} tem ${offs} folga(s) na semana de ${w.start.slice(8, 10)}/${w.start.slice(5, 7)} (o 5x2 pede 2).`);

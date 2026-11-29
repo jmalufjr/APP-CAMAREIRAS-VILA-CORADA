@@ -5,7 +5,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { requireRole } from "@/lib/actions/authz";
 import { todayKey, yesterdayKey } from "@/lib/date";
 import { regenerateWorkSchedule } from "@/lib/work-schedule/generate";
-import { NEW_REGIME_START, departureFor, groupForNewStaff, type DayKind } from "@/lib/work-schedule/rules";
+import { departureFor, groupForNewStaff, type DayKind } from "@/lib/work-schedule/rules";
 
 const EDITORS = ["admin", "gerente_operacional"] as const;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -162,7 +162,6 @@ export async function setScheduleDay(input: { date: string; staffId: string; kin
   if (denied) return denied;
   if (!DATE.test(input.date) || !UUID.test(input.staffId)) return { error: "Dados inválidos." };
   if (input.date < todayKey()) return { error: "O passado não pode ser alterado." };
-  if (input.date < NEW_REGIME_START) return { error: "Até 15/12/2026 vale a escala da regra antiga." };
   const admin = createAdminClient();
   const { data: row } = await admin.from("work_days").select("id").eq("date", input.date).eq("staff_id", input.staffId).maybeSingle();
   if (!row) return { error: "Dia não encontrado na escala." };

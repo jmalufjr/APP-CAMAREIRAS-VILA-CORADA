@@ -1,4 +1,5 @@
-// Gera e grava a Escala de Trabalho (regime 5x2, a partir de 16/12/2026) até o fim da 4ª semana exibida.
+// Gera e grava a Escala de Trabalho até o fim da 4ª semana exibida: dia a dia nas semanas da regra antiga (até
+// 15/12/2026, folga fixa + domingo do grupo) e no regime 5x2 (a partir de 16/12/2026).
 // Nunca muda o passado (dias anteriores a hoje). Respeita as edições travadas pelo admin/gerente (locked), a não ser
 // com `force` (Sincronização Total), que devolve ao cálculo automático tudo de hoje em diante.
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -15,7 +16,9 @@ import {
   periodOf,
   periodsBetween,
   shortTime,
+  sundayGroupOf,
   weekOffs,
+  weekdayIndex,
   type DayKind,
   type Period,
   type StaffRule,
@@ -79,9 +82,9 @@ export async function regenerateWorkSchedule(options?: { force?: boolean }): Pro
   const [{ data: svcRows, error: e1 }, { data: staffRows, error: e2 }, { data: weekRows, error: e3 }, { data: assignRows, error: e4 }] =
     await Promise.all([
       supabase.from("work_service_types").select("id, position, arrival_time").eq("active", true).order("position"),
-      supabase.from("work_staff").select("id, name, off_kept, off_other, sunday_group, start_date, end_date, position").order("position").order("name"),
+      supabase.from("work_staff").select("id, name, off_kept, off_other, sunday_group, start_date, end_date, position, legacy_off").order("position").order("name"),
       supabase.from("work_weeks").select("id, start_date, end_date, regime").order("start_date"),
-      supabase.from("work_week_assignments").select("week_id, staff_id, service_type_id, locked"),
+      supabase.from("work_week_assignments").select("week_id, staff_id, service_type_id, locked, arrival_time, departure_time"),
     ]);
   const loadError = e1 ?? e2 ?? e3 ?? e4;
   if (loadError) return { error: loadError.message };
@@ -91,6 +94,9 @@ export async function regenerateWorkSchedule(options?: { force?: boolean }): Pro
   const arrivalOf = new Map((svcRows ?? []).map((s) => [s.id as string, shortTime(s.arrival_time as string)]));
   const allStaff = (staffRows ?? []).map(toStaffRule);
   const weeks = (weekRows ?? []) as WeekRow[];
+  const legacyTimeRows = assignRows;
+  // Folga fixa semanal da regra antiga (até 15/12/2026).
+  const legacyOffOf = new Map((staffRows ?? []).map((r) => [r.id as string, (r.legacy_off as number | null) ?? null]));
 
   const shown = displayPeriods(weeks, tomorrow);
   const horizonEnd = shown[shown.length - 1].end;
@@ -151,16 +157,18 @@ export async function regenerateWorkSchedule(options?: { force?: boolean }): Pro
   const aErr = await upsertInBatches(supabase, "work_week_assignments", assignmentUpserts, "week_id,staff_id");
   if (aErr) return { error: aErr };
 
-  // 2) Dia a dia, de hoje até o fim do horizonte.
-  const firstDay = today > NEW_REGIME_START ? today : NEW_REGIME_START;
-  const monthStart = `${firstDay.slice(0, 7)}-01`;
+  // 2) Dia a dia: semanas da regra antiga (folga fixa + domingo do grupo) e semanas 5x2. Dias de hoje em diante são
+  // recalculados (respeitando os travados); dias passados só são preenchidos se ainda não existirem.
+  const legacyWeeks = weeks.filter((w) => w.regime === "antigo");
+  const minDate = legacyWeeks[0]?.start_date ?? NEW_REGIME_START;
   const { data: dayRows, error: e5 } = await supabase
     .from("work_days")
     .select("date, staff_id, kind, service_type_id, substitute, locked")
-    .gte("date", monthStart)
+    .gte("date", minDate)
     .lte("date", horizonEnd);
   if (e5) return { error: e5.message };
   const existingDay = new Map((dayRows ?? []).map((r) => [`${r.date}|${r.staff_id}`, r]));
+  const datesWithRows = new Set((dayRows ?? []).map((r) => r.date as string));
 
   // Substituições no mês (desempate): as já gravadas antes de hoje contam.
   const subsByMonth = new Map<string, Map<string, number>>();
@@ -170,32 +178,87 @@ export async function regenerateWorkSchedule(options?: { force?: boolean }): Pro
     subsByMonth.set(date.slice(0, 7), m);
   };
   (dayRows ?? []).forEach((r) => {
-    if ((r.date as string) < firstDay && r.substitute) bumpSub(r.date as string, r.staff_id as string);
+    if ((r.date as string) < today && r.substitute) bumpSub(r.date as string, r.staff_id as string);
+  });
+
+  type Plan = {
+    weekId: string;
+    dates: string[];
+    staff: StaffRule[];
+    homes: Map<string, string>;
+    offOf: (staffId: string, date: string) => DayKind | undefined;
+    timesOf: (serviceId: string, date: string) => { arrival: string | null; departure: string | null };
+    manageStaff: boolean; // 5x2: apaga dias de quem saiu da escala
+  };
+  const plans: Plan[] = [];
+  const staffById = new Map(allStaff.map((s) => [s.id, s]));
+
+  for (const w of legacyWeeks) {
+    const assigns = assignByWeek.get(w.id) ?? [];
+    const homes = new Map(assigns.map((a) => [a.staff_id, a.service_type_id]));
+    const times = new Map<string, { arrival: string | null; departure: string | null }>();
+    (legacyTimeRows ?? [])
+      .filter((t) => t.week_id === w.id && t.arrival_time)
+      .forEach((t) => {
+        if (!times.has(t.service_type_id as string)) {
+          times.set(t.service_type_id as string, { arrival: shortTime(t.arrival_time as string), departure: shortTime(t.departure_time as string) });
+        }
+      });
+    plans.push({
+      weekId: w.id,
+      dates: datesBetween(w.start_date, w.end_date),
+      staff: assigns.map((a) => staffById.get(a.staff_id)).filter((s): s is StaffRule => !!s),
+      homes,
+      offOf: (staffId, date) => {
+        const s = staffById.get(staffId);
+        if (!s) return undefined;
+        const wd = weekdayIndex(date);
+        if (wd === 6 && s.sundayGroup && sundayGroupOf(date) === s.sundayGroup) return "folga_domingo";
+        if (legacyOffOf.get(staffId) === wd) return "folga_fixa";
+        return undefined;
+      },
+      timesOf: (serviceId) => times.get(serviceId) ?? { arrival: null, departure: null },
+      manageStaff: false,
+    });
+  }
+  periods.forEach((p, idx) => {
+    const weekId = weekIdByStart.get(p.start);
+    if (!weekId) return;
+    const staffInWeek = allStaff.filter((s) => s.startDate <= p.end && (!s.endDate || s.endDate >= p.start));
+    const offs = weekOffs(staffInWeek, mondayOf(p.start));
+    plans.push({
+      weekId,
+      dates: datesBetween(p.start, p.end),
+      staff: staffInWeek,
+      homes: homesByPeriod[idx],
+      offOf: (staffId, date) => offs.get(staffId)?.get(date),
+      timesOf: (serviceId, date) => {
+        const arrival = arrivalOf.get(serviceId) ?? null;
+        return { arrival, departure: arrival ? departureFor(arrival, date) : null };
+      },
+      manageStaff: true,
+    });
   });
 
   const dayUpserts: Record<string, unknown>[] = [];
   const toDelete: { date: string; staffId: string }[] = [];
-  periods.forEach((p, idx) => {
-    if (p.end < firstDay) return;
-    const weekId = weekIdByStart.get(p.start)!;
-    const homes = homesByPeriod[idx];
-    const prevHome = new Map([...(homesByPeriod[idx - 1] ?? new Map()).entries()]);
-    const nextHome = new Map([...(homesByPeriod[idx + 1] ?? new Map()).entries()]);
-    const staffInWeek = allStaff.filter((s) => s.startDate <= p.end && (!s.endDate || s.endDate >= p.start));
-    const offs = weekOffs(staffInWeek, mondayOf(p.start));
-
-    for (const date of datesBetween(p.start, p.end)) {
-      if (date < firstDay) continue;
+  plans.forEach((plan, idx) => {
+    const prevHome = plans[idx - 1]?.homes ?? new Map<string, string>();
+    const nextHome = plans[idx + 1]?.homes ?? new Map<string, string>();
+    for (const date of plan.dates) {
+      // Passado: nunca muda; só é preenchido se o dia ainda não tiver registro nenhum.
+      if (date < today && datesWithRows.has(date)) continue;
       const kinds = new Map<string, DayKind>();
       const lockedService = new Map<string, string>();
       const fixedRow = new Set<string>();
-      for (const s of allStaff) {
-        const key = `${date}|${s.id}`;
-        if (!isActiveOn(s, date) || !staffInWeek.includes(s)) {
-          if (existingDay.has(key)) toDelete.push({ date, staffId: s.id });
-          continue;
+      if (plan.manageStaff) {
+        for (const s of allStaff) {
+          if ((!isActiveOn(s, date) || !plan.staff.includes(s)) && existingDay.has(`${date}|${s.id}`)) toDelete.push({ date, staffId: s.id });
         }
-        const row = existingDay.get(key);
+      }
+      for (const s of plan.staff) {
+        if (!isActiveOn(s, date)) continue;
+        const row = existingDay.get(`${date}|${s.id}`);
         if (row?.locked && !force) {
           fixedRow.add(s.id);
           kinds.set(s.id, row.kind as DayKind);
@@ -203,12 +266,12 @@ export async function regenerateWorkSchedule(options?: { force?: boolean }): Pro
           if (row.substitute) bumpSub(date, s.id);
           continue;
         }
-        kinds.set(s.id, offs.get(s.id)?.get(date) ?? "trabalho");
+        kinds.set(s.id, plan.offOf(s.id, date) ?? "trabalho");
       }
-      const present = staffInWeek.filter((s) => kinds.get(s.id) === "trabalho").map((s) => s.id);
+      const present = plan.staff.filter((s) => kinds.get(s.id) === "trabalho").map((s) => s.id);
       const allocation = allocateDay({
         present,
-        homes,
+        homes: plan.homes,
         services,
         locked: lockedService,
         prevHome,
@@ -218,17 +281,17 @@ export async function regenerateWorkSchedule(options?: { force?: boolean }): Pro
       for (const [staffId, kind] of kinds) {
         if (fixedRow.has(staffId)) continue;
         const a = kind === "trabalho" ? allocation.get(staffId) : undefined;
-        const arrival = a ? arrivalOf.get(a.serviceId) ?? null : null;
+        const t = a ? plan.timesOf(a.serviceId, date) : { arrival: null, departure: null };
         if (a?.substitute) bumpSub(date, staffId);
         dayUpserts.push({
           date,
           staff_id: staffId,
-          week_id: weekId,
+          week_id: plan.weekId,
           kind,
           service_type_id: a?.serviceId ?? null,
           substitute: a?.substitute ?? false,
-          arrival_time: arrival,
-          departure_time: arrival ? departureFor(arrival, date) : null,
+          arrival_time: t.arrival,
+          departure_time: t.departure,
           locked: false,
           updated_at: new Date().toISOString(),
         });

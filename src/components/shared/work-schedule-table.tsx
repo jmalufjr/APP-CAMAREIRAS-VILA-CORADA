@@ -73,7 +73,7 @@ export function WorkScheduleTable({
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              {w.regime === "antigo" ? (
+              {w.rows.every((r) => Object.keys(r.cells).length === 0) ? (
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
@@ -153,9 +153,11 @@ export function WorkScheduleTable({
                             ) : c.kind === "trabalho" ? (
                               <>
                                 <div className="font-medium">{svcName(c.serviceId)}</div>
-                                <div className="tabular-nums text-muted-foreground">
-                                  {c.arrival}–{c.departure}
-                                </div>
+                                {c.arrival && (
+                                  <div className="tabular-nums text-muted-foreground">
+                                    {c.arrival}–{c.departure}
+                                  </div>
+                                )}
                                 {c.substitute && <div className="text-[10px] text-sky-700 dark:text-sky-300">substituição</div>}
                               </>
                             ) : (
@@ -189,7 +191,7 @@ export function WorkScheduleTable({
 
               <div className="space-y-0.5 border-t border-border pt-3 text-sm">
                 <p className="font-medium">Folgas da semana</p>
-                {w.regime === "antigo" ? (
+                {w.folgas.length === 0 && w.sundayNotes.length > 0 ? (
                   w.sundayNotes.map((n) => <p key={n}>{n}</p>)
                 ) : w.folgas.length > 0 ? (
                   w.folgas.map((f) => (

@@ -1745,7 +1745,11 @@ export default function QuestoesRespostasPage() {
                 Cada camareira trabalha 5 dias e folga 2 por semana (semana de segunda a domingo; a primeira, de 16/12 a
                 20/12/2026, é menor). Até 15/12/2027 a jornada é de 8h24 por dia (42 horas por semana); a partir de 16/12/2027,
                 8 horas por dia (40 horas). A saída de cada serviço é sempre a chegada + a jornada do dia + 1 hora de almoço.
-                Até 15/12/2026 vale a escala da regra anterior, cadastrada à mão (semana de 30/11 a 06/12 e de 07/12 a 15/12).
+                Até 15/12/2026 vale a regra anterior (6x1), com o serviço de cada semana cadastrado à mão e uma folga fixa por
+                semana (Josivete na segunda, Viviane na terça, Regiane na quarta, Neiva na quinta, Karolina na sexta e Geovana
+                no sábado, esta a partir de 30/11/2026); na semana em que o grupo dela folga no domingo, a camareira folga
+                também no domingo. As substituições seguem as mesmas regras da jornada nova. A semana de 07/12 a 15/12 tem
+                9 dias, por isso a linha de folgas dela mostra a data de cada folga.
               </P>
               <SubHeading>Folgas fixas e a folga quinzenal no domingo</SubHeading>
               <P>
