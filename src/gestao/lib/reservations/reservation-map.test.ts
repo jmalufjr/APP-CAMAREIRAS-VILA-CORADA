@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StaysListingCore, StaysReservationCore } from "@/gestao/lib/integrations/stays/stays-contract";
-import { addMapDays, buildReservationMap, layoutMapBars, mapDate, reservationMapGeometry } from "./reservation-map";
+import { addMapDays, buildReservationMap, layoutMapBars, mapDate, mapNoteLines, mapReservationNotes, reservationMapGeometry } from "./reservation-map";
 
 const unit = (externalId: string, internalName: string) => ({ externalId, internalName, status: "active" }) as StaysListingCore;
 const stay = (externalId: string, checkInDate: string, checkOutDate: string, listingId = "u1", status = "booked") => ({
@@ -64,5 +64,23 @@ describe("reservation map", () => {
     expect(layout.lanes).toBe(2);
     expect(layout.bars.find(bar => bar.reservation.reference === "a")?.lane)
       .toBe(layout.bars.find(bar => bar.reservation.reference === "b")?.lane);
+  });
+
+  it("reduces the fiscal notes of a reservation to two states, and a missing read to 'unavailable'", () => {
+    expect(mapReservationNotes({ lodging: { state: "issued" }, consumption: { state: "pending" } }))
+      .toEqual({ lodging: "issued", consumption: "pending" });
+    expect(mapReservationNotes(undefined)).toEqual({ lodging: "unavailable", consumption: "unavailable" });
+    expect(mapReservationNotes(null)).toEqual({ lodging: "unavailable", consumption: "unavailable" });
+  });
+
+  it("spells each note out in full, lodging first, and nothing for blocks or maintenance", () => {
+    expect(mapNoteLines({ lodging: "issued", consumption: "rejected" })).toEqual([
+      { kind: "lodging", state: "issued", tone: "success", label: "Hospedagem: Emitida", text: "Nota de hospedagem emitida" },
+      { kind: "consumption", state: "rejected", tone: "danger", label: "Consumo: Rejeitada", text: "Nota de consumo recusada; precisa de correção" },
+    ]);
+    expect(mapNoteLines({ lodging: "unavailable", consumption: "not_applicable" }).map(line => line.label))
+      .toEqual(["Hospedagem: Indisponível", "Consumo: Não se aplica"]);
+    expect(mapNoteLines(null)).toEqual([]);
+    expect(mapNoteLines(undefined)).toEqual([]);
   });
 });

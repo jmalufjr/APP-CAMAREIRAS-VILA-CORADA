@@ -1,0 +1,6 @@
+/*
+ * A navegação da ficha da reserva ganhou a quarta seção (Notas fiscais). O CSS gerado da área fixa três colunas
+ * e não pode ser editado à mão; aqui só a contagem de colunas muda, com a mesma quebra para uma coluna no celular.
+ */
+nav.fourSections{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:680px){nav.fourSections{grid-template-columns:1fr}}
