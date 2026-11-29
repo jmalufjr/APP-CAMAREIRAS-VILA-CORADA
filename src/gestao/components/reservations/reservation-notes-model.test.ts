@@ -4,7 +4,7 @@ import {
   blockLink, cancelReasonError, classifyFiscalResponse, cleanCancelReason, consumerLabel, consumptionAccountActions, consumptionCoveredByLodging, consumptionFeedback, feedbackForState,
   fiscalFailureMessage, formatTaxDocument, issueConfirmationSentence, issuedAccountWarnings, lodgingActions, lodgingAlreadyCoversConsumption, lodgingBlocks, lodgingXmlHref,
   newRequestId, normalizeNoteDocument, normalizeNotePreview, normalizeReservationNotesPanel, panelConsumptionState, parseConsumerCpf, previewBlocks, recipientLabel,
-  safeAreaHref, serviceFeeLine, testOnlyIssue, HAND_ADJUSTED_MESSAGE, UNCERTAIN_MESSAGE,
+  safeAreaHref, serviceFeeLine, testOnlyIssue, courtesyLines, HAND_ADJUSTED_MESSAGE, UNCERTAIN_MESSAGE,
   type ConsumptionAccountPanel, type LodgingNotePanel,
 } from "./reservation-notes-model";
 
@@ -431,7 +431,9 @@ describe("textos da tela", () => {
 
   it("depois do pedido, fala do estado em que a nota ficou", () => {
     expect(feedbackForState("lodging", "issued")).toEqual({ tone: "success", message: "Nota de hospedagem emitida." });
-    expect(feedbackForState("consumption", "issued", { test: true }).message).toBe("Nota de consumo de teste emitida. Ela não tem valor fiscal.");
+    // Nota de teste: tom de aviso (nunca verde) e frase que não diz "emitida".
+    expect(feedbackForState("consumption", "issued", { test: true })).toEqual({ tone: "pending", message: "Nota de teste registrada no ambiente de teste. Sem valor fiscal." });
+    expect(feedbackForState("consumption", "cancelled", { test: true })).toEqual({ tone: "pending", message: "Nota de teste cancelada no ambiente de teste." });
     expect(feedbackForState("consumption", "processing")).toMatchObject({ tone: "pending" });
     expect(feedbackForState("consumption", "processing").message).toMatch(/Não envie de novo/);
     expect(feedbackForState("consumption", "rejected", { rejection: "CPF do consumidor inválido" }))
@@ -442,8 +444,11 @@ describe("textos da tela", () => {
 
   it("na nota de consumo, usa a frase da rota com o tom do estado e nunca esquece o aviso de teste", () => {
     expect(consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida." })).toEqual({ tone: "success", message: "Nota de consumo nº 12 emitida." });
-    expect(consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida.", test: true }).message)
-      .toBe("Nota de consumo nº 12 emitida. É uma nota de teste, sem valor fiscal.");
+    // Frase de servidor que diz "emitida" nunca é repetida para nota de teste; a frase nova do servidor passa como veio.
+    expect(consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida.", test: true }))
+      .toEqual({ tone: "pending", message: "Nota de teste registrada no ambiente de teste. Sem valor fiscal." });
+    expect(consumptionFeedback("issued", { serverMessage: "Nota de teste nº 12 registrada no ambiente de teste. Sem valor fiscal.", test: true }))
+      .toEqual({ tone: "pending", message: "Nota de teste nº 12 registrada no ambiente de teste. Sem valor fiscal." });
     expect(consumptionFeedback("processing", { serverMessage: "A SEFAZ ainda não confirmou a nota." })).toEqual({ tone: "pending", message: "A SEFAZ ainda não confirmou a nota." });
     expect(consumptionFeedback("rejected", { serverMessage: "A SEFAZ recusou a nota: CPF inválido." }).tone).toBe("danger");
     expect(consumptionFeedback("issued", { serverMessage: "   " }).message).toBe("Nota de consumo emitida.");
@@ -542,9 +547,14 @@ describe("retorno de uma ação na nota de consumo", () => {
   it("nota de teste emitida nunca é anunciada só como 'emitida'", () => {
     const fresh = panel({ state: "issued", document: document({ environment: "homologation" }) }, "homologation");
     const feedback = accountActionFeedback(ACCOUNT, fresh, classifyFiscalResponse(200, { ok: true, outcome: "issued" }, "falhou"));
-    expect(feedback.tone).toBe("success");
+    // Tom de aviso, nunca verde; e a palavra "emitida" não aparece.
+    expect(feedback.tone).toBe("pending");
     expect(feedback.message).toMatch(/teste/i);
-    expect(feedback.message).toMatch(/não tem valor fiscal/);
+    expect(feedback.message).toMatch(/Sem valor fiscal/);
+    expect(feedback.message).not.toMatch(/emitida/i);
+    // Mesmo que o servidor mande a frase antiga, a tela não a repete.
+    const old = accountActionFeedback(ACCOUNT, fresh, classifyFiscalResponse(200, { ok: true, outcome: "issued", message: "Nota de consumo nº 7 emitida." }, "falhou"));
+    expect(old).toEqual({ tone: "pending", message: "Nota de teste registrada no ambiente de teste. Sem valor fiscal." });
   });
 
   it("ENCAIXE COM A ROTA: em teste a conta continua com o estado real e o retorno fala da nota de teste", () => {
@@ -553,9 +563,10 @@ describe("retorno de uma ação na nota de consumo", () => {
     expect(fresh.consumption.accounts[0].state).toBe("included_in_lodging");
     expect(fresh.consumption.accounts[0].document?.state).toBe("test");
     const issued = accountActionFeedback(ACCOUNT, fresh, classifyFiscalResponse(200, { ok: true, outcome: "issued" }, "falhou"));
-    expect(issued.tone).toBe("success");
+    expect(issued.tone).toBe("pending");
     expect(issued.message).toMatch(/teste/i);
-    expect(issued.message).toMatch(/não tem valor fiscal/);
+    expect(issued.message).toMatch(/Sem valor fiscal/);
+    expect(issued.message).not.toMatch(/emitida/i);
     expect(issued.message).not.toMatch(/Confira a situação/);
     // Nota de teste cancelada: o retorno diz 'cancelada', não 'pedido concluído'.
     const cancelled = panel({ state: "included_in_lodging", document: document({ environment: "homologation", status: "cancelled" }) }, "homologation");
@@ -570,5 +581,49 @@ describe("retorno de uma ação na nota de consumo", () => {
     const refused = classifyFiscalResponse(409, { ok: false, code: "ISSUE_BLOCKED", message: "Esta conta ainda não pode ter nota emitida." }, "falhou");
     expect(accountActionFeedback(ACCOUNT, panel({ state: "pending" }), refused)).toEqual({ tone: "danger", message: "Esta conta ainda não pode ter nota emitida." });
     expect(accountActionFeedback(ACCOUNT, null, classifyFiscalResponse(200, { ok: true }, "falhou")).message).toMatch(/não foi possível reler/);
+  });
+});
+
+describe("o que o cartão da conta explica quando o servidor manda a frase", () => {
+  const entry = (extra: Record<string, unknown>) =>
+    normalizeReservationNotesPanel(response({ consumption: { accounts: [{ accountId: ACCOUNT, label: "Suíte 03", preview: preview(), ...extra }] } }))!.consumption.accounts[0];
+
+  it("conta paga ainda não lançada na reserva: 'não se aplica' com a frase que diz o que fazer, nunca 'não tem consumo'", () => {
+    const uncharged = entry({ state: "not_applicable", routeMessage: "Conta paga no aplicativo ainda não lançada na reserva. Lance o consumo na reserva para ele entrar nas notas." });
+    expect(uncharged.state).toBe("not_applicable");
+    expect(accountStateNotes(uncharged)).toEqual(["Conta paga no aplicativo ainda não lançada na reserva. Lance o consumo na reserva para ele entrar nas notas."]);
+    expect(accountStateNotes(entry({ state: "not_applicable" }))).toEqual(["Esta conta não tem consumo para nota."]);
+  });
+
+  it("consumo pendente porque a nota de hospedagem saiu sem ele: a frase aparece no cartão", () => {
+    const message = "A nota de hospedagem desta reserva saiu sem este consumo. A nota de consumo precisa ser emitida: ligue a emissão de verdade da nota de consumo, ou cancele a nota de hospedagem no portal e emita de novo.";
+    expect(accountStateNotes(entry({ state: "pending", routeMessage: message }))).toEqual([message]);
+    // pendente comum (nota de consumo valendo): nenhuma frase a mais
+    expect(accountStateNotes(entry({ state: "pending" }))).toEqual([]);
+  });
+
+  it("consumo que sai na hospedagem, com a nota de hospedagem já emitida por outro valor: a frase e o aviso de conferir", () => {
+    const included = entry({ state: "included_in_lodging", routeMessage: "Conta paga antes do início da nota de consumo: sai na nota de hospedagem",
+      routeWarning: "A nota de hospedagem desta reserva já foi emitida com outro valor: confira a diferença, este consumo pode ter ficado de fora." });
+    expect(accountStateNotes(included)).toEqual(["Conta paga antes do início da nota de consumo: sai na nota de hospedagem.",
+      "A nota de hospedagem desta reserva já foi emitida com outro valor: confira a diferença, este consumo pode ter ficado de fora."]);
+  });
+
+  it("cortesia: lê os itens da prévia e monta a frase; item ilegível é ignorado", () => {
+    const withCourtesy = normalizeNotePreview(preview({ courtesyItems: [{ description: "Água sintética", quantity: 1 }, { description: "", quantity: 2 }, { quantity: 1 }, null] }))!;
+    expect(withCourtesy.courtesyItems).toEqual([{ description: "Água sintética", quantity: 1 }]);
+    expect(courtesyLines(withCourtesy)).toEqual(["Cortesia (fora da nota): 1 x Água sintética"]);
+    expect(courtesyLines(normalizeNotePreview(preview()))).toEqual([]);
+    expect(courtesyLines(null)).toEqual([]);
+  });
+
+  it("lê do servidor se a nota de hospedagem leva consumo dentro e o XML do cancelamento da nota de consumo", () => {
+    const data = normalizeReservationNotesPanel(response({ lodging: { state: "pending", scope: "lodging_only", includesConsumption: true },
+      consumption: { accounts: [{ accountId: ACCOUNT, preview: preview(), cancellationXmlHref: "/gestao/api/fiscal/nfce/x/xml?tipo=cancelamento" },
+        { accountId: "44444444-4444-4444-8444-444444444444", preview: null, cancellationXmlHref: "https://fora.example/x" }] } }))!;
+    expect(data.lodging.includesConsumption).toBe(true);
+    expect(data.consumption.accounts[0].cancellationXmlHref).toBe("/gestao/api/fiscal/nfce/x/xml?tipo=cancelamento");
+    // endereço de fora nunca é aceito
+    expect(data.consumption.accounts[1].cancellationXmlHref).toBeNull();
   });
 });

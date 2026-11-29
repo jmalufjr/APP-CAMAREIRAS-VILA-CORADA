@@ -1,6 +1,8 @@
 import type { InvoiceSummary } from "@/gestao/lib/integrations/fiscal/invoice";
 import type { InvoiceArchiveEntry } from "@/gestao/lib/integrations/fiscal/invoice-archive";
-import { lodgingNoteState, type NfceDocumentSummary, type NfceEnvironment, type NoteState } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import {
+  lodgingNoteState, nfceRejectionCheckPending, type NfceDocumentSummary, type NfceEnvironment, type NoteState,
+} from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { dayKey, daysAgoKey, isMonthKey, normalizeText } from "../fiscal-format";
 import { noteStateLabel, type FiscalNoteState } from "../fiscal-note-state";
 
@@ -75,18 +77,28 @@ export function lodgingRows(
   return [...archived, ...open];
 }
 
+/**
+ * Situação REAL de uma nota de consumo na SEFAZ, a partir do que está gravado (document.status). O documento lido do
+ * banco traz state "test" para nota de teste emitida; aqui a linha precisa da situação de verdade (emitida,
+ * cancelada...) para oferecer PDF, XML, consulta e cancelamento. Quem mostra "Teste" é o campo test (issuedRowView).
+ */
+export function nfceRowState(document: Pick<NfceDocumentSummary, "status">): NoteState {
+  return document.status === "submitting" || document.status === "unknown" ? "processing" : document.status;
+}
+
 /** Notas de consumo: uma linha por tentativa de emissão guardada. O ambiente gravado no documento decide se é teste. */
 export function consumptionRows(documents: readonly NfceDocumentSummary[]): IssuedNoteRow[] {
   return documents.map(document => ({
     key: `nfce:${document.id}`, kind: "nfce", id: document.id, number: String(document.number), series: document.series,
     date: document.cancelledAt ?? document.issuedAt ?? document.createdAt, reservationReference: document.reservationReference || null,
     reservationExternalId: document.reservationExternalId || null,
-    amountCents: document.amountCents, state: document.state,
+    amountCents: document.amountCents, state: nfceRowState(document),
     detail: document.status === "rejected" ? document.rejectionMessage : document.status === "cancelled" ? document.cancellationReason : null,
     current: true, accessKey: document.accessKey,
     // Fechado por padrão: só é nota de verdade o que está gravado como produção.
     test: document.environment !== "production", consumerIdentified: document.consumerIdentified,
-    checkPending: document.status === "rejected" && !!document.transmissionStartedAt && !document.numberReleased,
+    // Recusa por causa do próprio número não tem o que liberar: aí não se oferece a conferência.
+    checkPending: nfceRejectionCheckPending(document),
     archiveEventId: null,
   }));
 }

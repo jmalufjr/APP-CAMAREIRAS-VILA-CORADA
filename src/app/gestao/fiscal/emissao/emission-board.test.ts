@@ -190,3 +190,15 @@ describe("botões da linha de Emitir notas", () => {
     expect(emissionActions(notes("issued", "included_in_lodging"), { ...testing, canWrite: false }).consumption).toBe(false);
   });
 });
+
+describe("tela de uma reserva: por que a nota de hospedagem não abriu", () => {
+  it("reserva cancelada ou sem valor é definitivo: frase própria, sem pedir para tentar de novo", async () => {
+    const { selectedInvoiceFailure } = await import("./emission-board");
+    expect(selectedInvoiceFailure("INVOICE_NOT_APPLICABLE")).toMatchObject({ retry: false, title: "Esta reserva não tem nota de hospedagem a emitir" });
+    expect(selectedInvoiceFailure("INVOICE_NO_AMOUNT")).toMatchObject({ retry: false, title: "Esta reserva não tem valor para nota de hospedagem" });
+    for (const code of ["INVOICE_NOT_APPLICABLE", "INVOICE_NO_AMOUNT"]) expect(selectedInvoiceFailure(code).text).not.toMatch(/tentar de novo|Atualize/);
+    // falha de leitura continua pedindo nova tentativa
+    for (const code of ["SOURCE_UNAVAILABLE", "TOTAL_UNAVAILABLE", "FISCAL_UNAVAILABLE", ""])
+      expect(selectedInvoiceFailure(code)).toMatchObject({ retry: true, title: "Não foi possível conferir os valores desta reserva" });
+  });
+});

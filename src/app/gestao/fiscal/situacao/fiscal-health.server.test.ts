@@ -65,6 +65,18 @@ describe("chaves e pendências de configuração", () => {
     expect(health.problems.join(" ")).not.toMatch(/FISCAL_|CSC|NSU|mTLS|cStat/);
   });
 
+  it("nota de consumo de verdade: sem a data de início ou sem a decisão da taxa de serviço, a Situação avisa", () => {
+    const production = { FISCAL_NFCE_ISSUANCE_ENABLED: "true", FISCAL_NFCE_ENVIRONMENT: "production" };
+    const missing = fiscalConfigurationHealth(env(production), now).problems;
+    expect(missing.some(problem => problem.startsWith("Falta a data de início da nota de consumo."))).toBe(true);
+    expect(missing.some(problem => problem.startsWith("Falta decidir com a contabilidade como a taxa de serviço sai na nota de consumo"))).toBe(true);
+    const decided = fiscalConfigurationHealth(env({ ...production, FISCAL_NFCE_START_DATE: "2026-12-01", FISCAL_NFCE_SERVICE_FEE_MODE: "excluded" }), now).problems;
+    expect(decided.some(problem => /data de início|taxa de serviço/.test(problem))).toBe(false);
+    // em teste, ou com a nota de consumo desligada, nada disso é cobrado
+    for (const other of [{ ...production, FISCAL_NFCE_ENVIRONMENT: "homologation" }, { ...production, FISCAL_NFCE_ISSUANCE_ENABLED: "false" }])
+      expect(fiscalConfigurationHealth(env(other), now).problems.some(problem => /data de início|taxa de serviço/.test(problem))).toBe(false);
+  });
+
   it("nota de consumo completa em teste: emitente, ambiente e código de segurança por ambiente", () => {
     const emitter = JSON.stringify({ xNome: "Empresa Sintetica", xFant: "Sintetica", xLgr: "Rua Um", nro: "10", xBairro: "Centro", cMun: "2408102",
       xMun: "Natal", UF: "RN", CEP: "59000000", IE: "000000000", CRT: "1" });

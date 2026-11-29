@@ -20,7 +20,7 @@ import { EmptyState, Notice, PageHeader, Pagination } from "../fiscal-ui";
 import shared from "../fiscal.module.css";
 import {
   EMISSION_FILTERS, EMISSION_PERIODS, emissionActions, issuedInvoiceDifferenceCents, lodgingDifferenceCents, lodgingForecastCents, matchesEmissionFilter,
-  missingSentence, parseEmissionFilter, parseEmissionPeriod, splitConsumption, summarizeEmission,
+  missingSentence, parseEmissionFilter, parseEmissionPeriod, selectedInvoiceFailure, splitConsumption, summarizeEmission,
 } from "./emission-board";
 import { ConsumptionCell, LodgingCell } from "./emission-cells";
 import { EmissionRowActions } from "./emission-row";
@@ -36,8 +36,14 @@ const PAGE_SIZE = 50;
 
 /** Preparação e autorização da nota de hospedagem de uma reserva (o caminho que já existia, mantido). */
 async function SelectedInvoice({ reference }: { reference: string }) {
-  const editor = await getInvoiceEditor(reference).catch(() => null);
-  if (!editor) return <Notice tone="warn" title="Não foi possível conferir os valores desta reserva">Nenhuma nota foi enviada. Atualize a página para tentar de novo.</Notice>;
+  const loaded = await getInvoiceEditor(reference).then(editor => ({ editor, failure: "" }),
+    (error: unknown) => ({ editor: null, failure: error instanceof Error ? error.message : "" }));
+  const editor = loaded.editor;
+  if (!editor) {
+    // Reserva cancelada ou sem valor para esta nota é definitivo: a frase diz isso, sem pedir para tentar de novo.
+    const view = selectedInvoiceFailure(loaded.failure);
+    return <Notice tone={view.tone} title={view.title}>{view.text}</Notice>;
+  }
   const { current, invoice, recipient, changed } = editor;
   const identity = getBoundSessionIdentity((await cookies()).getAll());
   const canWrite = await canStartFiscalSync(identity);

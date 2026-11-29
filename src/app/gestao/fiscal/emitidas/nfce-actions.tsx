@@ -17,7 +17,7 @@ const QUERY_LABELS: Record<Exclude<NfceRowActions["query"], null>, string> = {
 };
 const QUERY_HINTS: Record<Exclude<NfceRowActions["query"], null>, string> = {
   answer: "Pergunta à SEFAZ se a nota foi aceita. Não envia a nota de novo.",
-  rejection: "Confirma na SEFAZ que a nota não foi aceita, para o número dela voltar a ficar livre. Não envia nada.",
+  rejection: "Confirma na SEFAZ que a nota não foi aceita. Se ela confirmar, o número volta a ficar livre. Não envia nada.",
   confirm: "Pergunta à SEFAZ como esta nota está. Use quando um cancelamento ficou sem resposta. Não envia nem altera nada.",
 };
 
@@ -64,6 +64,8 @@ export function NfceActions({ id, number, state, canWrite, test = false, actions
     {hasFile ? <DocumentPreview path={`${base}/pdf`} title={`Nota de consumo nº ${number}${test ? " (teste)" : ""}${state === "cancelled" ? " (cancelada)" : ""}`}
       origin={test ? "Nota de consumo de teste, sem valor fiscal" : "Nota de consumo emitida pela pousada"} fileName={`${fileBase}.pdf`} xmlAvailable /> : null}
     {hasFile ? <a className={styles.buttonQuiet} href={gestaoPath(`${base}/xml`)} download={`${fileBase}.xml`}>Baixar XML</a> : null}
+    {state === "cancelled" && canWrite ? <a className={styles.buttonQuiet} href={gestaoPath(`${base}/xml?tipo=cancelamento`)}
+      download={`${fileBase}-cancelamento.xml`}>Baixar XML do cancelamento</a> : null}
     {actions.query ? <button type="button" className={styles.buttonQuiet} disabled={busy || !canWrite} title={QUERY_HINTS[actions.query]} onClick={() => run("query")}>
       {busy ? "Consultando…" : QUERY_LABELS[actions.query]}</button> : null}
     {actions.cancel === "allowed" ? <button type="button" className={styles.buttonDanger} disabled={busy || !canWrite}

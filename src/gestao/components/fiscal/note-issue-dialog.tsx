@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { parseRecipient, type Recipient } from "@/gestao/lib/integrations/fiscal/invoice";
 import {
-  TEST_NOTE_WARNING, UNCERTAIN_MESSAGE, consumerLabel, formatCents, parseConsumerCpf, recipientLabel, serviceFeeLine,
+  TEST_NOTE_WARNING, UNCERTAIN_MESSAGE, consumerLabel, courtesyLines, formatCents, parseConsumerCpf, recipientLabel, serviceFeeLine,
   type ConsumerCpfResult, type ConsumptionAccountPanel, type NoteBlock, type NoteFeedback, type ReservationNotesPanelData,
 } from "@/gestao/components/reservations/reservation-notes-model";
 import styles from "@/gestao/components/reservations/reservation-notes-panel.module.css";
@@ -63,9 +63,24 @@ export function NotReadyContent({ message, blocks }: { message: string; blocks: 
   </>;
 }
 
-export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, includesConsumption = false, recipient, busy, notice, error, onRecipient }: {
+/**
+ * O que a nota de hospedagem leva, pelo CONTEÚDO dela: tudo (nota com o consumo junto), hospedagem com algum consumo
+ * dentro (lançado ou ajustado à mão, conta sem nota de consumo) ou só diárias e extras. O que fica de fora é dito à parte.
+ */
+export function lodgingContentSentence(input: { includesConsumption: boolean; carriesConsumption: boolean; consumptionOutsideCents: number | null }): string {
+  const content = input.includesConsumption ? "Diárias, extras e consumo da estadia"
+    : input.carriesConsumption ? "Diárias, extras e o consumo que sai nesta nota (lançado ou ajustado à mão na reserva, ou de conta sem nota de consumo)"
+    : "Diárias e extras da estadia";
+  const outside = !input.includesConsumption && typeof input.consumptionOutsideCents === "number" && input.consumptionOutsideCents > 0
+    ? `. O consumo do bar e do frigobar com nota própria (${formatCents(input.consumptionOutsideCents)}, com a taxa de serviço) fica fora desta nota: `
+      + "os produtos saem na nota de consumo de cada conta, que mostra como a taxa de serviço foi tratada" : "";
+  return `${content}${outside}.`;
+}
+
+export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, includesConsumption = false, carriesConsumption = false, recipient, busy, notice, error, onRecipient }: {
   amountCents: number; consumptionOutsideCents: number | null;
   /** A nota leva o consumo da estadia junto (enquanto a nota de consumo de verdade não está ligada). */ includesConsumption?: boolean;
+  /** Nota só de hospedagem que leva algum consumo dentro. */ carriesConsumption?: boolean;
   recipient: Recipient; busy: boolean;
   notice?: string | null; error?: string | null; onRecipient: (value: Recipient) => void;
 }) {
@@ -75,8 +90,7 @@ export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, in
   return <>
     <ChangeNotice message={notice}/>
     <IssueConfirmation amountCents={amountCents} target={parsed ? recipientLabel(parsed) : "quem você informar abaixo"}/>
-    <p className={styles.hint}>{includesConsumption ? "Diárias, extras e consumo da estadia" : "Diárias e extras da estadia"}
-      {!includesConsumption && typeof consumptionOutsideCents === "number" && consumptionOutsideCents > 0 ? `. O consumo do bar e do frigobar (${formatCents(consumptionOutsideCents)}) fica fora desta nota e sai na nota de consumo` : ""}.</p>
+    <p className={styles.hint}>{lodgingContentSentence({ includesConsumption, carriesConsumption, consumptionOutsideCents })}</p>
     <details className={styles.optional} open={!!(recipient.document || recipient.name || recipient.email)}>
       <summary>Identificar quem recebe a nota <small>(opcional)</small></summary>
       <p className={styles.hint}>Para a nota sair no nome de uma pessoa ou empresa, preencha CPF ou CNPJ e nome. Para emitir sem identificação, deixe tudo em branco.</p>
@@ -102,11 +116,16 @@ export function ConsumptionConfirmContent({ account, amountCents, test, cpfInput
   const fieldId = useId();
   const preview = account.preview;
   const fee = preview ? serviceFeeLine(preview.serviceFeeCents, preview.serviceFeeMode) : null;
+  const courtesy = courtesyLines(preview);
+  const paidDay = paymentDay(preview?.paidAt);
   return <>
     <ChangeNotice message={notice}/>
     <IssueConfirmation amountCents={amountCents} target={cpf.ok ? consumerLabel(cpf.cpf) : "o CPF que você informar abaixo"} test={test}/>
-    {preview ? <p className={styles.hint}>{preview.items.length} {preview.items.length === 1 ? "item" : "itens"} da conta {account.label}.
+    {preview ? <p className={styles.hint}>{preview.items.length} {preview.items.length === 1 ? "item" : "itens"} da conta {account.label}
+      {paidDay ? `, paga em ${paidDay}${preview.paymentLabel ? ` (${preview.paymentLabel})` : ""}` : ""}.
       {fee ? ` ${fee.label}: ${fee.value}.` : ""} A nota não pode ser editada depois de emitida.</p> : null}
+    {courtesy.length ? <ul className={styles.blocks} aria-label="Itens de cortesia, fora da nota">{courtesy.map(line => <li key={line}><span>{line}</span></li>)}</ul> : null}
+    {!test ? <p className={styles.hint}>Ao confirmar, você declara que este consumo não saiu em outra nota, no portal ou em outro sistema.</p> : null}
     <div className={styles.cpfField}>
       <label htmlFor={`${fieldId}-cpf`}>CPF na nota <small>(opcional)</small></label>
       <input id={`${fieldId}-cpf`} autoComplete="off" inputMode="numeric" maxLength={14} placeholder="000.000.000-00" disabled={busy}
@@ -120,6 +139,12 @@ export function ConsumptionConfirmContent({ account, amountCents, test, cpfInput
     </details> : null}
     {error ? <p className={styles.feedback} data-tone="danger" role="alert">{error}</p> : null}
   </>;
+}
+
+/** Dia do pagamento da conta (DD/MM/AAAA, no horário da pousada); null quando a rota não informou. */
+export function paymentDay(paidAt: string | null | undefined): string | null {
+  const time = typeof paidAt === "string" ? Date.parse(paidAt) : Number.NaN;
+  return Number.isFinite(time) ? new Date(time - 3 * 60 * 60 * 1000).toISOString().slice(0, 10).split("-").reverse().join("/") : null;
 }
 
 export function AccountChoiceContent({ message, choices, onChoose }: { message: string; choices: readonly ConsumptionAccountPanel[]; onChoose: (accountId: string) => void }) {
@@ -136,7 +161,7 @@ export function AccountChoiceContent({ message, choices, onChoose }: { message: 
 export function ResultContent({ feedback, test }: { feedback: NoteFeedback; test?: boolean }) {
   return <>
     <NoteFeedbackLine value={feedback}/>
-    {test && feedback.tone === "success" ? <p className={styles.testWarning}><strong>{TEST_NOTE_WARNING}.</strong></p> : null}
+    {test && feedback.tone !== "danger" ? <p className={styles.testWarning}><strong>{TEST_NOTE_WARNING}.</strong></p> : null}
   </>;
 }
 
@@ -261,7 +286,7 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
       {phase === "result" && result ? <ResultContent feedback={result} test={test}/> : null}
       {(phase === "confirm" || phase === "sending") && !loadError ? <>
         {lodgingPlan?.ready && lodgingAmount !== null ? <LodgingConfirmContent amountCents={lodgingAmount} consumptionOutsideCents={lodgingPlan.consumptionOutsideCents}
-          includesConsumption={lodgingPlan.includesConsumption}
+          includesConsumption={lodgingPlan.includesConsumption} carriesConsumption={lodgingPlan.carriesConsumption}
           recipient={shownRecipient} busy={busy} notice={notice} error={error} onRecipient={setRecipient}/> : null}
         {lodgingPlan && !lodgingPlan.ready ? <NotReadyContent message={lodgingPlan.message} blocks={lodgingPlan.blocks}/> : null}
         {consumptionPlan?.ready ? <ConsumptionConfirmContent account={consumptionPlan.account} amountCents={consumptionPlan.amountCents} test={consumptionPlan.test}

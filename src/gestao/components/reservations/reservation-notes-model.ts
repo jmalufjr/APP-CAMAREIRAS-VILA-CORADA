@@ -102,6 +102,8 @@ export type NotePreview = {
   /** O que a pessoa viu na conferência: vai junto no pedido para o servidor recusar se a conta mudou. */
   accountVersion: number | null;
   itemsHash: string | null;
+  /** Itens de cortesia (valor zero) da conta: ficam FORA da nota, que sai com os demais. */
+  courtesyItems: { description: string; quantity: number }[];
 };
 /** O que o servidor disse que esta conta permite; ausente = não informado. */
 export type ServerAccountActions = { issue?: boolean; query?: boolean; cancel?: boolean; download?: boolean };
@@ -114,6 +116,12 @@ export type ConsumptionAccountPanel = {
   previewError?: string | null;
   document: NoteDocument | null;
   serverActions?: ServerAccountActions | null;
+  /** Frase do servidor sobre em qual nota este consumo sai (ou por que ele ainda não entra em nenhuma). */
+  routeMessage?: string | null;
+  /** Aviso do servidor: o consumo sai na nota de hospedagem, mas ela já foi emitida com outro valor. */
+  routeWarning?: string | null;
+  /** XML do evento de cancelamento da nota de consumo, quando ela está cancelada. */
+  cancellationXmlHref?: string | null;
 };
 export type LodgingNotePanel = {
   state: NoteState;
@@ -129,6 +137,8 @@ export type LodgingNotePanel = {
   scope: "total" | "lodging_only" | null;
   /** Consumo do bar e do frigobar que fica fora desta nota; null quando a rota não informou. */
   consumptionOutsideCents?: number | null;
+  /** A nota leva algum consumo DENTRO (lançado à mão, ajustado à mão, conta sem nota de consumo); null quando a rota não informou. */
+  includesConsumption?: boolean | null;
   /** Tomador salvo (campos vazios = sem tomador identificado); null quando a rota não informou. */
   recipient: Recipient | null;
   /** Texto do serviço que vai na nota (área "Detalhes"). */
@@ -249,7 +259,17 @@ export function normalizeNotePreview(raw: unknown): NotePreview | null {
     // Sem a identificação do conteúdo (itemsHash) o servidor não teria como recusar uma conta que mudou: não libera.
     canIssue: raw.canIssue === true && !unreadable && !accountBlocks.length && items.length > 0 && items.every(item => !item.blocks.length) && itemsHash !== null,
     accountVersion: cents(raw.accountVersion), itemsHash,
+    courtesyItems: Array.isArray(raw.courtesyItems) ? raw.courtesyItems.flatMap(entry => {
+      const description = isRecord(entry) ? text(entry.description, 200) : null;
+      const quantity = isRecord(entry) && typeof entry.quantity === "number" && entry.quantity > 0 ? entry.quantity : null;
+      return description && quantity !== null ? [{ description, quantity }] : [];
+    }) : [],
   };
+}
+
+/** "Cortesia (fora da nota): 1 x Água", uma frase por item de cortesia. Lista vazia quando a conta não tem cortesia. */
+export function courtesyLines(preview: Pick<NotePreview, "courtesyItems"> | null | undefined): string[] {
+  return (preview?.courtesyItems ?? []).map(item => `Cortesia (fora da nota): ${item.quantity} x ${item.description}`);
 }
 
 function serverActions(raw: unknown): ServerAccountActions | null {
@@ -271,6 +291,7 @@ function account(raw: unknown, index: number): ConsumptionAccountPanel | null {
   return {
     accountId, label: text(raw.label, 80) ?? text(raw.suiteLabel, 80) ?? preview?.suiteLabel ?? `Conta ${index + 1}`, state, preview, document,
     previewError: isRecord(raw.previewError) ? text(raw.previewError.message, 240) : null, serverActions: serverActions(raw.actions),
+    routeMessage: text(raw.routeMessage, 400), routeWarning: text(raw.routeWarning, 400), cancellationXmlHref: safeAreaHref(raw.cancellationXmlHref),
   };
 }
 
@@ -314,6 +335,7 @@ function lodging(raw: unknown): LodgingNotePanel {
     number: text(field("number"), 20), amountCents: cents(source.amountCents) ?? cents(invoice?.amountCents),
     invoiceAmountCents: cents(invoice?.amountCents),
     scope: oneOf(field("scope"), ["total", "lodging_only"] as const), consumptionOutsideCents: cents(source.consumptionOutsideCents),
+    includesConsumption: typeof source.includesConsumption === "boolean" ? source.includesConsumption : null,
     recipient: savedRecipient, description: text(source.description, 1000),
     eligible: typeof source.eligible === "boolean" ? source.eligible : null,
     configured: typeof source.configured === "boolean" ? source.configured : null,
@@ -559,7 +581,9 @@ export function issuedAccountWarnings(entry: ConsumptionAccountPanel): NoteBlock
  * hospedagem, valor ajustado à mão...). Vale o que a rota explicou; sem explicação, a frase padrão do estado.
  */
 export function accountStateNotes(entry: ConsumptionAccountPanel): string[] {
-  if (isOpenNoteState(entry.state) || entry.document?.status === "issued") return [];
+  if (entry.document?.status === "issued") return [];
+  // Conta que ainda pede nota: só há frase quando o servidor explicou o motivo (a nota de hospedagem saiu sem este consumo).
+  if (isOpenNoteState(entry.state)) return entry.routeMessage ? [entry.routeMessage] : [];
   const fromRoute = previewBlocks(entry.preview).filter(block => !SETUP_BLOCKS.includes(block.code) && !PRODUCT_BLOCKS.includes(block.code))
     .map(block => block.message);
   if (entry.state === AWAITING_PAYMENT_STATE)
@@ -567,10 +591,12 @@ export function accountStateNotes(entry: ConsumptionAccountPanel): string[] {
   if (entry.state === INCLUDED_IN_LODGING_STATE) {
     // Valor corrigido à mão na reserva: a frase é sempre a mesma, venha ou não explicada pela rota.
     const adjusted = previewBlocks(entry.preview).some(block => block.code === "LOCAL_ADJUSTMENT");
-    if (adjusted) return [HAND_ADJUSTED_MESSAGE, ...fromRoute.filter(message => !/ajustad[oa] à mão/i.test(message))];
-    return fromRoute.length ? fromRoute : ["O consumo desta conta sai na nota de hospedagem. Não há nota de consumo a emitir."];
+    const warning = entry.routeWarning ? [entry.routeWarning] : [];
+    if (adjusted) return [HAND_ADJUSTED_MESSAGE, ...fromRoute.filter(message => !/ajustad[oa] à mão/i.test(message)), ...warning];
+    return [...(fromRoute.length ? fromRoute : [entry.routeMessage ? `${entry.routeMessage.replace(/[.\s]+$/, "")}.` : "O consumo desta conta sai na nota de hospedagem. Não há nota de consumo a emitir."]), ...warning];
   }
-  if (entry.state === "not_applicable") return ["Esta conta não tem consumo para nota."];
+  // "Não se aplica" com frase do servidor: conta paga com consumo ainda não lançada na reserva (não entra em nota nenhuma).
+  if (entry.state === "not_applicable") return [entry.routeMessage ?? "Esta conta não tem consumo para nota."];
   return [];
 }
 
@@ -619,11 +645,16 @@ export function newRequestId(): string {
 }
 
 export type NoteFeedback = { tone: "success" | "pending" | "danger"; message: string };
+/** O que dizer quando uma nota de teste foi aceita pela SEFAZ: nunca "emitida", que é palavra de nota de verdade. */
+export const TEST_NOTE_DONE_MESSAGE = "Nota de teste registrada no ambiente de teste. Sem valor fiscal.";
 export const UNREAD_FEEDBACK: NoteFeedback = { tone: "pending", message: "Pedido enviado, mas não foi possível reler a situação. Atualize a página antes de qualquer nova tentativa." };
 /** O que dizer depois de um pedido, conforme o estado em que a nota ficou. */
 export function feedbackForState(kind: "lodging" | "consumption", state: NoteState | null, detail: { test?: boolean; rejection?: string | null } = {}): NoteFeedback {
   const name = kind === "lodging" ? "Nota de hospedagem" : detail.test ? "Nota de consumo de teste" : "Nota de consumo";
-  if (state === "issued") return { tone: "success", message: detail.test ? `${name} emitida. Ela não tem valor fiscal.` : `${name} emitida.` };
+  // Nota de teste nunca é anunciada em verde nem como "emitida": tom de aviso e frase própria.
+  if (state === "issued" && detail.test) return { tone: "pending", message: TEST_NOTE_DONE_MESSAGE };
+  if (state === "cancelled" && detail.test) return { tone: "pending", message: "Nota de teste cancelada no ambiente de teste." };
+  if (state === "issued") return { tone: "success", message: `${name} emitida.` };
   if (state === "processing") return { tone: "pending", message: "A nota foi enviada, mas a confirmação ainda não chegou. Use “Consultar resultado” em instantes. Não envie de novo." };
   if (state === "rejected") return { tone: "danger", message: detail.rejection ? `A nota foi recusada: ${detail.rejection}` : "A nota foi recusada e não chegou a ser emitida. Revise os dados e tente de novo." };
   if (state === "cancelled") return { tone: "success", message: `${name} cancelada.` };
@@ -637,8 +668,9 @@ export function consumptionFeedback(state: NoteState | null, detail: { serverMes
   const base = feedbackForState("consumption", state, detail);
   const serverMessage = text(detail.serverMessage, 300);
   if (!serverMessage) return base;
-  const warn = detail.test && state === "issued" && !/teste/i.test(serverMessage);
-  return { tone: base.tone, message: warn ? `${serverMessage} É uma nota de teste, sem valor fiscal.` : serverMessage };
+  // Frase da rota que não fala em teste (servidor antigo) nunca é repetida para nota de teste: vale a do painel.
+  const replace = detail.test && (state === "issued" || state === "cancelled") && !/teste/i.test(serverMessage);
+  return { tone: base.tone, message: replace ? base.message : serverMessage };
 }
 
 /** Retorno de uma ação na nota de consumo: a frase da rota, com o tom do estado em que a conta ficou depois de reler. */
@@ -653,7 +685,7 @@ export function accountActionFeedback(accountId: string, fresh: ReservationNotes
   const state = note && isTestEnvironment(note.environment) ? note.state : entry?.state ?? note?.state ?? null;
   if (!state) return result.ok ? UNREAD_FEEDBACK : { tone: "danger", message: result.message };
   const test = isTestEnvironment(note?.environment ?? fresh?.consumption.environment);
-  // Nota emitida em teste: o tom é o de uma emissão concluída, mas a frase nunca diz só "emitida".
+  // Nota de teste aceita pela SEFAZ: tom de aviso (nunca verde) e frase que não diz "emitida".
   return consumptionFeedback(state === TEST_NOTE_STATE ? "issued" : state, {
     serverMessage: result.ok ? (typeof result.body.message === "string" ? result.body.message : null) : result.message,
     test: test || state === TEST_NOTE_STATE, rejection: note?.rejectionMessage });

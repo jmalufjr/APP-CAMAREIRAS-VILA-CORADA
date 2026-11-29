@@ -6,13 +6,13 @@ vi.mock("server-only", () => ({}));
 const mocks = vi.hoisted(() => ({
   identity: { username: "synthetic-admin", pageAccess: ["fiscal_documents"] } as { username: string; pageAccess: string[] } | null,
   allowed: true,
-  preview: vi.fn(), issue: vi.fn(), query: vi.fn(), cancel: vi.fn(), pdf: vi.fn(), xml: vi.fn(), status: vi.fn(), readiness: vi.fn(),
+  preview: vi.fn(), issue: vi.fn(), query: vi.fn(), cancel: vi.fn(), pdf: vi.fn(), xml: vi.fn(), status: vi.fn(), readiness: vi.fn(), review: vi.fn(),
 }));
 vi.mock("@/gestao/lib/auth/manual-transaction-request-auth.server", () => ({ requestSessionIdentity: () => mocks.identity }));
 vi.mock("@/gestao/lib/integrations/fiscal/fiscal-auth.server", () => ({ canStartFiscalSync: async () => mocks.allowed }));
 vi.mock("@/gestao/lib/integrations/fiscal/nfce-issuance.server", () => ({
   previewNfce: mocks.preview, issueNfce: mocks.issue, queryNfce: mocks.query, cancelNfce: mocks.cancel, getNfcePdf: mocks.pdf, getNfceXml: mocks.xml,
-  getNfceServiceStatus: mocks.status, nfceIssuanceReadiness: mocks.readiness }));
+  getNfceServiceStatus: mocks.status, nfceIssuanceReadiness: mocks.readiness, reviewNfceNumber: mocks.review }));
 
 import { NfceError } from "@/gestao/lib/integrations/fiscal/nfce-errors";
 import { POST as cancel } from "./[id]/cancel/route";
@@ -20,6 +20,7 @@ import { GET as pdf } from "./[id]/pdf/route";
 import { POST as query } from "./[id]/query/route";
 import { GET as xml } from "./[id]/xml/route";
 import { POST as issue } from "./issue/route";
+import { POST as numbering } from "./numbering/route";
 import { POST as preview } from "./preview/route";
 import { GET as status } from "./status/route";
 
@@ -35,7 +36,7 @@ const document = { id: NOTE, status: "issued", number: 1 };
 
 beforeEach(() => {
   mocks.identity = { username: "synthetic-admin", pageAccess: ["fiscal_documents"] }; mocks.allowed = true;
-  for (const mock of [mocks.preview, mocks.issue, mocks.query, mocks.cancel, mocks.pdf, mocks.xml, mocks.status, mocks.readiness]) mock.mockReset();
+  for (const mock of [mocks.preview, mocks.issue, mocks.query, mocks.cancel, mocks.pdf, mocks.xml, mocks.status, mocks.readiness, mocks.review]) mock.mockReset();
 });
 
 describe("NFC-e routes: only a logged-in administrator, from the area itself", () => {
@@ -221,5 +222,31 @@ describe("query, cancel, files and probe", () => {
     expect(await (await status(get("status"))).json()).toMatchObject({ ok: true, label: "A emissão de notas de consumo ainda não está configurada no servidor." });
     mocks.status.mockRejectedValueOnce(new Error("boom"));
     expect((await status(get("status"))).status).toBe(503);
+  });
+});
+
+describe("decisão sobre o número recusado 3 vezes (POST numbering)", () => {
+  it("só administrador, vindo da própria área, com número e decisão válidos", async () => {
+    mocks.review.mockResolvedValue({ decision: "retry", number: 1, message: "A próxima nota vai tentar de novo o número 1." });
+    const ok = await numbering(post("numbering", { number: 1, decision: "retry" }));
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ ok: true, decision: "retry", number: 1, message: "A próxima nota vai tentar de novo o número 1." });
+    expect(mocks.review).toHaveBeenCalledExactlyOnceWith({ number: 1, decision: "retry", actor: "synthetic-admin" });
+    mocks.review.mockClear();
+    for (const body of [{ number: "1", decision: "retry" }, { number: 1, decision: "apagar" }, { decision: "retire" }, "not-json"])
+      expect((await numbering(post("numbering", body))).status).toBe(400);
+    expect((await numbering(post("numbering", { number: 1, decision: "retire" }, "https://outro.example"))).status).toBe(403);
+    mocks.allowed = false;
+    expect((await numbering(post("numbering", { number: 1, decision: "retire" }))).status).toBe(403);
+    mocks.allowed = true; mocks.identity = null;
+    expect((await numbering(post("numbering", { number: 1, decision: "retire" }))).status).toBe(401);
+    expect(mocks.review).not.toHaveBeenCalled();
+  });
+
+  it("devolve a frase do serviço quando o número já não espera decisão", async () => {
+    mocks.review.mockRejectedValue(new NfceError("NUMBER_REVIEW_CHANGED"));
+    const response = await numbering(post("numbering", { number: 1, decision: "retire" }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ ok: false, code: "NUMBER_REVIEW_CHANGED", message: "Este número não está mais aguardando decisão. Atualize a página." });
   });
 });

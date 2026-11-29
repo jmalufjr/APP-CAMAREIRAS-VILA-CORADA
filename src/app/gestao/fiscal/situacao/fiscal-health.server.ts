@@ -1,6 +1,7 @@
 import "server-only";
 import { X509Certificate } from "node:crypto";
 import forge from "node-forge";
+import { nfceStartDate } from "@/gestao/lib/integrations/fiscal/consumption-note-routing";
 import { isValidCnpj } from "@/gestao/lib/integrations/fiscal/fiscal-company.server";
 import { getDfeSourceStatuses } from "@/gestao/lib/integrations/fiscal/notes-read.server";
 import { FISCAL_ENV, NFCE_DEFAULTS, type FiscalHealth, type NfceEnvironment } from "@/gestao/lib/integrations/fiscal/notes-contract";
@@ -134,6 +135,11 @@ export function fiscalConfigurationHealth(env: Env = process.env, now: Date = ne
   if (switches.nfceIssuance && !environment) problems.push("A nota de consumo está ligada, mas falta definir se ela sai em teste ou em produção. Enquanto isso, nada é enviado.");
   if (switches.nfceIssuance && !configured.nfceEmitter) problems.push("Faltam os dados da empresa (endereço e inscrição estadual) usados na nota de consumo.");
   if (switches.nfceIssuance && !configured.nfceCsc) problems.push("Falta o código de segurança da nota de consumo fornecido pela SEFAZ.");
+  // Nota de consumo de verdade: duas decisões da contabilidade têm de estar escritas no servidor antes da primeira nota.
+  if (switches.nfceIssuance && environment === "production" && !nfceStartDate(env))
+    problems.push("Falta a data de início da nota de consumo. Conta paga antes desse dia continua saindo na nota de hospedagem; sem a data, nenhuma nota de consumo é emitida.");
+  if (switches.nfceIssuance && environment === "production" && !["excluded", "voutro"].includes((env[FISCAL_ENV.nfceServiceFeeMode] ?? "").trim()))
+    problems.push("Falta decidir com a contabilidade como a taxa de serviço sai na nota de consumo (fora da nota ou dentro dela). Sem essa decisão, nenhuma nota de consumo é emitida.");
   if (collecting && !configured.cronSecret) problems.push("A atualização automática diária não está configurada. As notas recebidas só chegam quando alguém clica em \"Atualizar agora\".");
   return { checkedAt: now.toISOString(), certificate, switches, configured, problems };
 }

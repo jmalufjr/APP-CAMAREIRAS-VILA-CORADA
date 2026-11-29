@@ -18,7 +18,7 @@ import {
 import { ReservationInvoicePdf } from "./reservation-invoice-pdf";
 import {
   CANCEL_REASON_MAX, CANCEL_REASON_MIN, COVERED_BY_LODGING_MESSAGE, TEST_NOTE_WARNING, UNREAD_FEEDBACK,
-  accountActionFeedback, accountStateNotes, cancelReasonError, cleanCancelReason, consumptionAccountActions, consumptionCoveredByLodging, feedbackForState,
+  accountActionFeedback, accountStateNotes, courtesyLines, cancelReasonError, cleanCancelReason, consumptionAccountActions, consumptionCoveredByLodging, feedbackForState,
   formatCents, formatDateTime, isOpenNoteState, isTestEnvironment, issuedAccountWarnings, lodgingActions, lodgingBlocks, lodgingXmlHref,
   previewBlocks, recipientLabel, testOnlyIssue,
   type ConsumptionAccountPanel, type LodgingNotePanel, type NoteFeedback, type ReservationNotesPanelData,
@@ -61,7 +61,7 @@ function ConfirmDialog({ open, title, confirmLabel, busyLabel, busy, disabled = 
   </dialog>;
 }
 
-function XmlDownload({ href, fileName }: { href: string; fileName: string }) {
+function XmlDownload({ href, fileName, label = "Baixar XML" }: { href: string; fileName: string; label?: string }) {
   const [state, setState] = useState<"idle" | "loading" | "error" | "denied">("idle");
   async function download() {
     if (state === "loading") return;
@@ -85,7 +85,7 @@ function XmlDownload({ href, fileName }: { href: string; fileName: string }) {
   }
   return <>
     <button type="button" className={styles.secondary} onClick={() => void download()} disabled={state === "loading"} aria-busy={state === "loading"}>
-      {state === "loading" ? "Baixando…" : "Baixar XML"}</button>
+      {state === "loading" ? "Baixando…" : label}</button>
     {state === "error" ? <span className={styles.inlineError} role="alert">Não foi possível baixar o XML agora. Isso não altera a nota.</span> : null}
     {state === "denied" ? <span className={styles.inlineError} role="alert">Seu acesso não permite baixar o XML. Peça a um administrador.</span> : null}
   </>;
@@ -155,6 +155,8 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
       {actions.files && lodging.invoiceId ? <ReservationInvoicePdf id={lodging.invoiceId} number={lodging.number} cancelled={lodging.status === "cancelled"}
         label={lodging.status === "cancelled" ? "Ver PDF da nota cancelada" : "Ver PDF"} quiet={lodging.status === "cancelled"}/> : null}
       {actions.files && xmlHref ? <XmlDownload href={xmlHref} fileName={`nfse-${lodging.number ?? "hospedagem"}.xml`}/> : null}
+      {actions.files && xmlHref && lodging.status === "cancelled" ? <XmlDownload href={`${xmlHref}${xmlHref.includes("?") ? "&" : "?"}tipo=cancelamento`}
+        fileName={`nfse-${lodging.number ?? "hospedagem"}-cancelamento.xml`} label="Baixar XML do cancelamento"/> : null}
     </div>
     {canPrepare && actions.issue ? <p className={styles.hint}>Ao clicar, você confere o valor e escolhe quem recebe a nota antes de enviar.</p> : null}
     {lodging.status === "issued" ? <div className={styles.cancelBox}>
@@ -228,6 +230,7 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
       <summary>{openState || note ? "Itens da nota" : "Itens da conta"} <small>({preview.items.length})</small></summary>
       <NoteItemsTable preview={preview}/>
     </details> : null}
+    {courtesyLines(preview).map(line => <p key={line} className={styles.hint}>{line}</p>)}
 
     {startable && !covered ? <NoteBlockList blocks={blocks.filter(entry => !stateNotes.includes(entry.message))}/> : null}
     {startable && !covered && preview && !blocks.length && !preview.canIssue ? <p className={styles.notice}>Esta conta ainda não pode receber nota. Atualize a página para conferir de novo.</p> : null}
@@ -242,6 +245,8 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
         <ReservationInvoicePdf kind="nfce" id={note.id} number={number} cancelled={note.status === "cancelled"} test={test || note.environment === "homologation"}
           label={note.status === "cancelled" ? "Ver PDF da nota cancelada" : "Ver PDF"} quiet={note.status === "cancelled"}/>
         <XmlDownload href={gestaoPath(`/api/fiscal/nfce/${encodeURIComponent(note.id)}/xml`)} fileName={`nfce-${number ?? "consumo"}.xml`}/>
+        {note.status === "cancelled" && canWrite ? <XmlDownload href={account.cancellationXmlHref ?? gestaoPath(`/api/fiscal/nfce/${encodeURIComponent(note.id)}/xml?tipo=cancelamento`)}
+          fileName={`nfce-${number ?? "consumo"}-cancelamento.xml`} label="Baixar XML do cancelamento"/> : null}
       </> : null}
       {actions.cancel ? <button type="button" className={styles.dangerQuiet} disabled={busy} onClick={() => setCancelling(true)}>Cancelar nota</button> : null}
     </div>

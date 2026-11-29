@@ -217,3 +217,23 @@ export function emissionActions(notes: ReservationNotesSummary, options: { canWr
     consumptionIsTest: options.testEnvironment,
   };
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Tela de uma reserva: por que a nota de hospedagem não pôde ser aberta
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * O que dizer quando a preparação da nota de hospedagem de uma reserva não abre. "Reserva sem nota a emitir"
+ * (cancelada, ou sem valor para esta nota) é definitivo e não pede nova tentativa; o resto é falha de leitura.
+ * code é a mensagem do erro de getInvoiceEditor.
+ */
+export function selectedInvoiceFailure(code: string): { tone: "warn" | "ok"; title: string; text: string; retry: boolean } {
+  if (code === "INVOICE_NOT_APPLICABLE") return { tone: "ok", retry: false, title: "Esta reserva não tem nota de hospedagem a emitir",
+    text: "A reserva está cancelada. Nenhuma nota foi enviada e não há o que emitir aqui." };
+  if (code === "INVOICE_NO_AMOUNT") return { tone: "ok", retry: false, title: "Esta reserva não tem valor para nota de hospedagem",
+    text: "Depois de tirar o consumo que sai em nota de consumo, não sobra valor para a nota de hospedagem. Nenhuma nota foi enviada e não há o que emitir aqui." };
+  if (code === "RESERVATION_NOT_FOUND") return { tone: "warn", retry: false, title: "Reserva não encontrada",
+    text: "Volte à lista e escolha a reserva de novo." };
+  return { tone: "warn", retry: true, title: "Não foi possível conferir os valores desta reserva",
+    text: "Nenhuma nota foi enviada. Atualize a página para tentar de novo." };
+}

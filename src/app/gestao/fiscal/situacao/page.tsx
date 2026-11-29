@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
+import { getNfceNumberReview } from "@/gestao/lib/integrations/fiscal/nfce-issuance.server";
 import type { FiscalCertificateState } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { triggerFiscalCollection } from "../fiscal-collection-trigger.server";
 import { storedDocumentCounts } from "../fiscal-data.server";
@@ -11,6 +12,7 @@ import styles from "../fiscal.module.css";
 import { getFiscalHealth } from "./fiscal-health.server";
 import { HealthActions } from "./health-actions";
 import { describeSource, latestCollection } from "./health-view";
+import { NumberReview } from "./number-review";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -37,9 +39,11 @@ function Switch({ title, on, onLabel = "Ligada", offLabel = "Desligada", childre
 export default async function FiscalHealthPage({ searchParams }: { searchParams: Promise<{ resultado?: string }> }) {
   const search = await searchParams;
   triggerFiscalCollection();
-  const [health, stored, canWrite] = await Promise.all([
+  const [health, stored, canWrite, numbering] = await Promise.all([
     getFiscalHealth(), storedDocumentCounts(),
     cookies().then(store => canStartFiscalSync(getBoundSessionIdentity(store.getAll()))),
+    // Número de nota de consumo recusado 3 vezes: a série fica parada até uma pessoa decidir aqui.
+    getNfceNumberReview().catch(() => ({ available: false, review: null })),
   ]);
   const { certificate, switches, configured } = health;
   const certificateState = CERTIFICATE_STATES[certificate.state];
@@ -53,6 +57,8 @@ export default async function FiscalHealthPage({ searchParams }: { searchParams:
     <PageHeader eyebrow="Fiscal · Situação" title="Situação"
       lead="O que precisa estar em ordem para emitir e receber notas: o certificado digital da empresa, o que está ligado e quando foi a última busca na SEFAZ." />
     {legacy ? <Notice tone={legacy.tone} title={legacy.title}>{legacy.text}</Notice> : null}
+    {numbering.review ? <NumberReview canWrite={canWrite} review={{ number: numbering.review.number, series: numbering.review.series,
+      test: numbering.review.environment === "homologation", attempts: numbering.review.attempts, rejections: numbering.review.rejections }} /> : null}
     {health.problems.length ? <div className={styles.notice} data-tone={certificate.state === "ok" || certificate.state === "expiring" ? "warn" : "bad"} role="status">
       <strong>{health.problems.length === 1 ? "Um ponto pede atenção" : `${health.problems.length} pontos pedem atenção`}</strong>
       <ul className={styles.problemList}>{health.problems.map(problem => <li key={problem}>{problem}</li>)}</ul>

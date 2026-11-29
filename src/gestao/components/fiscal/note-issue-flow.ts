@@ -167,7 +167,8 @@ export function settleConsumptionRequest(accountId: string, cpf: string | null, 
 
 export type LodgingIssuePlan =
   | { ready: true; amountCents: number; revision: number; recipient: Recipient | null; consumptionOutsideCents: number | null;
-      /** A nota leva o consumo junto (modelo "total"). */ includesConsumption: boolean }
+      /** A nota leva o consumo junto (modelo "total"). */ includesConsumption: boolean;
+      /** Nota só de hospedagem que leva algum consumo dentro (lançado à mão, ajustado à mão, conta sem nota de consumo). */ carriesConsumption: boolean }
   | { ready: false; message: string; blocks: NoteBlock[] };
 
 const READ_ONLY_MESSAGE = "Seu acesso permite consultar. Emitir a nota exige um administrador.";
@@ -189,7 +190,8 @@ export function lodgingIssuePlan(data: ReservationNotesPanelData, checkoutPassed
   if (!lodgingActions(lodging, true, false).issue || typeof lodging.amountCents !== "number")
     return { ready: false, message: "Não foi possível calcular o valor desta nota agora. Nada foi enviado; atualize e tente de novo.", blocks: [] };
   return { ready: true, amountCents: lodging.amountCents, revision: lodging.revision, recipient: lodging.recipient,
-    consumptionOutsideCents: lodging.consumptionOutsideCents ?? null, includesConsumption: lodging.scope === "total" };
+    consumptionOutsideCents: lodging.consumptionOutsideCents ?? null, includesConsumption: lodging.scope === "total",
+    carriesConsumption: lodging.scope !== "total" && lodging.includesConsumption === true };
 }
 
 export type ConsumptionIssuePlan =

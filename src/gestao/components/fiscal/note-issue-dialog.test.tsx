@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { normalizeNotePreview, parseConsumerCpf, type ConsumptionAccountPanel } from "@/gestao/components/reservations/reservation-notes-model";
 import DefaultNoteIssueDialog, {
-  AccountChoiceContent, ConsumptionConfirmContent, LodgingConfirmContent, NoteIssueDialog, NotReadyContent, ResultContent,
+  AccountChoiceContent, ConsumptionConfirmContent, LodgingConfirmContent, NoteIssueDialog, NotReadyContent, ResultContent, paymentDay,
 } from "./note-issue-dialog";
 
 // Valores fictícios: ids sintéticos, CPF e CNPJ de exemplo com dígitos válidos.
@@ -53,7 +53,14 @@ describe("confirmação da nota de hospedagem", () => {
   });
 
   it("diz quanto de consumo fica fora da nota", () => {
-    expect(lodgingConfirm({ consumptionOutsideCents: 8450 })).toContain("O consumo do bar e do frigobar (R$ 84,50) fica fora desta nota e sai na nota de consumo.");
+    const outside = lodgingConfirm({ consumptionOutsideCents: 8450 });
+    expect(outside).toContain("Diárias e extras da estadia. O consumo do bar e do frigobar com nota própria (R$ 84,50, com a taxa de serviço) fica fora desta nota: "
+      + "os produtos saem na nota de consumo de cada conta, que mostra como a taxa de serviço foi tratada.");
+    // Nota só de hospedagem que leva algum consumo dentro (lançado ou ajustado à mão): a confirmação diz isso.
+    const carried = lodgingConfirm({ carriesConsumption: true, consumptionOutsideCents: 8450 });
+    expect(carried).toContain("Diárias, extras e o consumo que sai nesta nota (lançado ou ajustado à mão na reserva, ou de conta sem nota de consumo).");
+    expect(carried).toContain("fica fora desta nota");
+    expect(lodgingConfirm({ carriesConsumption: true, consumptionOutsideCents: 0 })).not.toContain("fica fora desta nota");
     expect(lodgingConfirm({ consumptionOutsideCents: 0 })).not.toContain("fica fora desta nota");
     // Enquanto a nota de consumo de verdade não está ligada, a nota de hospedagem leva o consumo junto.
     const total = lodgingConfirm({ includesConsumption: true, consumptionOutsideCents: 8450 });
@@ -90,6 +97,22 @@ describe("confirmação da nota de consumo", () => {
     expect(html).not.toContain("Nota de teste");
     const withCpf = consumptionConfirm({ cpfInput: "529.982.247-25", cpf: parseConsumerCpf("529.982.247-25") });
     expect(withCpf).toContain("para CPF 529.982.247-25.");
+  });
+
+  it("item de cortesia fica fora da nota e a confirmação avisa; também mostra quando a conta foi paga e o que a pessoa declara", () => {
+    const html = consumptionConfirm({ account: account({ paidAt: "2026-11-20T15:00:00Z",
+      courtesyItems: [{ description: "Água sintética", quantity: 1 }, { description: "Café sintético", quantity: 2 }] }) });
+    expect(html).toContain("Cortesia (fora da nota): 1 x Água sintética");
+    expect(html).toContain("Cortesia (fora da nota): 2 x Café sintético");
+    expect(html).toContain("paga em 20/11/2026 (Pix)");
+    expect(html).toContain("você declara que este consumo não saiu em outra nota");
+    // Conta sem cortesia não ganha a lista; nota de teste não pede a declaração.
+    const plainAccount = consumptionConfirm();
+    expect(plainAccount).not.toContain("Cortesia");
+    expect(consumptionConfirm({ test: true })).not.toContain("você declara que este consumo");
+    // O dia do pagamento é o da pousada (UTC-3).
+    expect(paymentDay("2026-12-01T02:30:00Z")).toBe("30/11/2026");
+    expect(paymentDay(null)).toBeNull();
   });
 
   it("CPF inválido avisa e não entra na frase", () => {
@@ -140,7 +163,10 @@ describe("quando não há o que emitir e o resultado", () => {
     const issued = plain(renderToStaticMarkup(<ResultContent feedback={{ tone: "success", message: "Nota de hospedagem emitida." }}/>));
     expect(issued).toMatch(/data-tone="success" role="status">Nota de hospedagem emitida\./);
     expect(issued).not.toContain("Nota de teste");
-    const test = plain(renderToStaticMarkup(<ResultContent test feedback={{ tone: "success", message: "Nota de consumo de teste emitida." }}/>));
+    // Nota de teste aceita: tom de aviso (nunca verde), frase que não diz "emitida" e o aviso de teste.
+    const test = plain(renderToStaticMarkup(<ResultContent test feedback={{ tone: "pending", message: "Nota de teste registrada no ambiente de teste. Sem valor fiscal." }}/>));
+    expect(test).toMatch(/data-tone="pending" role="status">Nota de teste registrada no ambiente de teste\. Sem valor fiscal\./);
+    expect(test).not.toContain('data-tone="success"');
     expect(test).toContain("Nota de teste — sem valor fiscal");
     const refused = plain(renderToStaticMarkup(<ResultContent test feedback={{ tone: "danger", message: "Nota recusada." }}/>));
     expect(refused).toMatch(/data-tone="danger" role="alert">Nota recusada\./);

@@ -20,8 +20,9 @@ export function IssuedNoteRowView({ row, canWrite, issuing = { enabled: false, e
   const reservationHref = row.reservationReference ? gestaoPath(`/reservas/${encodeURIComponent(row.reservationReference)}#notas`) : null;
   const view = issuedRowView(row);
   const hasFile = !!row.number && (row.state === "issued" || row.state === "cancelled");
-  // O XML da nota de hospedagem é só para administrador e só da nota em vigor de cada reserva.
-  const lodgingXml = row.kind === "nfse" && hasFile && row.current && canWrite;
+  // O XML da nota de hospedagem é só para administrador. Vale também para a nota anterior da mesma reserva (a rota
+  // recebe o número dela), e a nota cancelada tem ainda o XML do cancelamento.
+  const lodgingXml = row.kind === "nfse" && hasFile && canWrite;
   const invoicePath = `/api/reservations/invoices/${encodeURIComponent(row.id)}`;
   const numberQuery = `?number=${encodeURIComponent(row.number ?? "")}`;
   return <tr className={row.state === "cancelled" ? styles.rowMuted : undefined}>
@@ -43,6 +44,8 @@ export function IssuedNoteRowView({ row, canWrite, issuing = { enabled: false, e
             origin="Nota de hospedagem emitida pela pousada" fileName={`nota-hospedagem-${row.number}.pdf`} /> : null}
           {lodgingXml ? <a className={styles.buttonQuiet} href={gestaoPath(`${invoicePath}/xml${numberQuery}`)}
             download={`nota-hospedagem-${row.number}.xml`}>Baixar XML</a> : null}
+          {lodgingXml && row.state === "cancelled" ? <a className={styles.buttonQuiet} href={gestaoPath(`${invoicePath}/xml${numberQuery}&tipo=cancelamento`)}
+            download={`nota-hospedagem-${row.number}-cancelamento.xml`}>Baixar XML do cancelamento</a> : null}
           {reservationHref && row.current && row.state !== "cancelled" ? <Link className={styles.buttonQuiet} href={reservationHref}>
             {row.state === "issued" ? "Cancelar ou conferir" : "Resolver na reserva"}</Link> : null}
         </>}
