@@ -153,7 +153,7 @@ describe("PDF do DANFE NFC-e", () => {
     expect(parseDanfeNfce(nfeProc).qrCodeUrl).toBe(qrCodeUrl);
     expect(qrCodeUrl).toMatch(new RegExp(`\\?p=${accessKey}\\|2\\|1\\|1\\|[0-9A-F]{40}$`));
     const stream = await pdfSource(await renderDanfeNfcePdf(nfeProc));
-    // Cada sequência horizontal de módulos escuros vira um retângulo preenchido; nenhuma imagem é embutida.
+    // Cada sequência horizontal de módulos escuros vira um retângulo preenchido; a única imagem do cupom é a logomarca.
     const modules = QRCode.create(qrCodeUrl, { errorCorrectionLevel: "M" }).modules;
     let runs = 0;
     for (let row = 0; row < modules.size; row += 1) for (let column = 0; column < modules.size; column += 1) {
@@ -161,7 +161,7 @@ describe("PDF do DANFE NFC-e", () => {
     }
     expect(modules.size).toBeGreaterThanOrEqual(33);
     expect((stream.match(/\bre\b|\bh\b/g) ?? []).length).toBeGreaterThanOrEqual(runs);
-    expect(stream).not.toMatch(/\/Image|\bDo\b/);
+    expect(stream.match(/\bDo\b/g) ?? []).toHaveLength(1);
   });
 
   it("não quebra com caractere que a fonte não desenha e recusa dados incompletos", async () => {

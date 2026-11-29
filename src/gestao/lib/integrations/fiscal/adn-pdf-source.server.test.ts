@@ -47,6 +47,23 @@ describe("scoped ADN PDF source", () => {
       read.filters.property_id === "scope" && read.filters.environment === "production")).toBe(true);
   });
 
+  it("diz se a nota foi emitida pela pousada ou se é de terceiro (pousada só tomadora)", async () => {
+    // A nota padrão do teste tem a pousada como emitente.
+    expect((await getAdnPdfSource("12"))?.issuedByCompany).toBe(true);
+    const received = prepareAdnEntry({ nsu: "13", accessKey, documentType: "NFSE", eventType: null,
+      xmlBase64: gzipSync(Buffer.from(`<NFSe><infNFSe><emit><CNPJ>11222333000181</CNPJ></emit><DPS><infDPS><prest><CNPJ>11222333000181</CNPJ></prest>`
+        + `<toma><CNPJ>12345678000190</CNPJ></toma></infDPS></DPS></infNFSe></NFSe>`)).toString("base64"),
+      generatedAt: "2026-09-27T12:00:00Z" }, "12345678000190", archiveKey);
+    expect(received.company_roles).toEqual(["recipient"]);
+    state.note = { ...received, access_key: accessKey, document_type: "NFSE" };
+    expect((await getAdnPdfSource("13"))?.issuedByCompany).toBe(false);
+    // Entrada antiga ou estranha, sem o papel gravado: na dúvida, sem a nossa logomarca.
+    for (const company_roles of [undefined, null, [], "issuer", ["intermediary"]]) {
+      state.note = { ...received, company_roles, access_key: accessKey, document_type: "NFSE" };
+      expect((await getAdnPdfSource("13"))?.issuedByCompany, String(company_roles)).toBe(false);
+    }
+  });
+
   it("does not read invalid identifiers or render events", async () => {
     expect(await getAdnPdfSource("0")).toBeNull();
     expect(await getAdnPdfSource("9223372036854775808")).toBeNull();
