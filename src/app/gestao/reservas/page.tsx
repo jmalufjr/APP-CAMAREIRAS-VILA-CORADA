@@ -19,6 +19,7 @@ import { listVisibleStayCharges } from "@/gestao/lib/finance/receipt-distributio
 import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server";
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
 import { listReservationNotes } from "@/gestao/lib/integrations/fiscal/notes-read.server";
+import { reservationNotesContext } from "./reservation-notes-context";
 import { measureServerPage } from "@/gestao/lib/observability/performance-observability.server";
 import { completeReservationGuestNames, normalizeReservationSearch, reservationGuestSearchPlan, reservationMatchesQuery } from "@/gestao/lib/reservations/reservation-guest-search";
 import { gestaoPath } from "@/gestao/lib/base-path";
@@ -225,6 +226,7 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
         const cashStatus = financial.status;
         const amountsAvailable = financial.pricesAvailable && financial.chargesAvailable && !financial.stale && reservation.currency === "BRL";
         const dailyRateCents = amountsAvailable ? reservationAdrCents(financial.summary.totalCents, reservation.checkInDate, reservation.checkOutDate) : null;
+        const notesContext = reservationNotesContext(reservation, financial, charges);
         return <li key={reservation.externalId}>
           <Link className="reservationCard" href={gestaoPath(`/reservas/${encodeURIComponent(reservation.reference)}`)}>
             <div className="reservationCardDate" aria-label={`Estadia de ${reservation.checkInDate} a ${reservation.checkOutDate}`}>
@@ -240,7 +242,8 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
             </div>
             <div className="reservationCardStatus" aria-label="Estado da reserva">
               <ReservationIndicators stage={stayStage} completed={cashStatus.state==="completed"} financialReason={cashStatus.reason} originName={reservation.originName}
-                notes={noteStore.notes.get(reservation.externalId)}/>
+                notes={noteStore.notes.get(reservation.externalId)} checkoutPassed={notesContext.checkoutPassed} environment={noteStore.environment}
+                expected={notesContext.expected}/>
             </div>
             <ReservationCardFinancialSummary summary={{totalCents:amountsAvailable?financial.summary.totalCents:null,
               receivedCents:financial.chargesAvailable?financial.summary.receivedCents:null,

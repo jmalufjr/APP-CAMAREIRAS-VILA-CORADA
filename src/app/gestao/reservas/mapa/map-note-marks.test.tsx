@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MapNoteDots, MapNoteLegend, MapNoteLines } from "./map-note-marks";
+import type { MapNotes } from "@/gestao/lib/reservations/reservation-map";
+import { MapNoteDots, MapNoteLegend, MapNoteLines, mapNoteMarks, tapOpensPreviewFirst } from "./map-note-marks";
+
+/** Resposta nova da rota do mapa: o estado puro e as marcas sim/não. */
+const marked = (lodging: string, consumption: string, marks: Record<string, boolean> = {}) => ({ lodging, consumption, ...marks }) as unknown as MapNotes;
 
 describe("notas fiscais no mapa de reservas", () => {
   it("desenha dois pontinhos sem texto, com a frase por extenso no title e no aria-label", () => {
@@ -37,8 +41,59 @@ describe("notas fiscais no mapa de reservas", () => {
   it("a legenda explica a forma de cada nota e todos os estados", () => {
     const html = renderToStaticMarkup(<MapNoteLegend />);
     expect(html).toContain('role="group"');
-    for (const text of ["Hospedagem", "Consumo", "Emitida", "Pendente", "Em processamento", "Rejeitada", "Cancelada", "Não se aplica", "Indisponível"])
+    for (const text of ["Hospedagem", "Consumo", "Emitida", "Pendente", "Em processamento", "Rejeitada", "Cancelada", "Não se aplica", "Indisponível",
+      "Teste", "Incluído na hospedagem", "Aguardando pagamento da conta", "Após o check-out", "conferir (valor diferente ou nota de teste)"])
       expect(html).toContain(text);
-    expect((html.match(/data-state=/g) ?? [])).toHaveLength(9);
+    // 2 formas + 11 estados + o contorno de "conferir".
+    expect((html.match(/data-state=/g) ?? [])).toHaveLength(14);
+  });
+
+  it("REPRODUZ O ACHADO 2: nota de consumo de teste nunca é desenhada como emitida", () => {
+    const old = renderToStaticMarkup(<MapNoteDots notes={marked("pending", "issued", { checkoutPassed: true, testEnvironment: true })} stage="finalized" />);
+    expect(old).toContain('data-kind="consumption" data-state="test"');
+    expect(old).toContain("Nota de consumo de teste, sem valor fiscal");
+    expect(old).not.toContain('data-kind="consumption" data-state="issued"');
+    const fresh = mapNoteMarks(marked("pending", "test", { checkoutPassed: true }), "finalized");
+    expect(fresh[1]).toMatchObject({ state: "test", label: "Consumo: Teste" });
+    expect(fresh[1].tone).not.toBe("success");
+    // Estado real com uma nota de teste ao lado: mantém o estado e ganha o contorno de "conferir".
+    const both = renderToStaticMarkup(<MapNoteDots notes={marked("pending", "pending", { checkoutPassed: true, hasTestNote: true })} stage="finalized" />);
+    expect(both).toContain('data-kind="consumption" data-state="pending" data-attention="true"');
+    expect(both).toContain("há nota de teste, sem valor fiscal");
+  });
+
+  it("REPRODUZ O ACHADO 7: nota de hospedagem emitida com valor diferente ganha contorno e a frase por extenso", () => {
+    const html = renderToStaticMarkup(<MapNoteLines notes={marked("issued", "not_applicable", { checkoutPassed: true, lodgingDiffers: true })} stage="finalized" />);
+    expect(html).toContain('data-kind="lodging" data-state="issued" data-attention="true"');
+    expect(html).toContain("<span>Nota de hospedagem emitida · valor diferente do valor atual da reserva</span>");
+    expect(html).toMatch(/<li data-tone="pending">/);
+    expect(mapNoteMarks(marked("issued", "not_applicable", { lodgingDiffers: true }))[0].label).toBe("Hospedagem: Emitida · conferir diferença");
+    // A marca só vale para nota emitida.
+    expect(mapNoteMarks(marked("cancelled", "not_applicable", { lodgingDiffers: true }))[0].differs).toBe(false);
+  });
+
+  it("mostra o mesmo estado da lista e da ficha: antes do check-out, reserva cancelada e os estados novos do consumo", () => {
+    const state = (notes: MapNotes, stage?: string) => mapNoteMarks(notes, stage).map(line => line.label);
+    // REPRODUZ O ACHADO 14: reserva em andamento não é pendência de nota de hospedagem.
+    expect(state(marked("pending", "pending", { checkoutPassed: false }), "hosted")).toEqual(["Hospedagem: Após o check-out", "Consumo: Pendente"]);
+    expect(state(marked("pending", "not_applicable", { checkoutPassed: true }), "hosted")).toEqual(["Hospedagem: Pendente", "Consumo: Não se aplica"]);
+    // Resposta antiga, sem a marca do check-out: o estágio da barra decide.
+    expect(state({ lodging: "pending", consumption: "not_applicable" }, "reserved")[0]).toBe("Hospedagem: Após o check-out");
+    expect(state({ lodging: "pending", consumption: "not_applicable" }, "finalized")[0]).toBe("Hospedagem: Pendente");
+    expect(state(marked("pending", "awaiting_payment", { checkoutPassed: true }))).toEqual(["Hospedagem: Pendente", "Consumo: Aguardando pagamento da conta"]);
+    expect(state(marked("issued", "included_in_lodging"))).toEqual(["Hospedagem: Emitida", "Consumo: Incluído na hospedagem"]);
+    const unknown = mapNoteMarks(marked("issued", "estado_do_futuro"))[1];
+    expect(unknown).toMatchObject({ label: "Consumo: A conferir", tone: "neutral" });
+  });
+
+  it("REPRODUZ O ACHADO 12: no toque, o primeiro toque na barra abre o resumo e o segundo abre a reserva", () => {
+    // Primeiro toque: o resumo desta reserva ainda não estava aberto.
+    expect(tapOpensPreviewFirst({ id: "r1", wasOpen: false }, "r1")).toBe(true);
+    // Segundo toque na mesma barra: o resumo já estava aberto, então o clique segue para a ficha.
+    expect(tapOpensPreviewFirst({ id: "r1", wasOpen: true }, "r1")).toBe(false);
+    // Mouse e teclado não têm "primeiro toque": o clique abre a reserva direto.
+    expect(tapOpensPreviewFirst(null, "r1")).toBe(false);
+    // Toque que começou em outra barra não segura o clique desta.
+    expect(tapOpensPreviewFirst({ id: "r2", wasOpen: false }, "r1")).toBe(false);
   });
 });

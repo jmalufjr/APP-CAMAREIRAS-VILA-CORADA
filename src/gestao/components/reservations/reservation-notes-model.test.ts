@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  blockLink, cancelReasonError, classifyFiscalResponse, cleanCancelReason, consumerLabel, consumptionAccountActions, consumptionFeedback, feedbackForState,
-  fiscalFailureMessage, formatTaxDocument, issueConfirmationSentence, lodgingActions, lodgingAlreadyCoversConsumption, lodgingBlocks,
-  newRequestId, normalizeNoteDocument, normalizeNotePreview, normalizeReservationNotesPanel, parseConsumerCpf, previewBlocks, recipientLabel,
-  safeAreaHref, serviceFeeLine, UNCERTAIN_MESSAGE,
+  accountActionFeedback, accountStateNotes, amountChangeFromResult, amountChangedMessage,
+  blockLink, cancelReasonError, classifyFiscalResponse, cleanCancelReason, consumerLabel, consumptionAccountActions, consumptionCoveredByLodging, consumptionFeedback, feedbackForState,
+  fiscalFailureMessage, formatTaxDocument, issueConfirmationSentence, issuedAccountWarnings, lodgingActions, lodgingAlreadyCoversConsumption, lodgingBlocks, lodgingXmlHref,
+  newRequestId, normalizeNoteDocument, normalizeNotePreview, normalizeReservationNotesPanel, panelConsumptionState, parseConsumerCpf, previewBlocks, recipientLabel,
+  safeAreaHref, serviceFeeLine, testOnlyIssue, HAND_ADJUSTED_MESSAGE, UNCERTAIN_MESSAGE,
   type ConsumptionAccountPanel, type LodgingNotePanel,
 } from "./reservation-notes-model";
 
@@ -20,7 +21,7 @@ const item = (extra: Record<string, unknown> = {}) => ({ lineNumber: 1, category
 const preview = (extra: Record<string, unknown> = {}) => ({ accountId: ACCOUNT, reservationExternalId: "r1", reservationReference: "R1",
   environment: "production", suiteLabel: "Suíte 03", accountStatus: "paid", accountVersion: 4, itemsHash: "a".repeat(64), items: [item()],
   productsCents: 3000, serviceFeeCents: 300, serviceFeeMode: "excluded", amountCents: 3000, paidCents: 3300,
-  payment: { method: "pix", label: "Pix", tPag: "17" }, paidAt: "2026-11-20T15:00:00-03:00", blocks: [], canIssue: true, existing: null, ...extra });
+  payment: { method: "pix", label: "Pix", tPag: "20" }, paidAt: "2026-11-20T15:00:00-03:00", blocks: [], canIssue: true, existing: null, ...extra });
 const document = (extra: Record<string, unknown> = {}) => ({ id: DOCUMENT, environment: "production", series: 1, number: 12,
   accessKey: "2".repeat(44), accountId: ACCOUNT, status: "issued", amountCents: 3000, serviceFeeCents: 300, serviceFeeMode: "excluded",
   consumerIdentified: true, protocol: "123456789012345", issuedAt: "2026-11-20T18:00:00Z", ...extra });
@@ -56,7 +57,7 @@ describe("leitura da resposta da rota de notas da reserva", () => {
   });
 
   it("falha fechado: sem estado legível fica indisponível, e sem prévia confiável não libera emissão", () => {
-    const data = normalizeReservationNotesPanel({ ok: true, lodging: { state: "inventado", revision: -3 },
+    const data = normalizeReservationNotesPanel({ ok: true, lodging: { state: "Estado Ilegível!", revision: -3 },
       consumption: { accounts: [{ accountId: ACCOUNT }, { accountId: "não é id" }] } })!;
     expect(data.lodging.state).toBe("unavailable");
     expect(data.lodging.revision).toBe(0);
@@ -158,7 +159,10 @@ describe("formato devolvido pela rota de notas da reserva", () => {
     expect(consumptionAccountActions(rejected(true), false)).toMatchObject({ issue: false, query: false });
     const issued = normalizeReservationNotesPanel({ ...base, consumption: { ...base.consumption, accounts: [{ ...raw, state: "issued", document: document(),
       actions: { issue: false, query: true, cancel: false, download: true } }] } })!.consumption.accounts[0];
-    expect(consumptionAccountActions(issued, true)).toEqual({ issue: false, query: false, files: true, cancel: false });
+    // Nota emitida: a consulta aparece quando o servidor pede (conferir um cancelamento que ficou sem resposta).
+    expect(consumptionAccountActions(issued, true)).toEqual({ issue: false, query: true, files: true, cancel: false });
+    expect(consumptionAccountActions(issued, false).query).toBe(false);
+    expect(consumptionAccountActions({ ...issued, serverActions: { query: false } }, true).query).toBe(false);
   });
 
   it("mostra o motivo quando a prévia não pôde ser montada e numera contas com o mesmo nome", () => {
@@ -277,10 +281,87 @@ describe("o que cada estado permite", () => {
     expect(fromRoute[0].message).toBe("Só depois do check-out.");
   });
 
-  it("avisa quando a nota de hospedagem antiga já levou o consumo", () => {
+  it("nota de hospedagem com o consumo junto (emitida ou ainda em envio) cobre o consumo; cancelada deixa de cobrir", () => {
     expect(lodgingAlreadyCoversConsumption({ state: "issued", scope: "total" })).toBe(true);
+    expect(lodgingAlreadyCoversConsumption({ state: "processing", status: "unknown", scope: "total" })).toBe(true);
+    expect(lodgingAlreadyCoversConsumption({ state: "processing", status: "submitting", scope: "total" })).toBe(true);
     expect(lodgingAlreadyCoversConsumption({ state: "issued", scope: "lodging_only" })).toBe(false);
-    expect(lodgingAlreadyCoversConsumption({ state: "cancelled", scope: "total" })).toBe(false);
+    expect(lodgingAlreadyCoversConsumption({ state: "cancelled", status: "cancelled", scope: "total" })).toBe(false);
+    expect(lodgingAlreadyCoversConsumption({ state: "pending", status: "draft", scope: "total" })).toBe(false);
+  });
+
+  it("consumo que já saiu na nota de hospedagem não recebe nota de consumo de verdade; em teste a nota de teste continua liberada", () => {
+    const covering = { state: "issued", status: "issued" as const, scope: "total" as const };
+    expect(consumptionCoveredByLodging(covering, "production")).toBe(true);
+    expect(consumptionCoveredByLodging(covering, null)).toBe(true);
+    expect(consumptionCoveredByLodging(covering, "homologation")).toBe(false);
+    expect(consumptionCoveredByLodging({ ...covering, scope: "lodging_only" }, "production")).toBe(false);
+    // A rota ainda libera a conta (canIssue), mas o painel não oferece a emissão.
+    expect(consumptionAccountActions(account(), true, true).issue).toBe(false);
+    expect(consumptionAccountActions(account(), true, false).issue).toBe(true);
+  });
+
+  it("estados novos nunca liberam a emissão: aguardando pagamento, incluído na hospedagem, teste e estado desconhecido", () => {
+    for (const state of ["awaiting_payment", "included_in_lodging", "test", "not_applicable", "estado_novo_qualquer"])
+      expect(consumptionAccountActions(account({ state }), true).issue).toBe(false);
+    for (const state of ["awaiting_payment", "included_in_lodging", "not_applicable", "estado_novo_qualquer"])
+      expect(lodgingActions(lodging({ state }), true, false).issue).toBe(false);
+    // Nem com o servidor dizendo que pode: em produção, estado que não é de emissão nunca libera o botão.
+    for (const state of ["awaiting_payment", "included_in_lodging", "test", "estado_novo_qualquer"])
+      expect(consumptionAccountActions(account({ state, serverActions: { issue: true } }), true).issue).toBe(false);
+  });
+
+  it("no ambiente de teste, consumo incluído na nota de hospedagem pode receber nota de TESTE só com a liberação explícita do servidor", () => {
+    const included = (environment: string, serverActions: ConsumptionAccountPanel["serverActions"], extra: Record<string, unknown> = {}) =>
+      account({ state: "included_in_lodging", preview: normalizeNotePreview(preview({ environment, ...extra })), serverActions });
+    expect(testOnlyIssue(included("homologation", { issue: true }))).toBe(true);
+    expect(consumptionAccountActions(included("homologation", { issue: true }), true).issue).toBe(true);
+    // Falha fechada: sem liberação, em produção, sem permissão, com prévia bloqueada ou com nota em andamento, não emite.
+    expect(consumptionAccountActions(included("homologation", null), true).issue).toBe(false);
+    expect(consumptionAccountActions(included("homologation", { issue: false }), true).issue).toBe(false);
+    expect(consumptionAccountActions(included("production", { issue: true }), true).issue).toBe(false);
+    expect(consumptionAccountActions(included("homologation", { issue: true }), false).issue).toBe(false);
+    expect(consumptionAccountActions(included("homologation", { issue: true }, { canIssue: false }), true).issue).toBe(false);
+    expect(consumptionAccountActions({ ...included("homologation", { issue: true }), document: normalizeNoteDocument(document({ status: "unknown", environment: "homologation" })) }, true).issue).toBe(false);
+    expect(testOnlyIssue(account({ state: "awaiting_payment", preview: normalizeNotePreview(preview({ environment: "homologation" })), serverActions: { issue: true } }))).toBe(false);
+  });
+
+  it("hospedagem: sem o valor calculado não há emissão, porque não haveria o que confirmar", () => {
+    expect(lodgingActions(lodging({ amountCents: null }), true, false).issue).toBe(false);
+    expect(lodgingActions(lodging({ amountCents: 0 }), true, false).issue).toBe(false);
+  });
+
+  it("XML da nota de hospedagem: usa o caminho da rota ou, sem ele, a rota de XML da nota emitida ou cancelada", () => {
+    expect(lodgingXmlHref(lodging({ status: "issued", invoiceId: INVOICE }))).toBe(`/gestao/api/reservations/invoices/${INVOICE}/xml`);
+    expect(lodgingXmlHref(lodging({ status: "cancelled", invoiceId: INVOICE }))).toBe(`/gestao/api/reservations/invoices/${INVOICE}/xml`);
+    expect(lodgingXmlHref(lodging({ status: "issued", invoiceId: INVOICE, xmlHref: "/gestao/api/outro/xml" }))).toBe("/gestao/api/outro/xml");
+    for (const status of ["draft", "rejected", "submitting", "unknown", null] as const) expect(lodgingXmlHref(lodging({ status, invoiceId: INVOICE }))).toBeNull();
+    expect(lodgingXmlHref(lodging({ status: "issued", invoiceId: null }))).toBeNull();
+  });
+
+  it("conta que mudou depois da nota emitida ganha aviso mesmo com o estado 'emitida'", () => {
+    const changed = account({ state: "issued", document: normalizeNoteDocument(document()), preview: normalizeNotePreview(preview({ canIssue: false, blocks: [
+      { code: "ALREADY_ISSUED", message: "Esta conta já tem a nota de consumo nº 12 emitida." },
+      { code: "ACCOUNT_CHANGED", message: "A conta mudou depois que a nota foi emitida. Confira se a nota precisa ser cancelada e emitida de novo." }] })) });
+    expect(issuedAccountWarnings(changed).map(entry => entry.code)).toEqual(["ACCOUNT_CHANGED"]);
+    expect(issuedAccountWarnings(account({ state: "issued", document: normalizeNoteDocument(document()) }))).toEqual([]);
+    expect(issuedAccountWarnings(account())).toEqual([]);
+  });
+
+  it("explica por que a conta não recebe nota agora: aguardando pagamento ou incluída na nota de hospedagem", () => {
+    expect(accountStateNotes(account({ state: "awaiting_payment" }))[0]).toMatch(/ainda não foi paga/);
+    expect(accountStateNotes(account({ state: "included_in_lodging" }))[0]).toMatch(/sai na nota de hospedagem/);
+    const explained = account({ state: "included_in_lodging", preview: normalizeNotePreview(preview({ canIssue: false, blocks: [
+      { code: "LOCAL_ADJUSTMENT", message: "Valor ajustado à mão: sai na nota de hospedagem." },
+      { code: "ISSUANCE_DISABLED", message: "A emissão ainda não foi ligada." }] })) });
+    expect(accountStateNotes(explained)).toEqual(["Valor ajustado à mão: sai na nota de hospedagem."]);
+    // REPRODUZ O ACHADO 30: a tela diz qual é a saída do consumo corrigido à mão, mesmo que a rota explique com outras palavras.
+    const other = account({ state: "included_in_lodging", preview: normalizeNotePreview(preview({ canIssue: false, blocks: [
+      { code: "LOCAL_ADJUSTMENT", message: "O consumo desta conta foi corrigido na reserva." }] })) });
+    expect(accountStateNotes(other)).toEqual([HAND_ADJUSTED_MESSAGE, "O consumo desta conta foi corrigido na reserva."]);
+    expect(HAND_ADJUSTED_MESSAGE).toBe("Valor ajustado à mão: sai na nota de hospedagem.");
+    expect(accountStateNotes(account())).toEqual([]);
+    expect(accountStateNotes(account({ state: "issued", document: normalizeNoteDocument(document()) }))).toEqual([]);
   });
 });
 
@@ -315,12 +396,15 @@ describe("textos da tela", () => {
     expect(plain(issueConfirmationSentence({ amountCents: 8450, target: consumerLabel(null), test: true })))
       .toBe("Você vai emitir uma nota de teste de R$ 84,50 para consumidor sem CPF na nota. Ela não tem valor fiscal.");
     expect(issueConfirmationSentence({ amountCents: null, target: recipientLabel(null) }))
-      .toBe("Você vai emitir uma nota fiscal de verdade para tomador não identificado.");
+      .toBe("Você vai emitir uma nota fiscal de verdade, sem identificação de quem recebe.");
+    expect(plain(issueConfirmationSentence({ amountCents: 150000, target: recipientLabel(null) })))
+      .toBe("Você vai emitir uma nota fiscal de verdade de R$ 1.500,00, sem identificação de quem recebe.");
+    expect(issueConfirmationSentence({ amountCents: 150000, target: recipientLabel(null) })).not.toMatch(/tomador/i);
   });
 
   it("identifica quem recebe a nota de hospedagem só com documento e nome", () => {
     expect(recipientLabel({ document: CNPJ, name: "Empresa Sintética Ltda", email: "" })).toBe("Empresa Sintética Ltda (11.222.333/0001-81)");
-    expect(recipientLabel({ document: "", name: "", email: "" })).toBe("tomador não identificado");
+    expect(recipientLabel({ document: "", name: "", email: "" })).toBe("sem identificação de quem recebe");
     expect(formatTaxDocument(CPF)).toBe("529.982.247-25");
     expect(formatTaxDocument("123")).toBe("123");
   });
@@ -395,5 +479,77 @@ describe("respostas das rotas", () => {
     const first = newRequestId(); const second = newRequestId();
     expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(second).not.toBe(first);
+  });
+});
+
+describe("estados novos vindos da rota", () => {
+  const withAccount = (entry: Record<string, unknown>, consumption: Record<string, unknown> = {}) =>
+    normalizeReservationNotesPanel(response({ consumption: { environment: "production", accounts: [{ accountId: ACCOUNT, label: "Suíte 03", preview: preview(), ...entry }], ...consumption } }))!;
+
+  it("mantém os estados do contrato novo e um estado que a tela ainda não conhece, sem transformar em 'indisponível'", () => {
+    expect(withAccount({ state: "awaiting_payment" }, { state: "awaiting_payment" }).consumption).toMatchObject({ state: "awaiting_payment" });
+    expect(withAccount({ state: "included_in_lodging" }, { state: "included_in_lodging" }).consumption.accounts[0].state).toBe("included_in_lodging");
+    expect(normalizeReservationNotesPanel(response({ lodging: { state: "estado_novo_qualquer" } }))!.lodging.state).toBe("estado_novo_qualquer");
+  });
+
+  it("nota emitida no ambiente de teste nunca aparece como emitida, nem na conta nem no cartão", () => {
+    const data = withAccount({ state: "issued", document: document({ environment: "homologation" }) }, { environment: "homologation", state: "issued" });
+    expect(data.consumption.accounts[0].state).toBe("test");
+    expect(data.consumption.state).toBe("test");
+    const real = withAccount({ state: "issued", document: document() }, { state: "issued" });
+    expect(real.consumption.accounts[0].state).toBe("issued");
+    expect(real.consumption.state).toBe("issued");
+    // Uma conta de verdade emitida e outra só de teste: o cartão segue "emitida" pela nota de verdade.
+    expect(panelConsumptionState(["test", "issued"])).toBe("issued");
+    expect(panelConsumptionState(["test"])).toBe("test");
+    expect(panelConsumptionState(["test", "pending"])).toBe("pending");
+    expect(panelConsumptionState(["awaiting_payment", "issued"])).toBe("awaiting_payment");
+    expect(panelConsumptionState([])).toBe("not_applicable");
+  });
+
+  it("sem a identificação do conteúdo da conta (itemsHash) a prévia não libera a emissão", () => {
+    expect(normalizeNotePreview(preview())!.canIssue).toBe(true);
+    expect(normalizeNotePreview(preview({ itemsHash: undefined }))!.canIssue).toBe(false);
+    expect(normalizeNotePreview(preview({ itemsHash: "curto" }))!.canIssue).toBe(false);
+  });
+});
+
+describe("valor que mudou depois da confirmação", () => {
+  it("reconhece a recusa AMOUNT_CHANGED e leva o valor novo", () => {
+    const refused = classifyFiscalResponse(409, { ok: false, code: "AMOUNT_CHANGED", message: "O valor da nota mudou para R$ 1.080,00. Confira e confirme de novo.", amountCents: 108000 }, "falhou");
+    expect(amountChangeFromResult(refused)).toEqual({ amountCents: 108000, message: "O valor da nota mudou para R$ 1.080,00. Confira e confirme de novo." });
+    expect(amountChangeFromResult(classifyFiscalResponse(409, { ok: false, code: "ACCOUNT_CHANGED", message: "A conta mudou." }, "falhou"))).toEqual({ amountCents: null, message: "A conta mudou." });
+  });
+
+  it("outras recusas, sucesso e falta de resposta não são 'valor mudou'", () => {
+    expect(amountChangeFromResult(classifyFiscalResponse(409, { error: "Esta nota foi atualizada." }, "falhou"))).toBeNull();
+    expect(amountChangeFromResult(classifyFiscalResponse(200, { ok: true }, "falhou"))).toBeNull();
+    expect(amountChangeFromResult(classifyFiscalResponse(502, null, "falhou"))).toBeNull();
+    // Recusa que veio com uma nota junto tem situação própria (recusada, sem confirmação): não reabre a confirmação.
+    expect(amountChangeFromResult(classifyFiscalResponse(409, { ok: false, code: "ACCOUNT_CHANGED", message: "x", document: document({ status: "rejected" }) }, "falhou"))).toBeNull();
+  });
+
+  it("escreve a frase com o valor novo", () => {
+    expect(plain(amountChangedMessage(108000))).toBe("O valor da nota mudou para R$ 1.080,00. Confira e confirme de novo.");
+    expect(amountChangedMessage(null)).toBe("O valor da nota mudou. Confira e confirme de novo.");
+  });
+});
+
+describe("retorno de uma ação na nota de consumo", () => {
+  const panel = (entry: Record<string, unknown>, environment = "production") =>
+    normalizeReservationNotesPanel(response({ consumption: { environment, accounts: [{ accountId: ACCOUNT, label: "Suíte 03", preview: preview(), ...entry }] } }))!;
+
+  it("nota de teste emitida nunca é anunciada só como 'emitida'", () => {
+    const fresh = panel({ state: "issued", document: document({ environment: "homologation" }) }, "homologation");
+    const feedback = accountActionFeedback(ACCOUNT, fresh, classifyFiscalResponse(200, { ok: true, outcome: "issued" }, "falhou"));
+    expect(feedback.tone).toBe("success");
+    expect(feedback.message).toMatch(/teste/i);
+    expect(feedback.message).toMatch(/não tem valor fiscal/);
+  });
+
+  it("recusa sem nota junto vale a frase da rota; sem reler, avisa que não foi possível conferir", () => {
+    const refused = classifyFiscalResponse(409, { ok: false, code: "ISSUE_BLOCKED", message: "Esta conta ainda não pode ter nota emitida." }, "falhou");
+    expect(accountActionFeedback(ACCOUNT, panel({ state: "pending" }), refused)).toEqual({ tone: "danger", message: "Esta conta ainda não pode ter nota emitida." });
+    expect(accountActionFeedback(ACCOUNT, null, classifyFiscalResponse(200, { ok: true }, "falhou")).message).toMatch(/não foi possível reler/);
   });
 });

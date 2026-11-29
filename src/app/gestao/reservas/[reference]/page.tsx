@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { ReservationMoneyWorkspace } from "@/gestao/components/reservations/reservation-money-workspace";
 import { ReservationNotesPanel } from "@/gestao/components/reservations/reservation-notes-panel";
 import { ReservationIndicator, ReservationNoteIndicators } from "@/gestao/components/reservations/reservation-indicators";
-import { invoiceCheckoutPassed } from "@/gestao/lib/integrations/fiscal/invoice";
+import { reservationNotesContext, type ReservationNotesContext } from "../reservation-notes-context";
 import { listReservationNotes } from "@/gestao/lib/integrations/fiscal/notes-read.server";
 import type { ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { listStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
@@ -89,10 +89,10 @@ function DetailNavigation() {
 }
 
 function ReservationHero({
-  title, reference, financial, stayStage, origin, listing, guestCount, checkInDate, checkInTime, checkOutDate, checkOutTime, nights, notes, partial = false,
+  title, reference, financial, stayStage, origin, listing, guestCount, checkInDate, checkInTime, checkOutDate, checkOutTime, nights, notes, notesContext, notesEnvironment, partial = false,
 }: {
   title: string; reference: string; financial: ReturnType<typeof reservationFinancialSnapshot>; stayStage: ReservationStayStage; origin: string; listing: string;
-  notes: ReservationNotesSummary | undefined;
+  notes: ReservationNotesSummary | undefined; notesContext: ReservationNotesContext; notesEnvironment: string;
   guestCount: number; checkInDate: string; checkInTime: string | null; checkOutDate: string; checkOutTime: string | null;
   nights: number; partial?: boolean;
 }) {
@@ -100,7 +100,7 @@ function ReservationHero({
     ? Math.max(0, Math.min(100, Math.round(financial.summary.receivedCents / financial.summary.expectedCents * 100))) : null;
   return <header className="reservationDetailHero reservationCaseHero">
     <div className="reservationHeroIdentity">
-      <div className="reservationHeroEyebrow"><span>{partial ? "Dados em atualização" : "Dossiê da reserva"}</span><ReservationIndicator kind="stay" label="Estadia" value={reservationStayStageLabels[stayStage]} tone={stayStage==="hosted"?"success":stayStage==="canceled"?"danger":"neutral"}/><ReservationIndicator kind="finance" label="Financeiro" value={financial.status.state==="completed"?"Quitada":"Pendente"} tone={financial.status.state==="completed"?"success":"pending"} title={financial.status.reason}/><ReservationNoteIndicators notes={notes} stage={stayStage}/></div>
+      <div className="reservationHeroEyebrow"><span>{partial ? "Dados em atualização" : "Dossiê da reserva"}</span><ReservationIndicator kind="stay" label="Estadia" value={reservationStayStageLabels[stayStage]} tone={stayStage==="hosted"?"success":stayStage==="canceled"?"danger":"neutral"}/><ReservationIndicator kind="finance" label="Financeiro" value={financial.status.state==="completed"?"Quitada":"Pendente"} tone={financial.status.state==="completed"?"success":"pending"} title={financial.status.reason}/><ReservationNoteIndicators notes={notes} stage={stayStage} checkoutPassed={notesContext.checkoutPassed} environment={notesEnvironment} expected={notesContext.expected}/></div>
       <h1>{title}</h1>
       <p>{listing} <i aria-hidden="true">·</i> {guestCount} hóspede{guestCount === 1 ? "" : "s"} <i aria-hidden="true">·</i> {origin}</p>
       <div className="reservationHeroCode"><span>Código da reserva</span><strong>{reference}</strong></div>
@@ -141,10 +141,11 @@ export default async function ReservationDetailPage({ params }: { params: Promis
       const charges = chargeStore.state === "connected" ? chargeStore.charges : [];
       const currentReceivables = receivableStore.state === "connected" ? receivableStore.receivables : [];
       const financial = reservationFinancialSnapshot(reservation, charges, currentReceivables, prices, chargeStore.state === "connected");
+      const notesContext = reservationNotesContext(reservation, financial, charges);
 
       return <section className="reservationDetailWorkspace reservationCaseFile"><PagePerformanceReporter routeKey="reservation_detail"/>
         <div className="reservationDetailUtility"><BackToReservations/><DetailSync syncedAt={snapshot.syncedAt}/></div>
-        <ReservationHero title="Reserva em atualização" reference={reservation.reference} financial={financial} stayStage={reservationStayStage(reservation.status, reservation.checkInDate, reservation.checkOutDate, asOfDate)} origin={reservationOriginLabel(reservation.originName)} listing={listingName} guestCount={reservation.guestCount} checkInDate={reservation.checkInDate} checkInTime={reservation.checkInTime} checkOutDate={reservation.checkOutDate} checkOutTime={reservation.checkOutTime} nights={nights} notes={notes} partial/>
+        <ReservationHero title="Reserva em atualização" reference={reservation.reference} financial={financial} stayStage={reservationStayStage(reservation.status, reservation.checkInDate, reservation.checkOutDate, asOfDate)} origin={reservationOriginLabel(reservation.originName)} listing={listingName} guestCount={reservation.guestCount} checkInDate={reservation.checkInDate} checkInTime={reservation.checkInTime} checkOutDate={reservation.checkOutDate} checkOutTime={reservation.checkOutTime} nights={nights} notes={notes} notesContext={notesContext} notesEnvironment={noteStore.environment} partial/>
         <DetailNavigation/>
 
         <section className="reservationCaseSection" id="estadia">
@@ -156,7 +157,9 @@ export default async function ReservationDetailPage({ params }: { params: Promis
         </section>
 
         <ReservationMoneyWorkspace reservation={reservation} charges={charges} receivables={currentReceivables} financial={financial} paymentsAvailable={receivableStore.state === "connected"} commissionStore={commissionStore}/>
-        <ReservationNotesPanel reference={reservation.reference} initial={notes ?? null} checkoutPassed={invoiceCheckoutPassed(reservation.checkOutDate, reservation.checkOutTime)}/>
+        <ReservationNotesPanel reference={reservation.reference} initial={notes ?? null} checkoutPassed={notesContext.checkoutPassed} environment={noteStore.environment}
+          stage={reservationStayStage(reservation.status, reservation.checkInDate, reservation.checkOutDate, asOfDate)}
+          expected={notesContext.expected} stamp={notesContext.stamp}/>
       </section>;
     }
 
@@ -181,10 +184,11 @@ export default async function ReservationDetailPage({ params }: { params: Promis
     const charges = chargeStore.state === "connected" ? chargeStore.charges : [];
     const currentReceivables = receivableStore.state === "connected" ? receivableStore.receivables : [];
     const financial = reservationFinancialSnapshot(detail, charges, currentReceivables, prices, chargeStore.state === "connected");
+    const notesContext = reservationNotesContext(detail, financial, charges);
 
     return <section className="reservationDetailWorkspace reservationCaseFile"><PagePerformanceReporter routeKey="reservation_detail"/>
       <div className="reservationDetailUtility"><BackToReservations/><DetailSync syncedAt={result.syncedAt}/></div>
-      <ReservationHero title={primaryGuest} reference={detail.reference} financial={financial} stayStage={reservationStayStage(detail.status, detail.checkInDate, detail.checkOutDate, asOfDate)} origin={reservationOriginLabel(detail.originName)} listing={listingName} guestCount={detail.guestCount} checkInDate={detail.checkInDate} checkInTime={detail.checkInTime} checkOutDate={detail.checkOutDate} checkOutTime={detail.checkOutTime} nights={nights} notes={notes}/>
+      <ReservationHero title={primaryGuest} reference={detail.reference} financial={financial} stayStage={reservationStayStage(detail.status, detail.checkInDate, detail.checkOutDate, asOfDate)} origin={reservationOriginLabel(detail.originName)} listing={listingName} guestCount={detail.guestCount} checkInDate={detail.checkInDate} checkInTime={detail.checkInTime} checkOutDate={detail.checkOutDate} checkOutTime={detail.checkOutTime} nights={nights} notes={notes} notesContext={notesContext} notesEnvironment={noteStore.environment}/>
       <DetailNavigation/>
 
       <section className="reservationCaseSection" id="estadia">
@@ -199,7 +203,9 @@ export default async function ReservationDetailPage({ params }: { params: Promis
       </section>
 
       <ReservationMoneyWorkspace reservation={detail} charges={charges} receivables={currentReceivables} financial={financial} paymentsAvailable={receivableStore.state === "connected"} commissionStore={commissionStore}/>
-      <ReservationNotesPanel reference={detail.reference} initial={notes ?? null} checkoutPassed={invoiceCheckoutPassed(detail.checkOutDate, detail.checkOutTime)}/>
+      <ReservationNotesPanel reference={detail.reference} initial={notes ?? null} checkoutPassed={notesContext.checkoutPassed} environment={noteStore.environment}
+        stage={reservationStayStage(detail.status, detail.checkInDate, detail.checkOutDate, asOfDate)}
+        expected={notesContext.expected} stamp={notesContext.stamp}/>
     </section>;
   });
 }

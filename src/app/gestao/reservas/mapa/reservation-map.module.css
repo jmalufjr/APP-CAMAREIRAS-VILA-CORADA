@@ -48,8 +48,15 @@
 /* Barra curta (uma ou duas diárias): o código da reserva cede o lugar ao nome e aos pontinhos; ele continua no resumo e no leitor de tela. Sem medição em JS. */
 .bar{container-type:inline-size}
 @container (max-width:150px){.noteDots+small{display:none}}
-.noteDot{display:block;box-sizing:border-box;flex:none;width:8px;height:8px;border-radius:50%;background:#9be7b6;box-shadow:0 0 0 1px #ffffffb3}
+/* Sem estado conhecido o pontinho é neutro (cinza claro): verde só para nota emitida de verdade. */
+.noteDot{display:block;box-sizing:border-box;flex:none;width:8px;height:8px;border-radius:50%;background:#ffffff8c;box-shadow:0 0 0 1px #ffffffb3}
 .noteDot[data-kind="consumption"]{border-radius:2px}
+.noteDot[data-state="issued"]{background:#9be7b6}
+.noteDot[data-state="test"]{border:2px dashed #ffe9a8;background:transparent;box-shadow:none}
+.noteDot[data-state="included_in_lodging"]{background:#c9d6ea}
+.noteDot[data-state="awaiting_payment"]{border:2px solid #ffffffa6;background:transparent;box-shadow:none}
+.noteDot[data-state="after_checkout"]{border:1px solid #ffffff99;background:transparent;box-shadow:none;transform:scale(.7)}
+.noteDot[data-attention]{outline:2px solid #ffd27a;outline-offset:1px}
 .noteDot[data-state="pending"]{background:#ffd27a}
 .noteDot[data-state="processing"]{border:2px solid #ffd27a;background:transparent}
 .noteDot[data-state="rejected"]{background:#ff9d8c}
@@ -64,6 +71,9 @@
 .previewNotes li span{min-width:0}
 .previewNotes li[data-tone="danger"] span{color:#8d2f27;font-weight:700}
 .previewNotes li[data-tone="pending"] span{color:#704320;font-weight:700}
+/* Só em tela de toque: lá o primeiro toque abre este resumo e o segundo abre a reserva. */
+.previewTouchHint{display:none;margin:0;padding:0 16px 10px;color:#6f6660;font-size:.75rem}
+@media(hover:none){.previewTouchHint{display:block}}
 .noteLegend{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;padding:0 0 5px;color:var(--map-muted);font-size:.75rem}
 .noteLegend strong{color:var(--map-wine);font-size:.75rem}
 .noteLegend span{display:inline-flex;align-items:center;gap:7px}
