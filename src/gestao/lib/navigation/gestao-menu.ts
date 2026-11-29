@@ -19,11 +19,12 @@ export const gestaoMenuItems: readonly GestaoMenuItem[] = [
   { href: "/gestao/financeiro/contas", label: "Contas", section: "Financeiro" },
   { href: "/gestao/financeiro/transacoes", label: "Transações", section: "Financeiro" },
   { href: "/gestao/financeiro/conciliacao", label: "Conciliação bancária", section: "Financeiro" },
-  { href: "/gestao/fiscal/emissao", label: "Notas fiscais", section: "Fiscal" },
-  { href: "/gestao/fiscal/notas", label: "NFS-e emitidas", section: "Fiscal" },
-  { href: "/gestao/fiscal/sieg", label: "Documentos (SIEG)", section: "Fiscal" },
-  { href: "/gestao/fiscal/cobertura", label: "Cobertura fiscal", section: "Fiscal" },
-  { href: "/gestao/fiscal/produtos", label: "Produtos", section: "Fiscal" },
+  // Fiscal: os mesmos nomes da barra interna da area (src/app/gestao/fiscal/fiscal-sections.ts). "Produtos" e
+  // "Situação" ficam so na barra interna; quando abertos, o menu marca "Visão geral" (endereco que os contem).
+  { href: "/gestao/fiscal", label: "Visão geral", section: "Fiscal" },
+  { href: "/gestao/fiscal/emissao", label: "Emitir notas", section: "Fiscal" },
+  { href: "/gestao/fiscal/emitidas", label: "Notas emitidas", section: "Fiscal" },
+  { href: "/gestao/fiscal/recebidas", label: "Notas recebidas", section: "Fiscal" },
 ];
 
 /** Com a chave desligada nao existe item nenhum: o menu do sistema principal fica como era antes da area. */

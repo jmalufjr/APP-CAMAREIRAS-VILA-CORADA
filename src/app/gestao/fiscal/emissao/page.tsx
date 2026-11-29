@@ -2,85 +2,199 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
-import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
-import { getInvoiceEditor, issuanceConfigured, listInvoices } from "@/gestao/lib/integrations/fiscal/invoice.server";
-import { invoiceCheckoutPassed, invoiceLabel } from "@/gestao/lib/integrations/fiscal/invoice";
-import { getStaysHospitalitySnapshotForPage, getVisiblePrimaryGuestNames } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
+import { gestaoPath } from "@/gestao/lib/base-path";
 import { listReservationCardReadModels } from "@/gestao/lib/finance/manual-reservation-transactions.server";
 import { listVisibleStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
-import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server";
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
+import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server";
+import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
+import { invoiceCheckoutPassed } from "@/gestao/lib/integrations/fiscal/invoice";
+import { getInvoiceEditor, issuanceConfigured } from "@/gestao/lib/integrations/fiscal/invoice.server";
+import type { ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { getVisiblePrimaryGuestNames } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
+import { triggerFiscalCollection } from "../fiscal-collection-trigger.server";
+import { loadEmissionBoard, type EmissionRow } from "../fiscal-data.server";
+import { calendarDay, daysAgoKey, money, normalizeText, pageParam, paginate, plural } from "../fiscal-format";
+import { fiscalSectionHref } from "../fiscal-sections";
+import { EmptyState, Notice, PageHeader, Pagination, StatePill } from "../fiscal-ui";
+import shared from "../fiscal.module.css";
+import {
+  EMISSION_FILTERS, EMISSION_PERIODS, matchesEmissionFilter, missingSentence, parseEmissionFilter, parseEmissionPeriod,
+  summarizeEmission,
+} from "./emission-board";
 import { InvoiceForm } from "./InvoiceForm";
 import styles from "./issuance.module.css";
-import { gestaoPath } from "@/gestao/lib/base-path";
+
 export const dynamic = "force-dynamic";
-export const metadata: Metadata = {title:"Emissão de NFS-e · Vila Corada"};
-const money = (value:number) => new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(value/100);
-const date = (value:string) => value.split("-").reverse().join("/");
-type Search = {reserva?:string;q?:string;status?:string;page?:string};
-async function SelectedInvoice({reference}:{reference:string}) {
-  const editor = await getInvoiceEditor(reference).catch(()=>null);
-  if (!editor) return <section className={styles.notice}>Não foi possível conferir todos os valores desta reserva. Nenhuma emissão foi iniciada. Atualize a página para tentar novamente.</section>;
-  const {current,invoice,recipient,changed}=editor;
-  const identity=getBoundSessionIdentity((await cookies()).getAll());
-  const canWrite=await canStartFiscalSync(identity);
+export const maxDuration = 60;
+export const metadata: Metadata = { title: "Emitir notas · Vila Corada" };
+
+type Search = { reserva?: string; q?: string; falta?: string; periodo?: string; pagina?: string };
+const PAGE_SIZE = 50;
+
+/** Preparação e autorização da nota de hospedagem de uma reserva (o caminho que já existia, mantido). */
+async function SelectedInvoice({ reference }: { reference: string }) {
+  const editor = await getInvoiceEditor(reference).catch(() => null);
+  if (!editor) return <Notice tone="warn" title="Não foi possível conferir os valores desta reserva">Nenhuma nota foi enviada. Atualize a página para tentar de novo.</Notice>;
+  const { current, invoice, recipient, changed } = editor;
+  const identity = getBoundSessionIdentity((await cookies()).getAll());
+  const canWrite = await canStartFiscalSync(identity);
   return <section className={styles.panel} id="preparacao">
-    <div className={styles.panelHeader}><div><span className={styles.kicker}>Preparação e autorização</span><h2>Reserva {reference}</h2><p className={styles.hint}>Estadia de {date(current.reservation.checkInDate)} a {date(current.reservation.checkOutDate)}</p></div><Link className={styles.secondary} href={gestaoPath(`/reservas/${encodeURIComponent(reference)}`)}>Ver reserva</Link></div>
+    <div className={styles.panelHeader}>
+      <div><span className={styles.kicker}>Nota de hospedagem</span><h2>Reserva {reference}</h2>
+        <p className={styles.hint}>Estadia de {calendarDay(current.reservation.checkInDate)} a {calendarDay(current.reservation.checkOutDate)}</p></div>
+      <Link className={styles.secondary} href={gestaoPath(`/reservas/${encodeURIComponent(reference)}#notas-fiscais`)}>Abrir a reserva</Link>
+    </div>
     <dl className={styles.composition}>
       <div><dt>Hospedagem</dt><dd>{money(current.financial.split.lodgingCents)}</dd></div>
       <div><dt>Extras</dt><dd>{money(current.financial.summary.extrasCents)}</dd></div>
-      <div><dt>Consumo</dt><dd>{money(current.financial.summary.consumptionCents)}</dd></div>
+      <div><dt>Consumo da reserva</dt><dd>{money(current.financial.summary.consumptionCents)}</dd></div>
       <div><dt>Total da estadia</dt><dd>{money(current.financial.summary.totalCents)}</dd></div>
     </dl>
-    <p className={styles.hint}>Comissão de OTA não é descontada do valor da nota. A competência será a data do check-out.</p>
-    {invoice?.status==="draft"&&<p className={styles.success} role="status">Preparação salva. Confira os dados abaixo e autorize somente quando estiver tudo correto.</p>}
-    {invoice?.status === "issued" && <p className={invoice.scope!=="total" || invoice.amount_cents!==current.financial.summary.totalCents ? styles.notice:styles.success}>NFS-e {invoice.number} emitida · valor fiscal {money(invoice.amount_cents)}.{invoice.scope!=="total" || invoice.amount_cents!==current.financial.summary.totalCents ? " A nota existente não cobre o total atual da estadia. Confira a diferença; este fluxo bloqueia a emissão duplicada." : ""}</p>}
-    <InvoiceForm key={`${reference}:${invoice?.revision??0}`} invoiceId={invoice?.id} reference={reference} revision={invoice?.revision??0} status={invoice?.status??null} recipient={recipient} changed={changed} eligible={invoiceCheckoutPassed(current.reservation.checkOutDate,current.reservation.checkOutTime)} configured={issuanceConfigured()} canWrite={canWrite}/>
-    {editor.history.length>0&&<details><summary>Histórico fiscal da reserva</summary>{editor.history.map((event,index)=><p className={styles.hint} key={index}>NFS-e {event.number} · {event.status==="cancelled"?"Cancelada":"Emitida"} · {new Date(event.created_at).toLocaleDateString("pt-BR",{timeZone:"America/Fortaleza"})}</p>)}</details>}
+    <p className={styles.hint}>O consumo do bar e do frigobar lançado pelo aplicativo sai em nota própria (nota de consumo), emitida na página da reserva. A comissão do canal de venda não é descontada do valor da nota.</p>
+    {invoice?.status === "draft" && <p className={styles.success} role="status">Dados salvos. Confira abaixo e autorize somente quando estiver tudo certo.</p>}
+    {invoice?.status === "issued" && <p className={styles.success}>Nota de hospedagem nº {invoice.number} emitida · valor {money(invoice.amount_cents)}.</p>}
+    <InvoiceForm key={`${reference}:${invoice?.revision ?? 0}`} invoiceId={invoice?.id} reference={reference} revision={invoice?.revision ?? 0}
+      status={invoice?.status ?? null} recipient={recipient} changed={changed}
+      eligible={invoiceCheckoutPassed(current.reservation.checkOutDate, current.reservation.checkOutTime)}
+      configured={issuanceConfigured()} canWrite={canWrite} />
+    {editor.history.length > 0 && <details><summary>Notas anteriores desta reserva</summary>{editor.history.map((event, index) =>
+      <p className={styles.hint} key={index}>Nota nº {event.number} · {event.status === "cancelled" ? "Cancelada" : "Emitida"} · {new Date(event.created_at).toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" })}</p>)}</details>}
   </section>;
 }
-export default async function FiscalIssuancePage({searchParams}:{searchParams:Promise<Search>}) {
-  const search=await searchParams;
-  if (search.reserva) return <main className={styles.workspace}>
-    <header className={styles.heading}><Link className={styles.secondary} href={gestaoPath("/fiscal/emissao")}>Todas as notas e reservas</Link><h1>Gerar nota fiscal</h1><p>Revise a reserva antes de autorizar. Nenhuma emissão é automática.</p></header>
-    <SelectedInvoice reference={search.reserva}/>
-  </main>;
-  const [source,store]=await Promise.all([getStaysHospitalitySnapshotForPage(),listInvoices()]);
-  const normalized=(search.q??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim();
-  const reservations=source.state === "connected" ? source.reservations : [];
-  const exactReference=normalized && reservations.some(r=>r.reference.toLowerCase()===normalized);
-  const namesStore=normalized && !exactReference ? await listReservationCardReadModels(reservations.filter(r=>!r.primaryGuestName).map(r=>r.externalId)) : null;
-  const missingSearchNames=normalized && !exactReference ? reservations.filter(r=>!r.primaryGuestName&&!namesStore?.guestNames.get(r.externalId)) : [];
-  const fetchedSearchNames=missingSearchNames.length ? await getVisiblePrimaryGuestNames(missingSearchNames) : new Map<string,string>();
-  const nameFor=(r:typeof reservations[number])=>r.primaryGuestName??namesStore?.guestNames.get(r.externalId)??fetchedSearchNames.get(r.externalId);
-  const filtered=reservations.filter(r=> {
-    const issued=store.invoices.get(r.externalId)?.status==="issued";
-    return (search.status!=="issued"||issued) && (search.status!=="pending"||!issued)
-      && (!normalized||(exactReference ? r.reference.toLowerCase()===normalized : `${r.reference} ${nameFor(r)??""}`.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes(normalized)));
-  }).sort((a,b)=>b.checkOutDate.localeCompare(a.checkOutDate)||a.reference.localeCompare(b.reference));
-  const pageCount=Math.max(1,Math.ceil(filtered.length/50)); const parsedPage=Number(search.page??1);
-  const page=Number.isSafeInteger(parsedPage)?Math.max(1,Math.min(parsedPage,pageCount)):1;
-  const visible=filtered.slice((page-1)*50,page*50); const ids=visible.map(r=>r.externalId);
-  const [charges,prices,names]=await Promise.all([listVisibleStayCharges(ids),listPriceBooks(ids),listReservationCardReadModels(ids)]);
-  const missingNames=visible.filter(r=>!nameFor(r)&&!names.guestNames.get(r.externalId));
-  const fetched=missingNames.length ? await getVisiblePrimaryGuestNames(missingNames) : new Map<string,string>();
-  const href=(target:number)=>gestaoPath(`/fiscal/emissao?${new URLSearchParams({q:search.q??"",status:search.status??"",page:String(target)})}`);
-  return <main className={styles.workspace}>
-    <header className={styles.heading}><span className={styles.kicker}>Fiscal · Reservas</span><h1>Notas da hospedagem</h1><p>Confira os valores, identifique o tomador e autorize a emissão. Nenhuma nota é gerada automaticamente.</p></header>
-    {!store.available || source.state!=="connected" ? <p className={styles.notice}>A consulta fiscal ou de reservas está indisponível. Não é possível afirmar quais reservas já têm nota.</p> : <>
-      <form className={styles.filters} method="get"><label>Buscar reserva ou hóspede<input type="search" name="q" defaultValue={search.q} placeholder="Nome ou código da reserva"/></label><label>Situação fiscal<select name="status" defaultValue={search.status??""}><option value="">Todas as reservas</option><option value="pending">Sem emissão confirmada</option><option value="issued">Notas emitidas</option></select></label><button className={styles.button}>Filtrar</button></form>
-      <p className={styles.hint}>{filtered.length} reservas · “Sem nota vinculada” considera os registros deste sistema. Antes de emitir, confira notas geradas por fora.</p>
-      <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Reserva / hóspede</th><th>Estadia</th><th>Total da estadia</th><th>Nota fiscal</th><th>Ação</th></tr></thead><tbody>
-        {visible.map(r=>{const invoice=store.invoices.get(r.externalId);const financial=reservationFinancialSnapshot(r,charges.charges.get(r.externalId)??[],[],prices,charges.state==="connected");const available=financial.pricesAvailable&&financial.chargesAvailable&&!financial.stale&&r.currency==="BRL";return <tr key={r.externalId}>
-          <td data-label="Reserva / hóspede"><strong>{nameFor(r)??names.guestNames.get(r.externalId)??fetched.get(r.externalId)??"Nome indisponível na origem"}</strong><small>Reserva {r.reference}</small></td>
-          <td data-label="Estadia">{date(r.checkInDate)} → {date(r.checkOutDate)}<small>{invoiceCheckoutPassed(r.checkOutDate,r.checkOutTime)?"Após o check-out":"Emissão aguardando check-out"}</small></td>
-          <td data-label="Total da estadia"><strong>{available?money(financial.summary.totalCents):"A conferir"}</strong><small>Hospedagem + extras + consumo</small></td>
-          <td data-label="Nota fiscal"><span className={`${styles.badge} ${invoice?.status==="issued"?styles.issued:""}`}>{invoiceLabel(invoice,true,available?financial.summary.totalCents:undefined)}</span>{invoice?.status==="issued"&&<small>Valor emitido: {money(invoice.amount_cents)}</small>}</td>
-          <td><Link href={gestaoPath(`/fiscal/emissao?reserva=${encodeURIComponent(r.reference)}#preparacao`)}>{invoice?.status==="issued"?"Ver emissão":"Preparar nota"}</Link></td>
-        </tr>;})}
-        {!visible.length&&<tr><td colSpan={5}>Nenhuma reserva encontrada. Ajuste os filtros.</td></tr>}
-      </tbody></table></div>
-      <nav className={styles.pagination} aria-label="Paginação fiscal">{page>1?<Link href={href(page-1)}>Anterior</Link>:<span/>}<span>Página {page} de {pageCount}</span>{page<pageCount?<Link href={href(page+1)}>Próxima</Link>:<span/>}</nav>
-    </>}
-  </main>;
+
+function LodgingCell({ notes, expectedCents }: { notes: ReservationNotesSummary; expectedCents: number | null }) {
+  const { lodging } = notes;
+  const settled = lodging.state === "issued" || lodging.state === "processing";
+  const amount = settled && lodging.amountCents !== undefined ? lodging.amountCents : expectedCents;
+  return <div className={shared.noteCell}>
+    <StatePill state={lodging.state} />
+    <strong className={shared.numeric}>{lodging.state === "unavailable" ? "—" : money(amount, "A conferir")}</strong>
+    <small>{lodging.state === "issued" ? `Nota nº ${lodging.number ?? "—"}`
+      : lodging.state === "processing" ? "Enviada, aguardando resposta"
+      : lodging.state === "cancelled" ? `Nota nº ${lodging.number ?? "—"} cancelada · valor previsto para a nova`
+      : lodging.state === "rejected" ? "Recusada · corrija e emita de novo"
+      : lodging.state === "unavailable" ? "Consulta indisponível agora"
+      : "Valor previsto da nota"}</small>
+  </div>;
+}
+
+function ConsumptionCell({ notes, chargedCents }: { notes: ReservationNotesSummary; chargedCents: number | null }) {
+  const { consumption } = notes;
+  if (consumption.state === "not_applicable") return <div className={shared.noteCell}><StatePill state="not_applicable" label="Sem consumo" /><small>Nada lançado pelo bar ou frigobar</small></div>;
+  if (consumption.state === "unavailable") return <div className={shared.noteCell}><StatePill state="unavailable" /><small>Consulta indisponível agora</small></div>;
+  const issued = consumption.state === "issued";
+  return <div className={shared.noteCell}>
+    <StatePill state={consumption.state} />
+    <strong className={shared.numeric}>{issued ? money(consumption.amountCents) : money(chargedCents, "A conferir")}</strong>
+    <small>{issued ? `${plural(consumption.issuedCount, "nota emitida", "notas emitidas")}`
+      : consumption.state === "processing" ? "Enviada, aguardando resposta"
+      : `Consumo lançado · ${plural(Math.max(1, consumption.pendingCount), "conta sem nota", "contas sem nota")}${consumption.issuedCount ? ` · ${plural(consumption.issuedCount, "já emitida", "já emitidas")}` : ""}`}</small>
+  </div>;
+}
+
+export default async function FiscalIssuancePage({ searchParams }: { searchParams: Promise<Search> }) {
+  const search = await searchParams;
+  if (search.reserva) {
+    const reference = /^[A-Za-z0-9_-]{1,80}$/.test(search.reserva) ? search.reserva : null;
+    return <div className={styles.workspace}>
+      <header className={styles.heading}><Link className={styles.secondary} href={fiscalSectionHref("issue")}>Voltar para as reservas com nota pendente</Link>
+        <h1>Nota de hospedagem</h1><p>Confira a reserva antes de autorizar. Nenhuma nota sai sozinha.</p></header>
+      {reference ? <SelectedInvoice reference={reference} /> : <Notice tone="warn" title="Reserva não encontrada">Volte à lista e escolha a reserva de novo.</Notice>}
+    </div>;
+  }
+
+  triggerFiscalCollection();
+  const filter = parseEmissionFilter(search.falta);
+  const period = parseEmissionPeriod(search.periodo);
+  const board = await loadEmissionBoard(period.days === null ? null : daysAgoKey(period.days));
+  const header = <PageHeader eyebrow="Fiscal · Emitir" title="Emitir notas"
+    lead="Reservas já encerradas e o que falta em cada uma: a nota de hospedagem e a nota de consumo do bar e do frigobar. A emissão é feita na página da reserva, sempre com a sua confirmação." />;
+
+  if (board.state === "unavailable") return <div className={shared.page}>
+    {header}
+    <Notice tone="warn" title={board.reason === "reservations" ? "As reservas não puderam ser consultadas agora" : "As notas não puderam ser consultadas agora"}>
+      Sem essa consulta não dá para dizer quais reservas já têm nota. Nada foi emitido nem alterado; atualize a página em instantes.
+    </Notice>
+  </div>;
+
+  const summary = summarizeEmission(board.rows.map(row => row.need));
+  const term = normalizeText(search.q);
+  let rows: EmissionRow[] = board.rows.filter(row => matchesEmissionFilter(row.need, filter));
+  let knownNames: ReadonlyMap<string, string> = new Map();
+  if (term) {
+    const exact = rows.filter(row => normalizeText(row.reservation.reference) === term);
+    if (exact.length) rows = exact;
+    else {
+      const unnamed = rows.filter(row => !row.reservation.primaryGuestName).map(row => row.reservation.externalId);
+      knownNames = unnamed.length ? (await listReservationCardReadModels(unnamed)).guestNames : knownNames;
+      rows = rows.filter(row => normalizeText(`${row.reservation.reference} ${row.reservation.primaryGuestName ?? knownNames.get(row.reservation.externalId) ?? ""}`).includes(term));
+    }
+  }
+  const pageData = paginate(rows, pageParam(search.pagina), PAGE_SIZE);
+  const visible = pageData.items;
+  const ids = visible.map(row => row.reservation.externalId);
+  const [charges, prices, cardModels] = await Promise.all([listVisibleStayCharges(ids), listPriceBooks(ids), listReservationCardReadModels(ids)]);
+  const stillUnnamed = visible.filter(row => !row.reservation.primaryGuestName && !cardModels.guestNames.get(row.reservation.externalId)
+    && !knownNames.get(row.reservation.externalId)).map(row => row.reservation);
+  const fetchedNames = stillUnnamed.length ? await getVisiblePrimaryGuestNames(stillUnnamed) : new Map<string, string>();
+  const guestName = (row: EmissionRow) => row.reservation.primaryGuestName ?? cardModels.guestNames.get(row.reservation.externalId)
+    ?? knownNames.get(row.reservation.externalId) ?? fetchedNames.get(row.reservation.externalId) ?? "Nome não informado";
+  const href = (page: number) => gestaoPath(`/fiscal/emissao?${new URLSearchParams({
+    ...(search.q ? { q: search.q } : {}), ...(filter !== "pendentes" ? { falta: filter } : {}),
+    ...(search.periodo ? { periodo: period.key } : {}), ...(page > 1 ? { pagina: String(page) } : {}),
+  })}`);
+
+  return <div className={shared.page}>
+    {header}
+    {board.environment === "homologation" ? <Notice tone="warn" title="Nota de consumo em ambiente de teste">
+      As notas de consumo emitidas agora são de teste e não têm valor fiscal. A troca para produção é feita no servidor; o ambiente atual aparece em Situação.
+    </Notice> : null}
+    {!board.lodgingAvailable || !board.consumptionAvailable ? <Notice tone="warn" title="Consulta incompleta">
+      {!board.lodgingAvailable ? "As notas de hospedagem" : "As notas de consumo"} não puderam ser consultadas agora. As colunas marcadas como “Indisponível” não significam que a nota não existe.
+    </Notice> : null}
+
+    <section className={shared.panel} aria-labelledby="emitir-lista">
+      <div className={shared.panelHead}>
+        <div><h2 id="emitir-lista">Reservas encerradas</h2>
+          <p>{period.days === null ? "Todas as reservas conhecidas pelo sistema" : `Check-out nos ${period.label.toLowerCase()}`} · {plural(summary.lodgingMissing, "reserva sem nota de hospedagem", "reservas sem nota de hospedagem")} · {plural(summary.consumptionAccountsMissing, "conta de consumo sem nota", "contas de consumo sem nota")}</p></div>
+      </div>
+      <form className={shared.filters} method="get" action={gestaoPath("/fiscal/emissao")}>
+        <label data-grow="true">Buscar reserva ou hóspede<input type="search" name="q" defaultValue={search.q ?? ""} placeholder="Nome ou código da reserva" /></label>
+        <label>Mostrar<select name="falta" defaultValue={filter}>{EMISSION_FILTERS.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
+        <label>Período<select name="periodo" defaultValue={period.key}>{EMISSION_PERIODS.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
+        <button className={shared.button} type="submit">Filtrar</button>
+      </form>
+      {visible.length ? <div className={shared.tableWrap}><table className={shared.table}>
+        <thead><tr><th>Reserva</th><th>Estadia</th><th>Nota de hospedagem</th><th>Nota de consumo</th><th><span className={shared.srOnly}>Ação</span></th></tr></thead>
+        <tbody>{visible.map(row => {
+          const reservation = row.reservation;
+          const reservationCharges = charges.charges.get(reservation.externalId) ?? [];
+          const financial = reservationFinancialSnapshot(reservation, reservationCharges, [], prices, charges.state === "connected");
+          const reliable = financial.pricesAvailable && financial.chargesAvailable && !financial.stale && reservation.currency === "BRL";
+          const importedConsumption = reservationCharges.filter(charge => charge.status === "active" && charge.kind === "consumption" && charge.source === "consumption_api")
+            .reduce((sum, charge) => sum + charge.amountCents, 0);
+          const pending = row.need.lodging || row.need.consumption;
+          const reservationHref = gestaoPath(`/reservas/${encodeURIComponent(reservation.reference)}#notas-fiscais`);
+          return <tr key={reservation.externalId}>
+            <td data-label="Reserva"><div><strong>{guestName(row)}</strong><small>Reserva {reservation.reference}</small></div></td>
+            <td data-label="Estadia"><div>{calendarDay(reservation.checkInDate)} a {calendarDay(reservation.checkOutDate)}<small>{missingSentence(row.need)}</small></div></td>
+            <td data-label="Hospedagem"><LodgingCell notes={row.notes} expectedCents={reliable ? financial.summary.totalCents - importedConsumption : null} /></td>
+            <td data-label="Consumo"><ConsumptionCell notes={row.notes} chargedCents={charges.state === "connected" ? importedConsumption : null} /></td>
+            <td data-label=""><div className={shared.actions}>
+              <Link className={pending ? shared.button : shared.buttonSecondary} href={reservationHref}>{pending ? "Emitir na reserva" : "Ver na reserva"}</Link>
+            </div></td>
+          </tr>;
+        })}</tbody>
+      </table></div> : <EmptyState title={filter === "todas" ? "Nenhuma reserva encerrada neste período" : "Nada pendente neste período"}>
+        {term ? "Nenhuma reserva combina com a busca. Confira o nome ou o código." : filter === "todas" ? "Aumente o período para ver reservas mais antigas."
+          : "Todas as reservas encerradas do período estão com as notas em dia. Para conferir as já emitidas, troque o filtro para “Todas as reservas encerradas”."}
+      </EmptyState>}
+      <Pagination page={pageData.page} pageCount={pageData.pageCount} href={href} label="Páginas das reservas" />
+    </section>
+    <p className={shared.footnote}>
+      O valor previsto da nota de hospedagem soma hospedagem, extras e consumo lançado à mão. O consumo do bar e do frigobar vindo do aplicativo sai na nota de consumo; a taxa de serviço fica fora dela.
+      “Pendente” considera só as notas feitas por este sistema: se alguma nota foi emitida por fora, confira antes de emitir outra.
+    </p>
+  </div>;
 }

@@ -1,51 +1,53 @@
 import type { Metadata } from "next";
-import { accountantCatalog, getAccountantCatalogSummary, type AccountantCatalogProduct } from "@/gestao/lib/integrations/fiscal/nfce-accountant-catalog";
-import styles from "./products.module.css";
+import Link from "next/link";
+import { cookies } from "next/headers";
+import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
+import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
+import { accountantCatalog } from "@/gestao/lib/integrations/fiscal/nfce-accountant-catalog";
+import { ACCOUNTANT_CATALOG_VERSION, FISCAL_ENV } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { triggerFiscalCollection } from "../fiscal-collection-trigger.server";
+import { calendarDay, money, plural } from "../fiscal-format";
+import { fiscalSectionHref } from "../fiscal-sections";
+import { Notice, PageHeader } from "../fiscal-ui";
+import styles from "../fiscal.module.css";
+import type { CatalogLine } from "./product-links";
+import { CatalogCodes, ProductLinksPanel } from "./product-links-panel";
 
-export const metadata: Metadata = { title: "Produtos para NFC-e · Vila Corada" };
+export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Produtos na nota · Vila Corada" };
 
-const money = (cents: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
-const code = (value: string | null) => value ?? "A definir";
-
-function ProductRow({ product }: { product: AccountantCatalogProduct }) {
-  return <article className={styles.product} data-pending={product.clarificationPending}>
-    <div className={styles.identity}>
-      <div><h3>{product.description}</h3><span>{product.unit} · Preço de referência {money(product.referencePriceCents)}</span></div>
-      <span className={styles.status}>{product.clarificationPending ? "Conferir" : "Informado pela contabilidade"}</span>
-    </div>
-    <dl className={styles.codes}>
-      <div><dt>NCM</dt><dd>{code(product.ncm)}</dd></div>
-      <div><dt>CEST</dt><dd>{code(product.cest)}</dd></div>
-      <div><dt>CFOP</dt><dd>{code(product.cfop)}</dd></div>
-      <div><dt>ICMS</dt><dd>{product.icmsOrigin && product.csosn ? `${product.icmsOrigin} · CSOSN ${product.csosn}` : "A definir"}</dd></div>
-      <div><dt>PIS / COFINS</dt><dd>{product.pisCst && product.cofinsCst ? `${product.pisCst} / ${product.cofinsCst}` : "A definir"}</dd></div>
-    </dl>
-    <details className={styles.note}><summary>Observação contábil</summary><p>{product.accountantNote}</p>
-      <small>Origem: linha {product.sourceRow} da planilha. Essa linha não é um ID de produto.</small></details>
-  </article>;
-}
-
-export default function FiscalProductsPage() {
-  const summary = getAccountantCatalogSummary();
-  const sections = [
-    { label: "Frigobar", products: accountantCatalog.filter(product => product.section === "Frigobar") },
-    { label: "Bar da piscina", products: accountantCatalog.filter(product => product.section === "Bar da piscina") },
-  ];
-  return <main className={styles.page}>
-    <header className={styles.header}>
-      <div><p className={styles.eyebrow}>Fiscal · NFC-e</p><h1>Produtos para emissão</h1>
-        <p>Dados recebidos da contabilidade para preparar o cadastro fiscal de frigobar e bar.</p></div>
-      <div className={styles.notReady}>Emissão de NFC-e ainda não habilitada</div>
-    </header>
-    <div className={styles.summary} aria-label="Situação do catálogo">
-      <div><strong>{summary.total}</strong><span>Produtos na planilha</span></div>
-      <div><strong>{summary.filled}</strong><span>Com códigos informados</span></div>
-      <div data-pending="true"><strong>{summary.pending}</strong><span>Com classificação pendente</span></div>
-    </div>
-    <p className={styles.context}>Estes são os dados da planilha, não um cadastro pronto para emitir. O preço é apenas referência; a NFC-e deverá usar o valor efetivo da comanda. Falta vincular cada item ao <code>product_id</code> da API de consumos e concluir as ressalvas fiscais.</p>
-    {sections.map(section => <section className={styles.section} key={section.label} aria-label={section.label}>
-      <div className={styles.sectionHeading}><h2>{section.label}</h2><span>{section.products.length} produtos</span></div>
-      <div className={styles.products}>{section.products.map(product => <ProductRow key={product.sourceRow} product={product} />)}</div>
-    </section>)}
-  </main>;
+export default async function FiscalProductsPage() {
+  triggerFiscalCollection();
+  const canWrite = await canStartFiscalSync(getBoundSessionIdentity((await cookies()).getAll()));
+  const catalog: CatalogLine[] = accountantCatalog.map(product => ({
+    sourceRow: product.sourceRow, section: product.section, description: product.description, unit: product.unit,
+    referencePriceCents: product.referencePriceCents, ncm: product.ncm, cest: product.cest, cfop: product.cfop,
+    icmsOrigin: product.icmsOrigin, csosn: product.csosn, pisCst: product.pisCst, cofinsCst: product.cofinsCst,
+    accountantNote: product.accountantNote, pending: product.clarificationPending || !product.ncm || !product.cfop,
+  }));
+  const sections = [...new Set(catalog.map(line => line.section))];
+  const issuanceOn = process.env[FISCAL_ENV.nfceIssuanceEnabled] === "true";
+  return <div className={styles.page}>
+    <PageHeader eyebrow="Fiscal · Produtos" title="Produtos na nota de consumo"
+      lead="Cada produto do frigobar e do bar precisa estar ligado a uma linha da planilha da contabilidade, que traz os códigos de imposto usados na nota. Sem essa ligação confirmada, a nota de consumo com o produto não sai.">
+      <Link className={styles.buttonSecondary} href={fiscalSectionHref("issue")}>Ver notas pendentes</Link>
+    </PageHeader>
+    {!issuanceOn ? <Notice title="A emissão da nota de consumo está desligada">Você já pode conferir e confirmar os produtos. Quando a emissão for ligada, o que estiver confirmado aqui passa a valer.</Notice> : null}
+    <ProductLinksPanel catalog={catalog} catalogVersion={ACCOUNTANT_CATALOG_VERSION} canWrite={canWrite} />
+    <details className={`${styles.details} ${styles.detailsStandalone}`}>
+      <summary>Planilha da contabilidade · {plural(catalog.length, "linha")} · versão de {calendarDay(ACCOUNTANT_CATALOG_VERSION)}</summary>
+      <div className={styles.detailsBody}>
+        <p>Dados enviados pela contabilidade. O preço é só referência: a nota usa o valor cobrado de verdade na conta do hóspede.</p>
+        {sections.map(section => <div className={styles.productGroup} key={section}>
+          <h3>{section} <small>{plural(catalog.filter(line => line.section === section).length, "linha")}</small></h3>
+          <ul className={styles.productList}>{catalog.filter(line => line.section === section).map(line => <li className={styles.product} key={line.sourceRow}
+            data-state={line.pending ? "blocked" : "approved"} data-catalog="true">
+            <div className={styles.productName}><strong>{line.description}</strong><span>{line.unit} · preço de referência {money(line.referencePriceCents)}</span></div>
+            <div className={styles.productMatch}><span>{line.pending ? "Aguardando a contabilidade" : "Informado pela contabilidade"}</span>
+              <CatalogCodes line={line} /><span className={styles.catalogNote}>{line.accountantNote}</span></div>
+          </li>)}</ul>
+        </div>)}
+      </div>
+    </details>
+  </div>;
 }

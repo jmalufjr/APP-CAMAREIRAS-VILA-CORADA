@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { appPages } from "@/gestao/lib/auth/app-access";
+import { fiscalSections } from "@/app/gestao/fiscal/fiscal-sections";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import {
   GESTAO_HOME_PATH,
@@ -24,11 +25,10 @@ describe("subitens de Gestão no menu do sistema principal", () => {
       "Financeiro: Contas -> /gestao/financeiro/contas",
       "Financeiro: Transações -> /gestao/financeiro/transacoes",
       "Financeiro: Conciliação bancária -> /gestao/financeiro/conciliacao",
-      "Fiscal: Notas fiscais -> /gestao/fiscal/emissao",
-      "Fiscal: NFS-e emitidas -> /gestao/fiscal/notas",
-      "Fiscal: Documentos (SIEG) -> /gestao/fiscal/sieg",
-      "Fiscal: Cobertura fiscal -> /gestao/fiscal/cobertura",
-      "Fiscal: Produtos -> /gestao/fiscal/produtos",
+      "Fiscal: Visão geral -> /gestao/fiscal",
+      "Fiscal: Emitir notas -> /gestao/fiscal/emissao",
+      "Fiscal: Notas emitidas -> /gestao/fiscal/emitidas",
+      "Fiscal: Notas recebidas -> /gestao/fiscal/recebidas",
     ]);
   });
 
@@ -52,6 +52,13 @@ describe("subitens de Gestão no menu do sistema principal", () => {
   it("chave desligada: nenhum subitem", () => {
     expect(gestaoMenuItemsFor(false)).toEqual([]);
     expect(gestaoMenuItemsFor(true)).toBe(gestaoMenuItems);
+  });
+
+  it("os subitens fiscais usam os mesmos nomes e enderecos da barra interna da area", () => {
+    const internal = new Map(fiscalSections.map((section) => [gestaoPath(section.path), section.label]));
+    const fiscal = gestaoMenuItems.filter((item) => item.section === "Fiscal");
+    expect(fiscal.length).toBeLessThanOrEqual(4);
+    for (const item of fiscal) expect(internal.get(item.href), item.href).toBe(item.label);
   });
 
   it("a entrada da area e a primeira tela do menu", () => {
@@ -80,11 +87,13 @@ describe("subitem ativo", () => {
     ["/gestao/financeiro/contas", "/gestao/financeiro/contas"],
     ["/gestao/financeiro/transacoes", "/gestao/financeiro/transacoes"],
     ["/gestao/financeiro/conciliacao", "/gestao/financeiro/conciliacao"],
+    ["/gestao/fiscal", "/gestao/fiscal"],
     ["/gestao/fiscal/emissao", "/gestao/fiscal/emissao"],
-    ["/gestao/fiscal/notas", "/gestao/fiscal/notas"],
-    ["/gestao/fiscal/sieg", "/gestao/fiscal/sieg"],
-    ["/gestao/fiscal/cobertura", "/gestao/fiscal/cobertura"],
-    ["/gestao/fiscal/produtos", "/gestao/fiscal/produtos"],
+    ["/gestao/fiscal/emitidas", "/gestao/fiscal/emitidas"],
+    ["/gestao/fiscal/recebidas", "/gestao/fiscal/recebidas"],
+    // Sem subitem proprio: ficam sob "Visão geral".
+    ["/gestao/fiscal/produtos", "/gestao/fiscal"],
+    ["/gestao/fiscal/situacao", "/gestao/fiscal"],
   ])("%s marca %s", (pathname, expected) => {
     expect(activeChildHref(pathname, hrefs)).toBe(expected);
   });
