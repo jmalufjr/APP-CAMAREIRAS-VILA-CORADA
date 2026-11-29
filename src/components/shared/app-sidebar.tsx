@@ -27,7 +27,17 @@ import {
   Plug,
   Languages,
   Hotel,
+  ChevronDown,
 } from "lucide-react";
+import { GESTAO_MENU_LABEL, GESTAO_MENU_PREFIX, activeChildHref, gestaoMenuItemsFor } from "@/gestao/lib/navigation/gestao-menu";
+
+// Subitem de um item do menu que abre/fecha dentro do próprio menu.
+interface NavChild {
+  href: string;
+  label: string;
+  // Rótulo pequeno mostrado acima do primeiro subitem de cada seção.
+  section?: string;
+}
 
 interface NavItem {
   href: string;
@@ -41,7 +51,14 @@ interface NavItem {
   matchPrefixes?: string[];
   // Só fica ativo na própria página (não nas telas que moram sob o mesmo prefixo).
   exact?: boolean;
+  // Quando presente, o item não navega: abre/fecha a lista de subitens dentro
+  // do menu. Nenhum item sem `children` muda de comportamento.
+  children?: readonly NavChild[];
 }
+
+// Só existe com a chave ligada; desligada, a lista é vazia e o menu fica
+// exatamente como era antes da área de gestão.
+const gestaoChildren = gestaoMenuItemsFor(process.env.NEXT_PUBLIC_GESTAO_ENABLED === "true");
 
 const adminNav: NavItem[] = [
   { href: "/dashboard", label: "Resumo executivo", icon: LayoutDashboard, exact: true },
@@ -84,7 +101,9 @@ const adminNav: NavItem[] = [
   { href: "/integracao", label: "Integração", icon: Plug, matchPrefixes: ["/integracao", "/dashboard/api-tokens", "/dashboard/email-envio"] },
   { href: "/usuarios", label: "Usuários", icon: Users },
   { href: "/questoes-respostas", label: "Questões e Respostas", icon: HelpCircle },
-  ...(process.env.NEXT_PUBLIC_GESTAO_ENABLED === "true" ? [{ href: "/gestao", label: "Módulo de gestão", icon: Hotel, matchPrefixes: ["/gestao"] }] : []),
+  ...(gestaoChildren.length > 0
+    ? [{ href: GESTAO_MENU_PREFIX, label: GESTAO_MENU_LABEL, icon: Hotel, matchPrefixes: [GESTAO_MENU_PREFIX], children: gestaoChildren }]
+    : []),
 ];
 
 const gerenteNav: NavItem[] = [
@@ -108,6 +127,85 @@ const manutencaoNav: NavItem[] = [
   { href: "/manutencao/ocorrencias", label: "Ocorrências de Manutenção", icon: Wrench },
   { href: "/manutencao/preventiva", label: "Manutenção Preventiva", icon: CalendarCheck2 },
 ];
+
+// Item que abre/fecha dentro do menu, mostrando os subitens. Começa aberto
+// quando o endereço atual pertence ao grupo; o clique no título só abre ou
+// fecha (não navega).
+function NavGroup({
+  item,
+  pathname,
+  groupActive,
+  onNavigate,
+}: {
+  item: NavItem;
+  pathname: string;
+  groupActive: boolean;
+  onNavigate?: () => void;
+}) {
+  // null = a pessoa ainda não clicou; vale o padrão (aberto se o grupo está ativo).
+  const [manual, setManual] = useState<boolean | null>(null);
+  const children = item.children ?? [];
+  const expanded = manual ?? groupActive;
+  const activeHref = activeChildHref(pathname, children.map((child) => child.href));
+  const listId = `nav-group-${item.href.replace(/[^a-z0-9]+/gi, "-")}`;
+
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={listId}
+        onClick={() => setManual(!expanded)}
+        className={cn(
+          "w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-left transition-colors",
+          groupActive && !expanded
+            ? "bg-sidebar-primary text-sidebar-primary-foreground"
+            : groupActive
+            ? "text-sidebar-foreground font-medium hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+            : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+        )}
+      >
+        <item.icon size={18} strokeWidth={1.75} />
+        <span className="flex-1">{item.label}</span>
+        <ChevronDown
+          size={16}
+          strokeWidth={1.75}
+          className={cn("shrink-0 transition-transform", expanded && "rotate-180")}
+        />
+      </button>
+      {expanded && (
+        <div id={listId} className="mt-1 ml-5 border-l border-sidebar-border pl-2 space-y-0.5">
+          {children.map((child, index) => {
+            const active = child.href === activeHref;
+            const startsSection = child.section && child.section !== children[index - 1]?.section;
+            return (
+              <div key={child.href}>
+                {startsSection && (
+                  <p className="px-3 pt-2 pb-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">
+                    {child.section}
+                  </p>
+                )}
+                <Link
+                  href={child.href}
+                  onClick={onNavigate}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "block rounded-md px-3 py-1.5 text-[13px] transition-colors",
+                    active
+                      ? "bg-sidebar-primary text-sidebar-primary-foreground"
+                      : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                  )}
+                >
+                  {child.label}
+                </Link>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function SidebarContent({
   role,
@@ -149,6 +247,11 @@ function SidebarContent({
             : item.matchPrefixes
             ? item.matchPrefixes.some(matches)
             : matches(item.href) && !moreSpecificItemMatches;
+          if (item.children && item.children.length > 0) {
+            return (
+              <NavGroup key={item.href} item={item} pathname={pathname} groupActive={active} onNavigate={onNavigate} />
+            );
+          }
           return (
             <Link
               key={item.href}
