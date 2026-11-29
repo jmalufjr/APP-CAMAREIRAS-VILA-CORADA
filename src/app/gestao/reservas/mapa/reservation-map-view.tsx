@@ -109,8 +109,8 @@ function UnitRow({ unit, reservations, start, days, today, dayWidth, onPreview, 
   </tr>;
 }
 
-export function ReservationMapView({ today, testNotes = true }: { today: string;
-  /** false = nota de consumo ligada em produção: o mapa não mostra nenhum sinal de nota de teste. */ testNotes?: boolean }) {
+export function ReservationMapView({ today, testNotes }: { today: string;
+  /** false = nota de consumo ligada em produção: o mapa não mostra nenhum sinal de nota de teste. Obrigatório: quem monta o mapa decide. */ testNotes: boolean }) {
   const minStart = `${today.slice(0, 4)}-01-01`;
   const initial = addMapDays(today, -2);
   const [start, setStart] = useState(initial < minStart ? minStart : initial);

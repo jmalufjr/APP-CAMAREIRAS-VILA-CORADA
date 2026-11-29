@@ -1,5 +1,7 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -81,6 +83,8 @@ import {
   getDfeDocument, getDfeDocumentXml, getDfeSourceStatuses, getNfceDocument, getNfceDocumentPayload, listAcceptedTestQrVersions, listDfeDocuments,
   listNfceDocumentEvents, listNfceDocuments, listProductMap, listReservationNotes, nfceReadEnvironment,
 } from "./notes-read.server";
+import { mapNotesDetail } from "@/app/gestao/api/reservations/map/map-notes";
+import { ReservationNoteIndicators } from "@/gestao/components/reservations/reservation-indicators";
 
 const PROPERTY = "0d9f1d2c-0000-4000-8000-000000000001";
 const ACCOUNT_A = "11111111-1111-4111-8111-111111111111";
@@ -259,6 +263,32 @@ describe("selos por reserva", () => {
     const tests = await listNfceDocuments({ environment: "homologation" });
     expect(tests.documents.map(document => document.number).sort()).toEqual([1, 2]);
     expect(tests.documents.every(document => document.environment === "homologation" && document.state === "test")).toBe(true);
+  });
+
+  it("O CASO DO DONO, da leitura até a tela: nota de verdade emitida numa conta com nota de teste antiga chega ao mapa e aos selos sem sinal de teste", async () => {
+    state.tables.stay_charges = [charge("res-1", ACCOUNT_A)];
+    state.tables.nfce_documents = [nfce({ environment: "homologation", amount_cents: 9999 }), nfce({ amount_cents: 8450 })];
+    // O que a rota do mapa manda e o que os selos (lista de reservas e topo da reserva) desenham, a partir da leitura de verdade.
+    const screens = async () => {
+      const store = await listReservationNotes(["res-1"]);
+      const summary = store.notes.get("res-1")!;
+      return { store, map: mapNotesDetail(summary, { environment: store.environment, checkoutPassed: true }),
+        badges: renderToStaticMarkup(createElement(ReservationNoteIndicators, { notes: summary, environment: store.environment, checkoutPassed: true })).replace(/\s/g, " ") };
+    };
+    const live = await screens();
+    expect(live.store).toMatchObject({ nfceProduction: true, environment: "production" });
+    expect(live.map).toEqual({ lodging: "pending", consumption: "issued", checkoutPassed: true });
+    expect(JSON.stringify(live.map)).not.toMatch(/test/i);
+    expect(live.badges).toMatch(/data-tone="success"[^>]*aria-label="Consumo: Emitida"/);
+    expect(live.badges).toContain("Nota de consumo emitida · 1 de 1 conta com nota emitida · R$ 84,50");
+    expect(live.badges).not.toMatch(/teste/i);
+    expect(live.badges).not.toContain("<em");
+    // A mesma conta com a nota de consumo desligada: a marca de teste volta ao mapa e aos selos, como sempre foi.
+    vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "");
+    const off = await screens();
+    expect(off.store.nfceProduction).toBe(false);
+    expect(off.map).toMatchObject({ consumption: "issued", hasTestNote: true });
+    expect(off.badges).toMatch(/teste/i);
   });
 
   it("a) nota de consumo desligada: o consumo aparece como incluído na nota de hospedagem, não como pendente", async () => {

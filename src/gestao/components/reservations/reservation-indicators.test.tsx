@@ -88,15 +88,6 @@ describe("unified reservation indicators",()=>{
     const real=renderToStaticMarkup(<ReservationNoteIndicators environment="production" notes={notes("pending","issued",{count:1,issuedCount:1})}/>);
     expect(real).toMatch(/data-tone="success"[^>]*aria-label="Consumo: Emitida"/);
   });
-  it("O CASO DO DONO: em produção a leitura não manda marca de teste e o selo diz só 'Emitida', em verde",()=>{
-    // É o que listReservationNotes devolve com a nota de consumo ligada em produção, mesmo havendo nota de teste antiga na conta.
-    const summary=notes("pending","issued",{count:1,issuedCount:1,amountCents:8450,hasTestNote:false});
-    const html=plain(renderToStaticMarkup(<ReservationNoteIndicators environment="production" checkoutPassed notes={summary}/>));
-    expect(html).toMatch(/data-tone="success"[^>]*aria-label="Consumo: Emitida"/);
-    expect(html).toContain("Nota de consumo emitida · 1 de 1 conta com nota emitida · R$ 84,50");
-    expect(html).not.toMatch(/teste/i);
-    expect(html).not.toContain("<em");
-  });
   it("marca 'teste' ao lado do estado real quando existe nota de teste para o consumo",()=>{
     const summary={lodging:{state:"pending" as const},
       consumption:{state:"pending" as const,count:1,issuedCount:0,pendingCount:1,hasTestNote:true} as ReservationNotesSummary["consumption"]};
