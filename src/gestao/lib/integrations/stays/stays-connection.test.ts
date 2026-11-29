@@ -37,13 +37,21 @@ describe("resolveStaysConnection", () => {
     });
   });
 
-  it("cai nas variáveis antigas da área só quando o trio principal está incompleto, sem misturar", () => {
+  it("usa as variáveis antigas da área só quando nenhuma do sistema principal existe", () => {
     expect(resolveStaysConnection(antiga)).toMatchObject({
       state: "ready", source: "area-antiga", baseUrl: "https://conta-b.stays.net", login: "login-b", password: "senha-b",
     });
-    expect(resolveStaysConnection({ ...antiga, STAYS_BASE_URL: principal.STAYS_BASE_URL, STAYS_CLIENT_ID: "id-a" })).toMatchObject({
-      state: "ready", source: "area-antiga", baseUrl: "https://conta-b.stays.net", login: "login-b", password: "senha-b",
-    });
+    expect(resolveStaysConnection({ ...antiga, STAYS_BASE_URL: "  ", STAYS_CLIENT_ID: "", STAYS_CLIENT_SECRET: undefined }))
+      .toMatchObject({ state: "ready", source: "area-antiga" });
+  });
+
+  it("trio do sistema principal pela metade não troca em silêncio para as credenciais antigas", () => {
+    for (const falta of ["STAYS_BASE_URL", "STAYS_CLIENT_ID", "STAYS_CLIENT_SECRET"] as const) {
+      const resultado = resolveStaysConnection({ ...antiga, ...principal, [falta]: "" });
+      expect(resultado).toMatchObject({ state: "missing", code: "STAYS_CONFIG_MISSING", missing: [falta] });
+      expect(JSON.stringify(resultado)).not.toContain("conta-b");
+      expect(JSON.stringify(resultado)).not.toContain("senha-b");
+    }
   });
 
   it("continua ligada com STAYS_INTEGRATION_ENABLED=true ou com qualquer outro valor", () => {

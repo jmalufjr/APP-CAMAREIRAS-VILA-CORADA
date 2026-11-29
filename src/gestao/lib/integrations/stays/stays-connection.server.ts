@@ -10,9 +10,12 @@ import "server-only";
  *
  *   1. STAYS_BASE_URL + STAYS_CLIENT_ID + STAYS_CLIENT_SECRET (sistema principal)
  *   2. STAYS_ACCOUNT_URL + STAYS_LOGIN + STAYS_PASSWORD (antigas da área),
- *      usadas só quando o trio do sistema principal não está completo.
+ *      usadas só quando NENHUMA das três variáveis do sistema principal existe
+ *      (ambiente antigo da área, fora do sistema principal).
  *
- * Os dois trios nunca são misturados. A integração fica ligada sempre que
+ * Os dois trios nunca são misturados. Se o trio do sistema principal existir
+ * pela metade, a área NÃO troca em silêncio para as credenciais antigas (que
+ * podem ser de outra conta): ela para e diz qual variável falta. A integração fica ligada sempre que
  * há credencial; STAYS_INTEGRATION_ENABLED="false" é a chave de emergência
  * que desliga. Nenhum valor de credencial aparece em mensagem de estado.
  *
@@ -64,9 +67,10 @@ export function resolveStaysConnection(environment: StaysEnvironment = process.e
 
   const complete = (names: typeof PRIMARY | typeof LEGACY) =>
     Boolean(read(environment, names.url) && read(environment, names.login) && read(environment, names.password));
+  const primaryStarted = Object.values(PRIMARY).some((name) => read(environment, name));
   const chosen = complete(PRIMARY)
     ? { names: PRIMARY, source: "sistema-principal" as const }
-    : complete(LEGACY)
+    : !primaryStarted && complete(LEGACY)
       ? { names: LEGACY, source: "area-antiga" as const }
       : null;
 
