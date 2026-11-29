@@ -6,7 +6,7 @@
       "schedule": "0 9 * * *"
     },
     {
-      "path": "/gestao/api/fiscal/sync",
+      "path": "/gestao/api/fiscal/coletar",
       "schedule": "0 6 * * *"
     },
     {
