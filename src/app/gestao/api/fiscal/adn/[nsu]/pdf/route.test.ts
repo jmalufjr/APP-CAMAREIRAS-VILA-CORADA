@@ -35,6 +35,22 @@ describe("ADN PDF route", () => {
     expect(Buffer.from(await result.arrayBuffer()).subarray(0, 5).toString()).toBe("%PDF-");
   });
 
+  it("põe a faixa com a logomarca só na nota emitida pela pousada; nota de terceiro sai sem ela", async () => {
+    mock.identity.mockReturnValue({ pageAccess: ["fiscal_documents"] });
+    mock.parse.mockResolvedValue({ nNFSe: "99" });
+    mock.render.mockResolvedValue(Buffer.from("%PDF-synthetic"));
+    const base = { xml: "synthetic", key: "1".repeat(50), cancelled: false };
+    mock.source.mockResolvedValue({ ...base, issuedByCompany: true });
+    expect((await GET(request, context("12"))).status).toBe(200);
+    expect(mock.render).toHaveBeenLastCalledWith({ nNFSe: "99" }, { brandStrip: true });
+    // Pousada como tomadora (nota de fornecedor), ou papel desconhecido: sem a nossa logomarca.
+    for (const source of [{ ...base, issuedByCompany: false }, base, { ...base, issuedByCompany: "true" }]) {
+      mock.source.mockResolvedValue(source);
+      expect((await GET(request, context("12"))).status).toBe(200);
+      expect(mock.render).toHaveBeenLastCalledWith({ nNFSe: "99" }, { brandStrip: false });
+    }
+  });
+
   it("does not render an event, missing note or invalid NSU", async () => {
     mock.identity.mockReturnValue({ pageAccess: ["fiscal_documents"] });
     expect((await GET(request, context("not-a-number"))).status).toBe(404);

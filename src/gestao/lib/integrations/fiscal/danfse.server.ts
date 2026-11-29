@@ -3,6 +3,7 @@ import { DOMParser, type Element } from "@xmldom/xmldom";
 import { DanfseXmlParser, type DanfseData, type DanfsePessoa } from "@notaas/danfse-viewer";
 import { LOGO_NFSE_PNG_BASE64 } from "@notaas/danfse-viewer/dist/logo.js";
 import { PDFDocument, StandardFonts, rgb, degrees, type PDFFont } from "pdf-lib";
+import { embedBrandLogo } from "./brand-logo.server";
 
 const NS = "http://www.sped.fazenda.gov.br/nfse";
 const money = (value: string) => {
@@ -62,14 +63,51 @@ type Cell = {label:string; value:string; span?:number; title?:boolean};
 const cell = (label:string,value:string,span=1):Cell=>({label,value,span});
 const title = (label:string):Cell=>({label,value:"",title:true});
 
-/** A4, one page, same block order as NT 008 v1.02. Entirely in memory. */
-export async function renderDanfse(data: DanfseData) {
+const MM = 72 / 25.4;
+/** Alturas tentadas para a faixa da logomarca, da preferida à menor. */
+const BRAND_STRIPS = [14 * MM, 11 * MM, 8 * MM];
+
+/**
+ * A4, one page, same block order as NT 008 v1.02. Entirely in memory.
+ *
+ * brandStrip: faixa fina com a logomarca da pousada ACIMA do quadro oficial, fora dele. Só para nota EMITIDA pela
+ * pousada; quem chama decide (nota de terceiro tomada pela pousada sai sem a faixa, que é o padrão). O quadro desce
+ * inteiro e nenhuma linha fixa do modelo nacional muda; a altura da faixa sai das duas áreas de texto livre. Se por
+ * causa da faixa alguma linha de texto deixaria de caber, a faixa diminui e, no limite, some: o quadro nunca perde
+ * conteúdo. Qualquer falha com a logomarca também cai no PDF sem faixa.
+ */
+export async function renderDanfse(data: DanfseData, options: { brandStrip?: boolean } = {}) {
+  if (options.brandStrip) {
+    let plain: Awaited<ReturnType<typeof drawDanfse>> | null = null;
+    for (const strip of BRAND_STRIPS) {
+      try {
+        const branded = await drawDanfse(data, strip);
+        if (branded.lostLines > 0) plain ??= await drawDanfse(data, 0);
+        if (!plain || branded.lostLines <= plain.lostLines) return branded.pdf;
+      } catch {
+        // Tenta uma faixa menor; se nenhuma servir, sai o PDF sem faixa logo abaixo.
+      }
+    }
+    if (plain) return plain.pdf;
+  }
+  return (await drawDanfse(data, 0)).pdf;
+}
+
+/** strip: quanto o quadro desce para dar lugar à faixa da logomarca (0 = sem faixa, o modelo de sempre). */
+async function drawDanfse(data: DanfseData, strip: number) {
   const pdf = await PDFDocument.create();
   pdf.setTitle(`NFS-e ${data.nNFSe}`); pdf.setAuthor("Vila Corada"); pdf.setCreator("Vila Corada - DANFSe");
   const page = pdf.addPage([595.28,841.89]);
   const normal = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-  const width = 585.28, left = 5, top = 5, bottom = 836.89;
+  const width = 585.28, left = 5, top = 5 + strip, bottom = 836.89;
+  let lostLines = 0; // linhas de texto que não couberam na sua célula
+  if (strip > 0) {
+    const brand = await embedBrandLogo(pdf, "colour");
+    if (!brand) throw new Error("FISCAL_PDF_BRAND");
+    const size = brand.scaleToFit(width, strip - 3);
+    page.drawImage(brand, { x: left, y: 841.89 - 5 - size.height, width: size.width, height: size.height });
+  }
   const black = rgb(0,0,0), gray = rgb(.95,.95,.95);
   const drawText = (text:string,x:number,y:number,w:number,h:number,font:PDFFont,size:number) => {
     // Never silently replace unsupported names. A failed encoding returns an unavailable PDF.
@@ -86,6 +124,7 @@ export async function renderDanfse(data: DanfseData) {
     if(line)lines.push(line);
     const limit=Math.max(1,Math.floor(h/(size+1.5)));
     if(lines.length>limit){
+      lostLines+=lines.length-limit;
       lines.length=limit;
       let last=lines[limit-1];while(last && font.widthOfTextAtSize(last+"...",size)>w)last=last.slice(0,-1);
       lines[limit-1]=last+"...";
@@ -176,7 +215,7 @@ export async function renderDanfse(data: DanfseData) {
   row([cell("Total IBS / CBS",data.totIbsCbs,2),cell("Valor líquido NFS-e + IBS/CBS",data.vTotNF,2)]);
   row([cell("Informações complementares",data.infoCompl,4)],bottom-y);
   page.drawRectangle({x:left,y:841.89-bottom,width,height:bottom-top,borderWidth:1,borderColor:black});
-  if(data.cancelada)page.drawText("CANCELADA",{x:100,y:290,size:65,font:bold,color:rgb(.65,.05,.05),opacity:.22,rotate:degrees(40)});
-  if(data.homologacao)page.drawText("NFS-e SEM VALIDADE JURÍDICA",{x:140,y:805,size:9,font:bold,color:rgb(.85,0,0)});
-  return Buffer.from(await pdf.save());
+  if(data.cancelada)page.drawText("CANCELADA",{x:100,y:290-strip/2,size:65,font:bold,color:rgb(.65,.05,.05),opacity:.22,rotate:degrees(40)});
+  if(data.homologacao)page.drawText("NFS-e SEM VALIDADE JURÍDICA",{x:140,y:805-strip,size:9,font:bold,color:rgb(.85,0,0)});
+  return { pdf: Buffer.from(await pdf.save()), lostLines };
 }
