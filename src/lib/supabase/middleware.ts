@@ -88,6 +88,7 @@ export async function updateSession(request: NextRequest) {
       const exact = [
         "/operacional",
         "/operacional/comissoes",
+        "/operacional/escala",
         "/dashboard",
         "/contabil",
         "/sincronizacao",
@@ -145,7 +146,7 @@ export async function updateSession(request: NextRequest) {
       "/ativo-permanente",
       "/contabil",
     ];
-    const camareiraOnlyPrefixes = ["/tarefas", "/bar-piscina", "/comanda", "/estoque", "/pedidos-compra"];
+    const camareiraOnlyPrefixes = ["/tarefas", "/bar-piscina", "/comanda", "/estoque", "/pedidos-compra", "/escala"];
     const manutencaoOnlyPrefixes = ["/manutencao"];
 
     if (profile.role !== "admin" && adminOnlyPrefixes.some(matchesPrefix)) {

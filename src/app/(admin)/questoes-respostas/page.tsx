@@ -1727,6 +1727,75 @@ export default function QuestoesRespostasPage() {
             </div>
           </AccordionPanel>
         </AccordionItem>
+        <AccordionItem value="escala-trabalho">
+          <AccordionTrigger>
+            <span className="text-left">18. Como funciona a Escala de Trabalho das camareiras?</span>
+          </AccordionTrigger>
+          <AccordionPanel>
+            <div className="space-y-3">
+              <P>
+                A <strong>Escala de Trabalho</strong> mostra, sempre, as próximas 4 semanas: em que serviço cada camareira
+                trabalha em cada dia, com o horário de chegada e de saída, e as folgas. A camareira vê a escala (só leitura)
+                no último item do menu dela. O administrador e o gerente operacional editam em Módulo operacional → Escala de
+                Trabalho, logo abaixo de Comissões das camareiras. O que um edita aparece sozinho na tela do outro (a tela se
+                atualiza a cada 20 segundos).
+              </P>
+              <SubHeading>Jornada 5x2 (a partir de 16/12/2026)</SubHeading>
+              <P>
+                Cada camareira trabalha 5 dias e folga 2 por semana (semana de segunda a domingo; a primeira, de 16/12 a
+                20/12/2026, é menor). Até 15/12/2027 a jornada é de 8h24 por dia (42 horas por semana); a partir de 16/12/2027,
+                8 horas por dia (40 horas). A saída de cada serviço é sempre a chegada + a jornada do dia + 1 hora de almoço.
+                Até 15/12/2026 vale a escala da regra anterior, cadastrada à mão (semana de 30/11 a 06/12 e de 07/12 a 15/12).
+              </P>
+              <SubHeading>Folgas fixas e a folga quinzenal no domingo</SubHeading>
+              <P>
+                Cada camareira tem duas folgas fixas na semana. As camareiras ficam em dois grupos que se revezam no domingo
+                (lei: revezamento quinzenal do domingo para as mulheres): na semana em que o grupo dela folga no domingo, o
+                domingo entra no lugar da segunda folga fixa (ela folga no domingo e na primeira folga fixa), e ela continua
+                trabalhando 5 dias. Quem tem o domingo como folga fixa fica fora do revezamento. Uma camareira nova entra no
+                grupo com menos camareiras; se os dois tiverem o mesmo número, começa a folgar no segundo domingo seguinte. Abaixo
+                de cada semana aparece a linha de folgas de cada uma, por exemplo: “Viviane, terça-feira, domingo”.
+              </P>
+              <P>
+                As folgas iniciais foram montadas com os dados de reservas da Stays de 2026 para ter 5 camareiras na segunda,
+                na sexta e no sábado, 4 na terça, quarta e quinta e 3 no domingo (no domingo não dá para ter mais: a folga
+                quinzenal obriga metade a folgar). Na semana do Carnaval, o sistema muda as folgas só naquela semana para ter 5
+                na segunda, terça e quarta de Cinzas e 4 na quinta, sexta e sábado. Ninguém trabalha mais de 6 dias seguidos:
+                se uma edição criar isso, aparece um aviso no topo da escala.
+              </P>
+              <SubHeading>Rodízio dos serviços</SubHeading>
+              <P>
+                Os tipos de serviço ficam numa lista em ordem de importância (1 é o mais importante). Cada camareira fica uma
+                semana inteira num serviço e, na semana seguinte, vai para outro, até passar por todos antes de repetir. Com mais
+                camareiras que serviços, as que sobram ficam no último (Ajuda geral, que o gerente usa conforme a necessidade do
+                dia). Nos dias com menos camareiras que serviços, só os primeiros da lista são feitos: com 3 camareiras, os 3
+                primeiros; com 4, os 4 primeiros.
+              </P>
+              <SubHeading>Substituição nas folgas</SubHeading>
+              <P>
+                Quando a camareira de um serviço que precisa ser feito no dia está de folga, quem cobre é uma camareira de um
+                serviço que não será feito naquele dia (a de menor importância). Se houver mais de uma, vale, nesta ordem: a que
+                não teve aquele mesmo serviço na semana anterior nem terá na seguinte; a que fez menos substituições no mês; a de
+                serviço menos importante. A substituição aparece marcada na escala, usa o horário do serviço coberto e não conta
+                para o rodízio.
+              </P>
+              <SubHeading>Editar</SubHeading>
+              <P>
+                No topo da tela ficam a lista de camareiras com as folgas fixas (adicionar, editar e excluir; quem sai continua
+                no histórico) e a lista de tipos de serviço (adicionar, editar nome, descrição e horário de chegada, mudar a
+                ordem e excluir). Na escala, toque num dia para trocar o serviço ou dar folga; nas semanas que ainda não
+                começaram, dá para trocar o serviço da semana de uma camareira. O que foi editado à mão ganha um cadeado e é
+                preservado pela Sincronização Parcial; a Sincronização Total recalcula tudo de hoje em diante. Toda edição
+                recalcula o rodízio dali em diante, sem nunca mudar o passado. O botão “Recalcular escala” faz o mesmo que a
+                Sincronização Parcial, só para a escala. A escala também é recalculada todos os dias, de madrugada.
+              </P>
+              <P>
+                Todo o histórico da escala, desde a primeira semana cadastrada, fica guardado: no Histórico, escolha o período
+                e veja a escala de cada dia (e, antes de 16/12/2026, o serviço de cada camareira na semana).
+              </P>
+            </div>
+          </AccordionPanel>
+        </AccordionItem>
       </Accordion>
     </div>
   );
