@@ -1,7 +1,8 @@
-import type { Metadata, Viewport } from "next";
+import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { cookies } from "next/headers";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { AppSidebar } from "@/components/shared/app-sidebar";
 import { AppShell } from "@/gestao/components/layout/app-shell";
 import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { gestaoEnabled } from "@/gestao/lib/flag";
@@ -13,15 +14,25 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false, nocache: true },
 };
 
-export const viewport: Viewport = {
-  themeColor: "#35101D",
-};
-
 export default async function GestaoLayout({ children }: Readonly<{ children: ReactNode }>) {
   // segunda trava: a primeira e o proxy da area (src/gestao/proxy.ts)
   if (!gestaoEnabled()) notFound();
   const cookieStore = await cookies();
   const identity = getBoundSessionIdentity(cookieStore.getAll());
-  // O <div class="gestao-root"> agora e colocado pelo AppShell, que o dispensa na pagina central (/gestao).
-  return <AppShell pageAccess={identity?.pageAccess ?? []} readOnly={identity?.readOnly === true}>{children}</AppShell>;
+  // import dinamico: com a area desligada nada do sistema principal e carregado por este layout
+  const { getCurrentProfile } = await import("@/lib/actions/session");
+  const profile = await getCurrentProfile();
+  if (profile.role !== "admin" || !profile.active) redirect("/");
+
+  // Moldura do sistema principal (a mesma de src/app/(admin)/layout.tsx): o unico menu e o dele.
+  // O menu fica FORA de .gestao-root, porque o CSS da area desfaz (all: revert) os estilos do
+  // sistema principal ali dentro; so o conteudo das telas da area fica dentro (ver AppShell).
+  return (
+    <div className="flex flex-col lg:flex-row min-h-screen bg-background">
+      <AppSidebar role="admin" userName={profile.name} />
+      <div className="flex-1 min-w-0 flex flex-col">
+        <AppShell readOnly={identity?.readOnly === true}>{children}</AppShell>
+      </div>
+    </div>
+  );
 }
