@@ -76,7 +76,7 @@ describe("reservation map", () => {
   it("spells each note out in full, lodging first, and nothing for blocks or maintenance", () => {
     expect(mapNoteLines({ lodging: "issued", consumption: "rejected" })).toEqual([
       { kind: "lodging", state: "issued", tone: "success", label: "Hospedagem: Emitida", text: "Nota de hospedagem emitida" },
-      { kind: "consumption", state: "rejected", tone: "danger", label: "Consumo: Rejeitada", text: "Nota de consumo recusada; precisa de correção" },
+      { kind: "consumption", state: "rejected", tone: "danger", label: "Consumo: Recusada", text: "Nota de consumo recusada; precisa de correção" },
     ]);
     expect(mapNoteLines({ lodging: "unavailable", consumption: "not_applicable" }).map(line => line.label))
       .toEqual(["Hospedagem: Indisponível", "Consumo: Não se aplica"]);

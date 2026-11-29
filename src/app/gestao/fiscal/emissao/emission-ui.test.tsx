@@ -20,7 +20,7 @@ function EmissionRowActions(props: Omit<Parameters<typeof EmissionRowActionsView
 function notes(lodging: string, consumption: string, extra: { lodging?: Record<string, unknown>; consumption?: Record<string, unknown> } = {}): ReservationNotesSummary {
   return {
     lodging: { state: lodging as NoteState, ...extra.lodging },
-    consumption: { state: consumption as NoteState, count: 1, issuedCount: 0, pendingCount: 1, ...extra.consumption },
+    consumption: { state: consumption as NoteState, count: 1, issuedCount: 0, pendingCount: 1, hasTestNote: false, ...extra.consumption },
   };
 }
 const split = { ownNoteCents: 5000, adjustedCents: 0, accountIds: ["00000000-0000-4000-8000-00000000000a"] };

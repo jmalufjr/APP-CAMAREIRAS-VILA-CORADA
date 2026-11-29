@@ -9,7 +9,7 @@ import {
 function notes(lodging: string, consumption: string, pendingCount = 0, extra: Record<string, unknown> = {}): ReservationNotesSummary {
   return {
     lodging: { state: lodging as NoteState },
-    consumption: { state: consumption as NoteState, count: pendingCount, issuedCount: 0, pendingCount, ...extra },
+    consumption: { state: consumption as NoteState, count: pendingCount, issuedCount: 0, pendingCount, hasTestNote: false, ...extra },
   };
 }
 
@@ -120,6 +120,8 @@ describe("onde o consumo sai e quanto a nota de hospedagem leva", () => {
   it("consumo do aplicativo tem nota própria; o que foi ajustado à mão e o lançado à mão ficam na hospedagem", () => {
     expect(splitConsumption(charges)).toEqual({ ownNoteCents: 5000, adjustedCents: 5000, accountIds: [ACCOUNT_A] });
     expect(splitConsumption([])).toEqual({ ownNoteCents: 0, adjustedCents: 0, accountIds: [] });
+    // Regra única (consumption-note-routing.ts): itens corrigidos presentes, mesmo vazios, contam como ajuste à mão.
+    expect(splitConsumption([imported(ACCOUNT_A, 700, { localItems: [] })])).toEqual({ ownNoteCents: 0, adjustedCents: 700, accountIds: [] });
     // Duas cobranças da mesma conta não viram duas contas; chave fora do padrão não vira conta.
     expect(splitConsumption([imported(ACCOUNT_A, 100), imported(ACCOUNT_A.toUpperCase(), 200), imported("x", 300, { sourceKey: "outra-coisa" })]))
       .toEqual({ ownNoteCents: 600, adjustedCents: 0, accountIds: [ACCOUNT_A] });

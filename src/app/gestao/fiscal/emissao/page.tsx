@@ -120,7 +120,7 @@ export default async function FiscalIssuancePage({ searchParams }: { searchParam
   const canWrite = await canStartFiscalSync(getBoundSessionIdentity((await cookies()).getAll()));
   const consumptionNoteOn = process.env[FISCAL_ENV.nfceIssuanceEnabled] === "true";
   // A nota de consumo só "vale" quando está ligada E em produção; em teste nada muda na nota de hospedagem.
-  const consumptionNoteLive = consumptionNoteOn && process.env[FISCAL_ENV.nfceEnvironment] === "production";
+  const consumptionNoteLive = board.nfceProduction;
   const testEnvironment = consumptionNoteOn && board.environment === "homologation";
   const stillUnnamed = visible.filter(row => !row.reservation.primaryGuestName && !cardModels.guestNames.get(row.reservation.externalId)
     && !knownNames.get(row.reservation.externalId)).map(row => row.reservation);

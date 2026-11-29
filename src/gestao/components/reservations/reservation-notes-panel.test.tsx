@@ -450,7 +450,7 @@ describe("peças do painel", () => {
 
   it("o painel abre com os dois cartões e os selos iniciais antes de consultar a rota", () => {
     const html = plain(renderToStaticMarkup(<ReservationNotesPanel reference="R1" checkoutPassed
-      initial={{ lodging: { state: "issued", number: "321" }, consumption: { state: "pending", count: 1, issuedCount: 0, pendingCount: 1 } }}/>));
+      initial={{ lodging: { state: "issued", number: "321" }, consumption: { state: "pending", count: 1, issuedCount: 0, pendingCount: 1, hasTestNote: false } }}/>));
     for (const text of ['id="notas"', "Hospedagem e consumo", "Nota de hospedagem (NFS-e)", "Nota de consumo (NFC-e)", "Emitida", "Pendente", "Atualizar",
       "cada nota só sai depois que você confirma"]) expect(html).toContain(text);
     expect(html).not.toContain(">Emitir nota<");
@@ -458,9 +458,29 @@ describe("peças do painel", () => {
     expect(html).not.toContain("Emitir nota de hospedagem");
   });
 
+  it("ENCAIXE COM A ROTA: antes do check-out a rota manda 'não se aplica' e o cartão mostra o mesmo nome do selo do topo", () => {
+    // É o que getReservationNotesPanel devolve para uma estadia em andamento: not_applicable, eligible=false e o aviso do check-out.
+    const fromRoute = lodging({ state: "not_applicable", eligible: false,
+      blocks: [{ code: "CHECKOUT_REQUIRED", message: "A nota de hospedagem só pode ser emitida depois do check-out." }] });
+    const early = lodgingCard(fromRoute, { checkoutPassed: false, stage: "hosted" });
+    expect(early).toContain(">Após o check-out<");
+    expect(early).not.toContain(">Não se aplica<");
+    expect(early).not.toContain(">Pendente<");
+    expect(early).toContain("A nota de hospedagem só pode ser emitida depois do check-out.");
+    expect(early).not.toContain(">Emitir nota<");
+    // Reserva cancelada continua 'Não se aplica', também no cartão.
+    const cancelled = lodgingCard(lodging({ state: "not_applicable", eligible: false, amountCents: null,
+      blocks: [{ code: "NOT_APPLICABLE", message: "Reserva cancelada: não há nota de hospedagem a emitir." }] }), { checkoutPassed: false, stage: "canceled" });
+    expect(cancelled).toContain(">Não se aplica<");
+    expect(cancelled).toContain("Reserva cancelada: não há nota de hospedagem a emitir.");
+    expect(cancelled).not.toContain(">Emitir nota<");
+  });
+
   it("os selos iniciais do painel seguem a mesma regra dos selos do topo", () => {
-    const initial = { lodging: { state: "pending" as const }, consumption: { state: "issued" as const, count: 1, issuedCount: 1, pendingCount: 0 } };
-    const early = plain(renderToStaticMarkup(<ReservationNotesPanel reference="R1" checkoutPassed={false} stage="hosted" environment="homologation" initial={initial}/>));
+    const initial = { lodging: { state: "pending" as const }, consumption: { state: "issued" as const, count: 1, issuedCount: 1, pendingCount: 0, hasTestNote: false } };
+    // Leitura antiga, que ainda não informava hasTestNote: quem decide é o ambiente lido.
+    const legacy = { lodging: initial.lodging, consumption: { state: "issued", count: 1, issuedCount: 1, pendingCount: 0 } } as unknown as typeof initial;
+    const early = plain(renderToStaticMarkup(<ReservationNotesPanel reference="R1" checkoutPassed={false} stage="hosted" environment="homologation" initial={legacy}/>));
     expect(early).toContain(">Após o check-out<");
     expect(early).toContain(">Teste<");
     expect(early).not.toContain(">Emitida<");

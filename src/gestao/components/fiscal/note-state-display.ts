@@ -8,6 +8,9 @@
  * Sem I/O e sem React.
  */
 import {
+  isHandAdjustedCharge, isImportedConsumption, lodgingNoteExpectedCents,
+} from "@/gestao/lib/integrations/fiscal/consumption-note-routing";
+import {
   NOTE_KINDS, NOTE_KIND_LABELS, NOTE_STATE_DESCRIPTIONS, NOTE_STATE_LABELS, NOTE_STATE_TONES,
   type NoteKind, type NoteTone,
 } from "@/gestao/lib/integrations/fiscal/notes-contract";
@@ -90,7 +93,8 @@ const BEFORE_CHECKOUT_STAGES = ["reserved", "hosted"];
  * Estado que a tela mostra a partir do estado lido:
  * - reserva cancelada, bloqueio ou manutenção sem nota de hospedagem não tem o que emitir ("não se aplica");
  *   o consumo de uma reserva cancelada só é "não se aplica" quando não há consumo (é o que a leitura já diz);
- * - nota de hospedagem que ainda não pode ser emitida (antes do check-out) não é pendência ("após o check-out");
+ * - nota de hospedagem que ainda não pode ser emitida (antes do check-out) não é pendência ("após o check-out"),
+ *   venha ela como "pendente" (selos) ou como "não se aplica" (painel da reserva): o nome na tela é o mesmo;
  * - nota de consumo emitida no ambiente de teste é "teste", nunca "emitida".
  * Qualquer nota que já exista continua visível como está.
  */
@@ -98,7 +102,7 @@ export function shownNoteState(kind: NoteKind, state: ShownNoteState | null | un
   if (typeof state !== "string" || !state) return "unavailable";
   const stage = context.stage ?? "";
   if (state === "pending" && (kind === "lodging" ? NO_LODGING_NOTE_STAGES : NO_CONSUMPTION_NOTE_STAGES).includes(stage)) return "not_applicable";
-  if (kind === "lodging" && state === "pending") {
+  if (kind === "lodging" && (state === "pending" || state === "not_applicable") && !NO_LODGING_NOTE_STAGES.includes(stage)) {
     const before = typeof context.checkoutPassed === "boolean" ? !context.checkoutPassed : BEFORE_CHECKOUT_STAGES.includes(stage);
     if (before) return AFTER_CHECKOUT_STATE;
   }
@@ -167,13 +171,14 @@ export function noteLines(notes: NoteLinesInput | null | undefined, context: Not
 
 type ChargeLike = {
   kind: string; source?: string; status: string; amountCents: number;
-  sourceAmountCents?: number | null; localItems?: readonly unknown[] | null;
+  sourceAmountCents?: number | null; localItems?: readonly unknown[] | null; sourceKey?: string | null;
 };
-/** Consumo importado do aplicativo cujo valor foi corrigido à mão na reserva: continua na nota de hospedagem. */
+/**
+ * Consumo importado do aplicativo cujo valor foi corrigido à mão na reserva: continua na nota de hospedagem.
+ * A regra é a de consumption-note-routing.ts (a mesma do servidor); aqui não há regra própria.
+ */
 export function isHandAdjustedConsumption(charge: ChargeLike): boolean {
-  return charge.kind === "consumption" && charge.source === "consumption_api"
-    && ((typeof charge.sourceAmountCents === "number" && charge.amountCents !== charge.sourceAmountCents)
-      || (Array.isArray(charge.localItems) && charge.localItems.length > 0));
+  return isImportedConsumption(charge) && isHandAdjustedCharge(charge);
 }
 /**
  * Quanto a nota de hospedagem deveria valer hoje, nos dois modelos:
@@ -181,12 +186,10 @@ export function isHandAdjustedConsumption(charge: ChargeLike): boolean {
  * - lodgingOnlyCents: nota sem o consumo que vai para a nota de consumo. O consumo lançado à mão e o consumo
  *   importado com valor ajustado à mão ficam na nota de hospedagem.
  * stayTotalCents é o total da estadia já com todo o consumo ativo somado.
+ * A conta é a de consumption-note-routing.ts (lodgingNoteExpectedCents), a mesma que o servidor usa.
  */
 export function lodgingNoteExpectedAmounts(stayTotalCents: number, charges: readonly ChargeLike[]): { totalCents: number; lodgingOnlyCents: number } {
-  const toConsumptionNote = charges
-    .filter(charge => charge.status === "active" && charge.kind === "consumption" && charge.source === "consumption_api" && !isHandAdjustedConsumption(charge))
-    .reduce((sum, charge) => sum + charge.amountCents, 0);
-  return { totalCents: stayTotalCents, lodgingOnlyCents: stayTotalCents - toConsumptionNote };
+  return { totalCents: lodgingNoteExpectedCents("total", stayTotalCents, charges), lodgingOnlyCents: lodgingNoteExpectedCents("lodging_only", stayTotalCents, charges) };
 }
 export type LodgingExpectedAmounts = { totalCents?: number | null; lodgingOnlyCents?: number | null };
 /**

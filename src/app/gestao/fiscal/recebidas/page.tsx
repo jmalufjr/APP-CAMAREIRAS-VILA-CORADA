@@ -92,7 +92,8 @@ async function DfeTab({ source, search }: { source: DfeSource; search: Search })
         <thead><tr><th>Data</th><th>Fornecedor</th><th>Número</th><th className={styles.numeric}>Valor</th><th>Situação</th><th>Conteúdo</th><th><span className={styles.srOnly}>Ações</span></th></tr></thead>
         <tbody>{documents.map(document => {
           const invalid = document.situation === "cancelled" || document.situation === "denied";
-          const supplier = document.issuerName || "Fornecedor não identificado";
+          // Nome e CPF de pessoa física não ficam guardados na lista: sem CNPJ, a linha diz isso em vez de "não identificado".
+          const supplier = document.issuerName || (document.issuerDocument ? "Fornecedor sem nome na nota" : "Pessoa física ou fornecedor não identificado");
           return <tr key={document.id} className={invalid ? styles.rowMuted : undefined}>
             <td data-label="Data" className={styles.numeric}>{dateOnly(document.issuedAt, "Sem data")}</td>
             <td data-label="Fornecedor"><div><strong>{supplier}</strong>{formatTaxDocument(document.issuerDocument) ? <small>{formatTaxDocument(document.issuerDocument)}</small> : null}</div></td>

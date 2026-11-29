@@ -547,6 +547,25 @@ describe("retorno de uma ação na nota de consumo", () => {
     expect(feedback.message).toMatch(/não tem valor fiscal/);
   });
 
+  it("ENCAIXE COM A ROTA: em teste a conta continua com o estado real e o retorno fala da nota de teste", () => {
+    // É o que a rota devolve depois de emitir em teste: a conta segue 'incluído na hospedagem' e a nota de teste vem em document.
+    const fresh = panel({ state: "included_in_lodging", hasTestNote: true, document: document({ environment: "homologation" }) }, "homologation");
+    expect(fresh.consumption.accounts[0].state).toBe("included_in_lodging");
+    expect(fresh.consumption.accounts[0].document?.state).toBe("test");
+    const issued = accountActionFeedback(ACCOUNT, fresh, classifyFiscalResponse(200, { ok: true, outcome: "issued" }, "falhou"));
+    expect(issued.tone).toBe("success");
+    expect(issued.message).toMatch(/teste/i);
+    expect(issued.message).toMatch(/não tem valor fiscal/);
+    expect(issued.message).not.toMatch(/Confira a situação/);
+    // Nota de teste cancelada: o retorno diz 'cancelada', não 'pedido concluído'.
+    const cancelled = panel({ state: "included_in_lodging", document: document({ environment: "homologation", status: "cancelled" }) }, "homologation");
+    expect(accountActionFeedback(ACCOUNT, cancelled, classifyFiscalResponse(200, { ok: true }, "falhou")).message).toMatch(/cancelada/);
+    // Em produção nada muda: vale o estado da conta.
+    const real = panel({ state: "issued", document: document({ environment: "production" }) });
+    expect(real.consumption.accounts[0].document?.state).toBe("issued");
+    expect(accountActionFeedback(ACCOUNT, real, classifyFiscalResponse(200, { ok: true, outcome: "issued" }, "falhou"))).toEqual({ tone: "success", message: "Nota de consumo emitida." });
+  });
+
   it("recusa sem nota junto vale a frase da rota; sem reler, avisa que não foi possível conferir", () => {
     const refused = classifyFiscalResponse(409, { ok: false, code: "ISSUE_BLOCKED", message: "Esta conta ainda não pode ter nota emitida." }, "falhou");
     expect(accountActionFeedback(ACCOUNT, panel({ state: "pending" }), refused)).toEqual({ tone: "danger", message: "Esta conta ainda não pode ter nota emitida." });

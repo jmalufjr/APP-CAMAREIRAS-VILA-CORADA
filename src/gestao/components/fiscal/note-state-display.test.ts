@@ -55,8 +55,21 @@ describe("estado que a tela mostra", () => {
     expect(shownNoteState("lodging", "pending")).toBe("pending");
     // Só a nota de hospedagem espera o check-out; e só o que ainda não foi emitido muda de nome.
     expect(shownNoteState("consumption", "pending", { checkoutPassed: false })).toBe("pending");
-    for (const state of ["issued", "processing", "rejected", "cancelled", "unavailable", "not_applicable"])
+    for (const state of ["issued", "processing", "rejected", "cancelled", "unavailable"])
       expect(shownNoteState("lodging", state, { checkoutPassed: false })).toBe(state);
+  });
+
+  it("ENCAIXE DO PAINEL: antes do check-out a rota do painel manda 'não se aplica' e o selo recebe 'pendente'; os dois aparecem com o mesmo nome", () => {
+    expect(shownNoteState("lodging", "not_applicable", { stage: "hosted", checkoutPassed: false })).toBe(AFTER_CHECKOUT_STATE);
+    expect(shownNoteState("lodging", "not_applicable", { stage: "hosted", checkoutPassed: false }))
+      .toBe(shownNoteState("lodging", "pending", { stage: "hosted", checkoutPassed: false }));
+    expect(shownNoteState("lodging", "not_applicable", { stage: "reserved" })).toBe(AFTER_CHECKOUT_STATE);
+    // Depois do check-out, ou em reserva cancelada, 'não se aplica' continua 'não se aplica'.
+    expect(shownNoteState("lodging", "not_applicable", { stage: "finalized", checkoutPassed: true })).toBe("not_applicable");
+    expect(shownNoteState("lodging", "not_applicable", { stage: "canceled", checkoutPassed: false })).toBe("not_applicable");
+    expect(shownNoteState("lodging", "not_applicable")).toBe("not_applicable");
+    // Só a hospedagem espera o check-out.
+    expect(shownNoteState("consumption", "not_applicable", { checkoutPassed: false })).toBe("not_applicable");
   });
 
   it("reserva cancelada sem nota de hospedagem não tem o que emitir; consumo pago sem nota continua pendente", () => {
@@ -130,7 +143,10 @@ describe("diferença entre a nota de hospedagem emitida e o valor atual da reser
     expect(lodgingNoteExpectedAmounts(108450, [charge({ localItems: [{ name: "Item sintético" }] })]).lodgingOnlyCents).toBe(108450);
     expect(isHandAdjustedConsumption(charge())).toBe(false);
     expect(isHandAdjustedConsumption(charge({ sourceAmountCents: null }))).toBe(false);
-    expect(isHandAdjustedConsumption(charge({ localItems: [] }))).toBe(false);
+    // Regra única (consumption-note-routing.ts): itens corrigidos presentes, mesmo vazios, contam como ajuste à mão.
+    expect(isHandAdjustedConsumption(charge({ localItems: [] }))).toBe(true);
+    expect(lodgingNoteExpectedAmounts(108450, [charge({ localItems: [] })]).lodgingOnlyCents).toBe(108450);
+    expect(isHandAdjustedConsumption(charge({ sourceAmountCents: 9000 }))).toBe(true);
     expect(isHandAdjustedConsumption(charge({ source: "manual", sourceAmountCents: 1 }))).toBe(false);
   });
 

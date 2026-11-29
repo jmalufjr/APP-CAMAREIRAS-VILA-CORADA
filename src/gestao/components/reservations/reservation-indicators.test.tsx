@@ -5,7 +5,7 @@ import {ReservationIndicators,ReservationNoteIndicators,displayNoteState,noteInd
 
 const notes=(lodging:NoteState,consumption:NoteState,extra:Partial<ReservationNotesSummary["consumption"]>={}):ReservationNotesSummary=>({
   lodging:{state:lodging,...(lodging==="issued"||lodging==="cancelled"?{number:"123",amountCents:150000}:{})},
-  consumption:{state:consumption,count:0,issuedCount:0,pendingCount:0,...extra},
+  consumption:{state:consumption,count:0,issuedCount:0,pendingCount:0,hasTestNote:false,...extra},
 });
 const plain=(value:string)=>value.replace(/\s/g," ");
 const base={stage:"reserved" as const,completed:false,financialReason:"Saldo pendente",originName:"direct"};
@@ -35,9 +35,9 @@ describe("unified reservation indicators",()=>{
   it("uses the tone of each state",()=>{
     const html=renderToStaticMarkup(<ReservationNoteIndicators notes={notes("issued","rejected",{count:1,pendingCount:1})}/>);
     expect(html).toMatch(/data-tone="success"[^>]*aria-label="Hospedagem: Emitida"/);
-    expect(html).toMatch(/data-tone="danger"[^>]*aria-label="Consumo: Rejeitada"/);
+    expect(html).toMatch(/data-tone="danger"[^>]*aria-label="Consumo: Recusada"/);
     const waiting=renderToStaticMarkup(<ReservationNoteIndicators notes={notes("processing","pending",{count:1,pendingCount:1})}/>);
-    expect(waiting).toMatch(/data-tone="pending"[^>]*aria-label="Hospedagem: Em processamento"/);
+    expect(waiting).toMatch(/data-tone="pending"[^>]*aria-label="Hospedagem: Aguardando resposta"/);
     expect(waiting).toMatch(/data-tone="pending"[^>]*aria-label="Consumo: Pendente"/);
   });
   it("does not ask for a note on a cancelled reservation, a block or a maintenance, but keeps any existing note visible",()=>{
@@ -73,7 +73,8 @@ describe("unified reservation indicators",()=>{
   });
   it("REPRODUZ O ACHADO 2: nota de consumo de teste nunca aparece como 'Consumo: Emitida' em verde",()=>{
     // Servidor que ainda não separa teste de emitida: o ambiente lido decide.
-    const old=renderToStaticMarkup(<ReservationNoteIndicators environment="homologation" notes={notes("pending","issued",{count:1,issuedCount:1,amountCents:8450})}/>);
+    const legacy={lodging:{state:"pending"},consumption:{state:"issued",count:1,issuedCount:1,pendingCount:0,amountCents:8450}} as unknown as ReservationNotesSummary;
+    const old=renderToStaticMarkup(<ReservationNoteIndicators environment="homologation" notes={legacy}/>);
     expect(old).toMatch(/data-tone="neutral"[^>]*aria-label="Consumo: Teste"/);
     expect(old).toContain("Nota de consumo de teste, sem valor fiscal");
     expect(old).not.toContain("Consumo: Emitida");
@@ -96,7 +97,7 @@ describe("unified reservation indicators",()=>{
     expect(html).toContain("há nota de teste, sem valor fiscal");
   });
   it("REPRODUZ O ACHADO 7: nota de hospedagem emitida com valor diferente do valor atual da reserva pede conferência",()=>{
-    const summary:ReservationNotesSummary={lodging:{state:"issued",number:"123",amountCents:100000,scope:"lodging_only"},consumption:{state:"not_applicable",count:0,issuedCount:0,pendingCount:0}};
+    const summary:ReservationNotesSummary={lodging:{state:"issued",number:"123",amountCents:100000,scope:"lodging_only"},consumption:{state:"not_applicable",count:0,issuedCount:0,pendingCount:0,hasTestNote:false}};
     const differs=renderToStaticMarkup(<ReservationNoteIndicators notes={summary} expected={{totalCents:128450,lodgingOnlyCents:120000}}/>);
     expect(differs).toMatch(/data-tone="pending"[^>]*aria-label="Hospedagem: Emitida · conferir diferença"/);
     expect(differs).toContain("o valor da nota é diferente do valor atual da reserva: confira");
@@ -110,7 +111,7 @@ describe("unified reservation indicators",()=>{
   });
   it("mostra os estados novos do consumo com o rótulo combinado e nunca em verde; estado desconhecido fica neutro",()=>{
     const consumption=(state:string)=>renderToStaticMarkup(<ReservationNoteIndicators checkoutPassed notes={{lodging:{state:"pending"},
-      consumption:{state:state as NoteState,count:1,issuedCount:0,pendingCount:0}}}/>);
+      consumption:{state:state as NoteState,count:1,issuedCount:0,pendingCount:0,hasTestNote:false}}}/>);
     expect(consumption("awaiting_payment")).toContain('aria-label="Consumo: Aguardando pagamento da conta"');
     expect(consumption("included_in_lodging")).toContain('aria-label="Consumo: Incluído na hospedagem"');
     expect(consumption("estado_do_futuro")).toMatch(/data-tone="neutral"[^>]*aria-label="Consumo: A conferir"/);

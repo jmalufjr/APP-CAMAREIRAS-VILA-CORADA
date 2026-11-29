@@ -52,7 +52,12 @@ function safeSearch(value: string | undefined): string {
 export type EmissionRow = { reservation: StaysReservationCore; notes: ReservationNotesSummary; need: EmissionNeed };
 export type EmissionBoard =
   | { state: "unavailable"; reason: "reservations" | "notes" }
-  | { state: "ready"; rows: EmissionRow[]; environment: NfceEnvironment; lodgingAvailable: boolean; consumptionAvailable: boolean;
+  | { state: "ready"; rows: EmissionRow[];
+      /** Ambiente em que uma nota de consumo emitida AGORA sairia: "homologation" = só nota de teste. */
+      environment: NfceEnvironment;
+      /** A nota de consumo está valendo de verdade (ligada e em produção): é a regra de consumption-note-routing.ts. */
+      nfceProduction: boolean;
+      lodgingAvailable: boolean; consumptionAvailable: boolean;
       invoices: ReadonlyMap<string, InvoiceSummary> };
 
 /**
@@ -73,7 +78,10 @@ export async function loadEmissionBoard(sinceDay: string | null): Promise<Emissi
     return notes ? [{ reservation, notes, need: emissionNeed(notes) }] : [];
   }).sort((a, b) => b.reservation.checkOutDate.localeCompare(a.reservation.checkOutDate)
     || a.reservation.reference.localeCompare(b.reservation.reference));
-  return { state: "ready", rows, environment: result.environment, lodgingAvailable: result.lodgingAvailable,
+  // Os selos só contam nota de produção (result.environment é sempre "production"); quem diz se o servidor está
+  // no ambiente de teste é testMode.
+  return { state: "ready", rows, environment: result.testMode ? "homologation" : "production", nfceProduction: result.nfceProduction,
+    lodgingAvailable: result.lodgingAvailable,
     consumptionAvailable: result.consumptionAvailable, invoices: invoices.invoices };
 }
 

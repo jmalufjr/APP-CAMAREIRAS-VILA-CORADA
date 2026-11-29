@@ -1,3 +1,4 @@
+import { consumptionChargeAccountId, isHandAdjustedCharge, isImportedConsumption } from "@/gestao/lib/integrations/fiscal/consumption-note-routing";
 import type { ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { hasTestNote } from "../fiscal-note-state";
 
@@ -119,11 +120,9 @@ export type EmissionCharge = {
   sourceKey?: string | null; sourceAmountCents?: number | null; localItems?: readonly unknown[] | null;
 };
 
-const ACCOUNT_KEY = /^consumption-account:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-const importedConsumption = (charge: EmissionCharge) => charge.status === "active" && charge.kind === "consumption" && charge.source === "consumption_api";
-/** Conta do aplicativo cujo valor foi corrigido à mão: fica na nota de hospedagem, não vai para a nota de consumo. */
-const adjustedByHand = (charge: EmissionCharge) => (charge.localItems != null && charge.localItems.length > 0)
-  || (typeof charge.sourceAmountCents === "number" && charge.sourceAmountCents !== charge.amountCents);
+// As três perguntas (é consumo do aplicativo? foi corrigido à mão? de qual conta?) são respondidas pela regra única
+// de consumption-note-routing.ts, a mesma do servidor, dos selos e do painel da reserva.
+const importedConsumption = (charge: EmissionCharge) => charge.status === "active" && isImportedConsumption(charge);
 
 export type ConsumptionSplit = {
   /** Consumo do aplicativo que sai em nota de consumo. */
@@ -143,9 +142,9 @@ export function splitConsumption(charges: readonly EmissionCharge[]): Consumptio
   const split: ConsumptionSplit = { ownNoteCents: 0, adjustedCents: 0, accountIds: [] };
   for (const charge of charges) {
     if (!importedConsumption(charge)) continue;
-    if (adjustedByHand(charge)) { split.adjustedCents += charge.amountCents; continue; }
+    if (isHandAdjustedCharge(charge)) { split.adjustedCents += charge.amountCents; continue; }
     split.ownNoteCents += charge.amountCents;
-    const id = ACCOUNT_KEY.exec(charge.sourceKey ?? "")?.[1].toLowerCase();
+    const id = consumptionChargeAccountId(charge);
     if (id && !split.accountIds.includes(id)) split.accountIds.push(id);
   }
   return split;

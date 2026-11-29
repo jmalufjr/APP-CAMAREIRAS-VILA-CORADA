@@ -41,7 +41,7 @@ describe("notas fiscais no mapa de reservas", () => {
   it("a legenda explica a forma de cada nota e todos os estados", () => {
     const html = renderToStaticMarkup(<MapNoteLegend />);
     expect(html).toContain('role="group"');
-    for (const text of ["Hospedagem", "Consumo", "Emitida", "Pendente", "Em processamento", "Rejeitada", "Cancelada", "Não se aplica", "Indisponível",
+    for (const text of ["Hospedagem", "Consumo", "Emitida", "Pendente", "Aguardando resposta", "Recusada", "Cancelada", "Não se aplica", "Indisponível",
       "Teste", "Incluído na hospedagem", "Aguardando pagamento da conta", "Após o check-out", "conferir (valor diferente ou nota de teste)"])
       expect(html).toContain(text);
     // 2 formas + 11 estados + o contorno de "conferir".

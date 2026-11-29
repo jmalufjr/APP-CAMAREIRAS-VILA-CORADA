@@ -213,7 +213,8 @@ export function normalizeNoteDocument(raw: unknown): NoteDocument | null {
   if (!id || !status) return null;
   const accessKey = typeof raw.accessKey === "string" && /^\d{44}$/.test(raw.accessKey) ? raw.accessKey : null;
   return {
-    id, status, state: nfceDocumentState(status), environment: environment(raw.environment),
+    // Nota emitida no ambiente de teste é "test", nunca "issued" (a mesma regra do contrato).
+    id, status, state: nfceDocumentState(status, environment(raw.environment)), environment: environment(raw.environment),
     series: integer(raw.series), number: integer(raw.number), accessKey, amountCents: cents(raw.amountCents),
     serviceFeeCents: cents(raw.serviceFeeCents) ?? 0, serviceFeeMode: feeMode(raw.serviceFeeMode),
     consumerIdentified: raw.consumerIdentified === true,
@@ -647,7 +648,9 @@ export function accountActionFeedback(accountId: string, fresh: ReservationNotes
   // Recusa sem nota junto (conta mudou, produto sem vínculo, sem permissão...): nada foi emitido; vale a frase da rota.
   if (!result.ok && !returned) return { tone: "danger", message: result.message };
   const note = entry?.document ?? returned;
-  const state = entry?.state ?? note?.state ?? null;
+  // No ambiente de teste o estado da conta continua sendo o real (a nota de teste não conta): quem diz o que
+  // aconteceu com o pedido é a própria nota de teste.
+  const state = note && isTestEnvironment(note.environment) ? note.state : entry?.state ?? note?.state ?? null;
   if (!state) return result.ok ? UNREAD_FEEDBACK : { tone: "danger", message: result.message };
   const test = isTestEnvironment(note?.environment ?? fresh?.consumption.environment);
   // Nota emitida em teste: o tom é o de uma emissão concluída, mas a frase nunca diz só "emitida".
