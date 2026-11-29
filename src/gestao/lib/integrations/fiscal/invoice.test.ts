@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {invoiceCheckoutPassed,invoiceLabel,invoiceServiceDescription,isImportedConsumptionCharge,lodgingInvoiceAmount,parseRecipient,validTaxDocument,type InvoiceSummary} from "./invoice";
+import {invoiceCheckoutPassed,invoiceLabel,invoiceServiceDescription,isImportedConsumptionCharge,lodgingInvoiceAmount,lodgingInvoiceDiffers,parseRecipient,validTaxDocument,type InvoiceSummary} from "./invoice";
 describe("reservation invoices",()=>{
   it("describes the guest, dates and channel of the stay in Portuguese",()=>{
     expect(invoiceServiceDescription({reference:"QA-001",primaryGuestName:"Hóspede Sintético",originName:"Booking.com",checkInDate:"2026-09-27",checkOutDate:"2026-09-29"}))
@@ -52,10 +52,22 @@ describe("reservation invoices",()=>{
       {kind:"consumption",source:"manual",status:"active",amountCents:700},
     ];
     // total da estadia = 10000 de hospedagem e extras + 2500 importado + 700 lançado à mão
-    expect(lodgingInvoiceAmount(13200,charges)).toEqual({scope:"lodging_only",importedConsumptionCents:2500,amountCents:10700});
-    expect(lodgingInvoiceAmount(11000,[])).toEqual({scope:"lodging_only",importedConsumptionCents:0,amountCents:11000});
+    const production={nfceProduction:true};
+    expect(lodgingInvoiceAmount(13200,charges,production)).toEqual({scope:"lodging_only",importedConsumptionCents:2500,amountCents:10700});
+    expect(lodgingInvoiceAmount(11000,[],production)).toEqual({scope:"lodging_only",importedConsumptionCents:0,amountCents:11000});
+    // Nota de consumo desligada ou em teste: nada sai da nota de hospedagem, como sempre foi.
+    expect(lodgingInvoiceAmount(13200,charges,{nfceProduction:false})).toEqual({scope:"total",importedConsumptionCents:0,amountCents:13200});
     expect(isImportedConsumptionCharge({kind:"consumption",source:"manual"})).toBe(false);
     expect(isImportedConsumptionCharge({kind:"extra",source:"consumption_api"})).toBe(false);
+  });
+  it("only an issued note with a different amount counts as a difference to check",()=>{
+    const issued={status:"issued",amount_cents:10000} as InvoiceSummary;
+    expect(lodgingInvoiceDiffers(issued,10000)).toBe(false);
+    expect(lodgingInvoiceDiffers(issued,12000)).toBe(true);
+    expect(lodgingInvoiceDiffers(issued,undefined)).toBe(false);
+    expect(lodgingInvoiceDiffers({...issued,status:"draft"},12000)).toBe(false);
+    expect(lodgingInvoiceDiffers({...issued,status:"cancelled"},12000)).toBe(false);
+    expect(lodgingInvoiceDiffers(undefined,12000)).toBe(false);
   });
   it("does not mention consumption in a lodging-only description and keeps the old text for old notes",()=>{
     const stay={reference:"QA-001",primaryGuestName:"Hóspede Sintético",originName:"Booking.com",checkInDate:"2026-09-27",checkOutDate:"2026-09-29"};

@@ -6,7 +6,8 @@ import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server"
 import { listStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
 import type { InvoiceSummary, Recipient } from "./invoice";
-import { invoiceCheckoutPassed, invoiceServiceDescription, isImportedConsumptionCharge, lodgingInvoiceAmount } from "./invoice";
+import { invoiceCheckoutPassed, invoiceServiceDescription, isImportedConsumptionCharge } from "./invoice";
+import { lodgingNoteAmount, lodgingNoteExpectedCents, nfceProductionActive } from "./consumption-note-routing";
 import { parseInvoiceParticipants, type InvoiceParticipants } from "./invoice-participants";
 import type { DpsInput } from "./invoice-transport.server";
 import type { SessionIdentity } from "@/gestao/lib/auth/session-auth.server";
@@ -70,6 +71,17 @@ export async function listInvoices(ids?: readonly string[]) {
     return {available:true,invoices};
   } catch { return {available:false,invoices:new Map<string,InvoiceSummary>()}; }
 }
+/**
+ * Contas da reserva que já têm nota de consumo de PRODUÇÃO viva (enviando, aguardando ou emitida): o consumo delas
+ * nunca volta para a nota de hospedagem. Falha de leitura nunca vira "nenhuma": a preparação é recusada.
+ */
+async function liveProductionNfceAccounts(externalId: string): Promise<Set<string>> {
+  const {db,property} = await context();
+  const {data,error} = await db.from("nfce_documents").select("account_id").eq("property_id",property).eq("environment","production")
+    .eq("reservation_external_id",externalId).in("status",["submitting","unknown","issued"]);
+  if (error || !Array.isArray(data)) throw new Error("FISCAL_UNAVAILABLE");
+  return new Set((data as {account_id:string}[]).map(row => String(row.account_id).toLowerCase()));
+}
 export async function invoiceSource(reference: string) {
   const source = await getStaysHospitalitySnapshot();
   if (source.state !== "connected" || !source.complete) throw new Error("SOURCE_UNAVAILABLE");
@@ -78,22 +90,29 @@ export async function invoiceSource(reference: string) {
   const detail = await getStaysReservationDetail(reference,process.env,listed);
   if (detail.state!=="connected" || detail.detail.externalId!==listed.externalId) throw new Error("SOURCE_UNAVAILABLE");
   const reservation=detail.detail;
+  // Reserva cancelada (ou bloqueio) não tem nota a emitir: é diferente de "não deu para conferir os valores".
+  if (!["reserved","booked","contract"].includes(reservation.status)) throw new Error("INVOICE_NOT_APPLICABLE");
   const [prices,charges] = await Promise.all([listPriceBooks([reservation.externalId]),listStayCharges(reservation.externalId)]);
   const stayCharges = charges.state === "connected" ? charges.charges : [];
   const financial = reservationFinancialSnapshot(reservation,stayCharges,[],prices,charges.state === "connected");
-  // Nota de hospedagem = hospedagem + extras + consumo lançado à mão. O consumo importado do app (conta de
-  // frigobar e bar) fica fora do valor, da descrição e do hash: ele sai em nota de consumo (NFC-e), conta por conta.
-  const {scope,amountCents,importedConsumptionCents} = lodgingInvoiceAmount(financial.summary.totalCents,stayCharges);
-  if (!financial.pricesAvailable || !financial.chargesAvailable || financial.stale || reservation.currency !== "BRL"
-    || !["reserved","booked","contract"].includes(reservation.status) || amountCents < 1) throw new Error("TOTAL_UNAVAILABLE");
+  if (!financial.pricesAvailable || !financial.chargesAvailable || financial.stale || reservation.currency !== "BRL") throw new Error("TOTAL_UNAVAILABLE");
+  // Regra única de consumption-note-routing.ts: com a nota de consumo ligada em produção, o consumo importado do app
+  // sai em nota de consumo (conta por conta) e esta nota é só de hospedagem; fora disso, a nota leva tudo, como sempre.
+  // O consumo corrigido à mão e o lançado à mão ficam sempre nesta nota.
+  const nfceProduction = nfceProductionActive();
+  const hasImported = stayCharges.some(c => c.status === "active" && isImportedConsumptionCharge(c));
+  const liveNfceAccountIds = hasImported ? await liveProductionNfceAccounts(reservation.externalId) : new Set<string>();
+  const {scope,amountCents,importedConsumptionCents,includedConsumption} = lodgingNoteAmount(financial.summary.totalCents,stayCharges,{nfceProduction,liveNfceAccountIds});
+  if (amountCents < 1) throw new Error("INVOICE_NO_AMOUNT");
   // Match the reservation header, including the already-loaded Stays client fallback.
   // The optional fiscal recipient must never replace the guest of the stay.
   const description = invoiceServiceDescription({...reservation, primaryGuestName:
     reservation.client?.name ?? reservation.primaryGuestName ?? reservation.guestsList?.find(guest=>guest.primary)?.name ?? null},scope);
+  // No hash entra todo consumo que vai DENTRO desta nota: mudou qualquer um deles, a preparação tem de ser refeita.
   const payload = {reservation:reservation.externalId,description,checkIn:reservation.checkInDate,checkout:reservation.checkOutDate,checkoutTime:reservation.checkOutTime,
-    book:financial.book,charges:stayCharges.filter(c => c.status === "active" && c.kind === "consumption" && !isImportedConsumptionCharge(c)).map(c => ({id:c.id,revision:c.revision,amount:c.amountCents})).sort((a,b)=>a.id.localeCompare(b.id)),total:amountCents,scope};
+    book:financial.book,charges:includedConsumption.map(c => ({id:c.id,revision:c.revision,amount:c.amountCents})).sort((a,b)=>a.id.localeCompare(b.id)),total:amountCents,scope};
   const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
-  return {reservation,financial,hash,description,scope,amountCents,importedConsumptionCents};
+  return {reservation,financial,hash,description,scope,amountCents,importedConsumptionCents,nfceProduction,liveNfceAccountIds,charges:stayCharges};
 }
 async function getRow(reference: string) {
   const current = await invoiceSource(reference); const {db,property} = await context();
@@ -104,13 +123,27 @@ async function getRow(reference: string) {
 export async function getInvoiceEditor(reference: string) {
   const {current,row,db,property} = await getRow(reference);
   const history = row ? await db.from("reservation_invoice_events").select("number,status,created_at").eq("property_id",property).eq("invoice_id",row.id).in("status",["issued","cancelled"]).order("revision",{ascending:false}).limit(20) : null;
+  const payload = row ? unseal(row) : null;
   return {current,invoice:row ? {id:row.id,status:row.status,revision:row.revision,amount_cents:row.amount_cents,number:row.number,scope:row.scope} : null,
-    recipient:row ? unseal(row).recipient : {document:"",name:"",email:""}, changed:!!row && ["draft","rejected"].includes(row.status) && (row.snapshot_hash!==current.hash || row.scope!==current.scope),history:history?.data??[]};
+    recipient:payload ? payload.recipient : {document:"",name:"",email:""}, changed:!!row && ["draft","rejected"].includes(row.status) && (row.snapshot_hash!==current.hash || row.scope!==current.scope),history:history?.data??[],
+    // Texto do serviço: o da nota já gravada ou, antes disso, o que seria emitido agora.
+    description:payload?.description ?? current.description,
+    // Valor que a nota JÁ GRAVADA deveria ter hoje, conforme o scope dela (para o aviso de diferença).
+    expectedCents:row ? lodgingNoteExpectedCents(row.scope,current.financial.summary.totalCents,current.charges,current.liveNfceAccountIds) : current.amountCents};
 }
-export async function prepareInvoice(reference: string, recipient: Recipient, expectedRevision: number, actor: string) {
+/** O valor que a pessoa confirmou na tela não é mais o valor da nota. amountCents é o valor de agora. */
+export class InvoiceAmountChangedError extends Error {
+  constructor(readonly amountCents: number) { super("AMOUNT_CHANGED"); this.name = "InvoiceAmountChangedError"; }
+}
+/**
+ * expectedAmountCents é o valor que a pessoa viu na confirmação. Se o valor recalculado agora for outro, nada é
+ * gravado e o erro leva o valor novo, para a tela pedir a confirmação de novo.
+ */
+export async function prepareInvoice(reference: string, recipient: Recipient, expectedRevision: number, actor: string, expectedAmountCents?: number) {
   const {current,db,property,row} = await getRow(reference);
   if (row && (!["draft","rejected","cancelled"].includes(row.status) || row.revision!==expectedRevision)) throw new Error("INVOICE_LOCKED");
   if (!row && expectedRevision!==0) throw new Error("INVOICE_CHANGED");
+  if (expectedAmountCents !== undefined && expectedAmountCents !== current.amountCents) throw new InvoiceAmountChangedError(current.amountCents);
   const description = current.description;
   // scope vai explícito em toda preparação: o banco não escolhe mais o scope sozinho (nem ao reabrir nota cancelada).
   const changes = {status:"draft",number:null,revision:(row?.revision ?? 0)+1,amount_cents:current.amountCents,scope:current.scope,snapshot_hash:current.hash,actor,
@@ -138,10 +171,16 @@ async function readback(row: InvoiceRow,payload: Payload,actor: string) {
   const verified = verifyIssuedXml(note.data.nfseXmlGZipB64,lookup.data.chaveAcesso,expected(row,payload));
   await transition(row,"issued",{...payload,note:verified},actor,verified.number); return true;
 }
-export async function authorizeInvoice(reference: string,revision: number,actor: string) {
+/**
+ * expectedAmountCents é o valor que a pessoa viu e confirmou. Quando informado, a nota só é enviada se o rascunho
+ * gravado E o valor recalculado agora forem exatamente esse; senão nada é assinado nem enviado.
+ */
+export async function authorizeInvoice(reference: string,revision: number,actor: string,expectedAmountCents?: number) {
   if (!issuanceConfigured()) throw new Error("CERTIFICATE_MISSING");
   const {current,row} = await getRow(reference);
   if (!row || row.status!=="draft" || row.revision!==revision) throw new Error("INVOICE_CHANGED");
+  if (expectedAmountCents !== undefined && (expectedAmountCents !== current.amountCents || expectedAmountCents !== Number(row.amount_cents)))
+    throw new InvoiceAmountChangedError(current.amountCents);
   // Rascunho antigo (com o consumo importado dentro, scope "total") nunca é enviado: pede nova preparação.
   if (row.snapshot_hash!==current.hash || Number(row.amount_cents)!==current.amountCents || row.scope!==current.scope) throw new Error("TOTAL_CHANGED");
   if (!invoiceCheckoutPassed(current.reservation.checkOutDate,current.reservation.checkOutTime)) throw new Error("CHECKOUT_REQUIRED");
@@ -201,6 +240,12 @@ export async function getInvoicePdfSource(id:string, identity:SessionIdentity, r
     if(error||!user?.is_active||!["administrator","operator","viewer"].includes(user.role)
       ||!effectivePageAccess(user.role,user.page_access??[]).some(page=>page==="reservations"||page==="fiscal_documents")) throw new Error("FISCAL_FORBIDDEN");
   }
+  const archived=await archivedInvoice(db,property,id,requestedNumber);
+  return archived ? {xml:archived.xml,key:archived.key,number:archived.number,cancelled:archived.cancelled} : null;
+}
+type ArchiveDb = Awaited<ReturnType<typeof context>>["db"];
+/** A nota guardada (a atual ou, com número, a original que foi cancelada e depois preparada de novo), já conferida. */
+async function archivedInvoice(db: ArchiveDb, property: string, id: string, requestedNumber?: string) {
   const {data,error}=await db.from("reservation_invoices").select("*").eq("property_id",property).eq("id",id).maybeSingle();
   if(error)throw new Error("FISCAL_UNAVAILABLE");
   let row=data as InvoiceRow|null;
@@ -227,5 +272,23 @@ export async function getInvoicePdfSource(id:string, identity:SessionIdentity, r
   const {verifyIssuedXml}=await import("./invoice-transport.server");
   const note=verifyIssuedXml(gzipSync(payload.note.xml).toString("base64"),payload.note.key,expected(row,payload));
   if(row.status==="cancelled" && payload.cancellation?.event!==101101)throw new Error("FISCAL_PDF_INVALID");
-  return {xml:note.xml,key:note.key,number:note.number,cancelled:row.status==="cancelled"};
+  return {xml:note.xml,key:note.key,number:note.number,cancelled:row.status==="cancelled",
+    cancellationXml:row.status==="cancelled" ? payload.cancellation?.xml ?? null : null};
+}
+
+/**
+ * XML da nota de hospedagem autorizada, como o portal nacional devolveu (é o documento de guarda, para mandar à
+ * contabilidade), ou o do evento de cancelamento. Quem chama já conferiu que é administrador da área fiscal.
+ * null = a nota não existe ou ainda não tem emissão confirmada. Nunca registrar o conteúdo em log.
+ */
+export async function getInvoiceXmlSource(id: string, kind: "note"|"cancellation" = "note", requestedNumber?: string) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) return null;
+  const {db,property}=await context();
+  const archived=await archivedInvoice(db,property,id,requestedNumber);
+  if(!archived)return null;
+  if(kind==="cancellation"){
+    if(!archived.cancelled||!archived.cancellationXml)return null;
+    return {xml:archived.cancellationXml,number:archived.number,key:archived.key,filename:`nfse-${archived.key}-cancelamento.xml`};
+  }
+  return {xml:archived.xml,number:archived.number,key:archived.key,filename:`nfse-${archived.key}.xml`};
 }

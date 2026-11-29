@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
@@ -8,11 +8,13 @@ const state = vi.hoisted(() => ({
   charges: { state: "connected", charges: [] as Record<string, unknown>[] },
   bills: { state: "ready", accountIds: [] as string[] } as Record<string, unknown>,
   editor: null as Record<string, unknown> | null,
+  editorError: "SOURCE_UNAVAILABLE",
   invoices: { available: true, invoices: new Map<string, Record<string, unknown>>() },
   lodgingEnabled: true,
   documents: { available: true, documents: [] as Record<string, unknown>[] },
   previews: new Map<string, Record<string, unknown> | Error>(),
   previewCalls: [] as string[],
+  documentFilters: [] as { environment?: string }[],
 }));
 
 vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server", () => ({ getStaysHospitalitySnapshot: async () => state.snapshot }));
@@ -20,12 +22,14 @@ vi.mock("@/gestao/lib/finance/receipt-distributions.server", () => ({
   listExistingStayChargesByReference: async () => state.storedCharges, listStayCharges: async () => state.charges }));
 vi.mock("@/gestao/lib/integrations/consumos/consumption-raw-lines.server", () => ({ listConsumptionBillIdsForReservation: async () => state.bills }));
 vi.mock("./invoice.server", () => ({
-  getInvoiceEditor: async () => { if (!state.editor) throw new Error("SOURCE_UNAVAILABLE"); return state.editor; },
+  getInvoiceEditor: async () => { if (!state.editor) throw new Error(state.editorError); return state.editor; },
   issuanceConfigured: () => state.lodgingEnabled, listInvoices: async () => state.invoices }));
 vi.mock("./nfce-issuance.server", () => ({
   previewNfce: async (accountId: string) => { state.previewCalls.push(accountId); const preview = state.previews.get(accountId); if (!preview || preview instanceof Error) throw preview ?? new Error("missing"); return preview; },
   nfceIssuanceReadiness: () => ({ enabled: true, environment: "production", ready: true, problems: [] }) }));
-vi.mock("./notes-read.server", () => ({ nfceReadEnvironment: () => "production", listNfceDocuments: async () => state.documents }));
+vi.mock("./notes-read.server", () => ({
+  nfceReadEnvironment: () => process.env.FISCAL_NFCE_ENVIRONMENT === "homologation" ? "homologation" : "production",
+  listNfceDocuments: async (filter: { environment?: string }) => { state.documentFilters.push(filter); return state.documents; } }));
 
 import { NfceError } from "./nfce-errors";
 import { ReservationNotesError, accountBlocks, getReservationNotesPanel, reservationNotesErrorMessage } from "./nfce-reservation-notes.server";
@@ -34,14 +38,14 @@ const PAID = "11111111-1111-4111-8111-111111111111";
 const OPEN = "22222222-2222-4222-8222-222222222222";
 const OLD = "33333333-3333-4333-8333-333333333333";
 const preview = (accountId: string, extra: Record<string, unknown> = {}) => ({ accountId, suiteLabel: "Suíte 07", items: [{ lineNumber: 1, blocks: [] }],
-  serviceFeeCents: 600, serviceFeeMode: "excluded", amountCents: 7000, blocks: [], canIssue: true, existing: null, ...extra });
-const document = (accountId: string, status: string, extra: Record<string, unknown> = {}) => ({ id: `d-${accountId}-${status}`, accountId, status, number: 5,
+  accountStatus: "paid", serviceFeeCents: 600, serviceFeeMode: "excluded", amountCents: 7000, blocks: [], canIssue: true, existing: null, ...extra });
+const document = (accountId: string, status: string, extra: Record<string, unknown> = {}) => ({ id: `d-${accountId}-${status}`, accountId, status, number: 5, environment: "production",
   createdAt: "2026-11-20T12:00:00Z", numberReleased: false, transmissionStartedAt: "2026-11-20T12:00:01Z", ...extra });
 const charge = (accountId: string, extra: Record<string, unknown> = {}) => ({ id: `c-${accountId}`, kind: "consumption", source: "consumption_api", status: "active",
-  sourceKey: `consumption-account:${accountId}`, reservationExternalId: "stays-synthetic", amountCents: 7600, ...extra });
+  sourceKey: `consumption-account:${accountId}`, reservationExternalId: "stays-synthetic", amountCents: 7600, sourceAmountCents: 7600, localItems: null, ...extra });
 const editor = (invoice: Record<string, unknown> | null, extra: Record<string, unknown> = {}) => ({
   current: { reservation: { externalId: "stays-synthetic", checkOutDate: "2026-11-01", checkOutTime: "12:00" }, amountCents: 110000, importedConsumptionCents: 7600, scope: "lodging_only" },
-  invoice, recipient: { document: "", name: "", email: "" }, changed: false, history: [], ...extra });
+  invoice, recipient: { document: "", name: "", email: "" }, changed: false, history: [], description: "Hospedagem sintética", expectedCents: 110000, ...extra });
 
 beforeEach(() => {
   state.snapshot = { state: "connected", complete: true, reservations: [{ reference: "QA01", externalId: "stays-synthetic" }] };
@@ -53,22 +57,31 @@ beforeEach(() => {
   state.lodgingEnabled = true;
   state.documents = { available: true, documents: [] };
   state.previews = new Map<string, Record<string, unknown> | Error>([[PAID, preview(PAID)],
-    [OPEN, preview(OPEN, { canIssue: false, blocks: [{ code: "ACCOUNT_NOT_PAID", message: "A conta ainda está aberta. A nota só sai depois do pagamento." }] })]]);
-  state.previewCalls = [];
+    [OPEN, preview(OPEN, { accountStatus: "open", canIssue: false, blocks: [{ code: "ACCOUNT_NOT_PAID", message: "A conta ainda está aberta. A nota só sai depois do pagamento." }] })]]);
+  state.previewCalls = []; state.documentFilters = []; state.editorError = "SOURCE_UNAVAILABLE";
+  // Nota de consumo ligada em produção: é a situação em que o consumo do aplicativo sai em nota de consumo.
+  vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "true");
+  vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "production");
 });
+afterEach(() => vi.unstubAllEnvs());
 
 describe("reservation notes panel (lodging note + each consumption account)", () => {
   it("shows both notes pending with the amounts, the fee kept out of the note and what each account can do", async () => {
     const panel = await getReservationNotesPanel("QA01");
     expect(panel).toMatchObject({ reference: "QA01", reservationExternalId: "stays-synthetic" });
     expect(panel.lodging).toMatchObject({ available: true, state: "pending", stateLabel: "Pendente", invoice: null, amountCents: 110000,
-      consumptionOutsideCents: 7600, recipient: null, blocks: [], manageHref: "/gestao/fiscal/emissao?reserva=QA01", pdfHref: null });
-    expect(panel.consumption).toMatchObject({ available: true, environment: "production", issuanceReady: true, state: "pending", stateLabel: "Pendente", truncated: false });
-    expect(panel.consumption.accounts.map(account => [account.accountId, account.state, account.actions.issue, account.serviceFeeNote])).toEqual([
-      [PAID, "pending", true, "Taxa de serviço (fora da nota): R$ 6,00"],
-      // conta ainda aberta: aparece, com o motivo, mas sem botão de emitir
-      [OPEN, "pending", false, "Taxa de serviço (fora da nota): R$ 6,00"],
+      consumptionOutsideCents: 7600, recipient: null, blocks: [], manageHref: "/gestao/fiscal/emissao?reserva=QA01", pdfHref: null, xmlHref: null,
+      description: "Hospedagem sintética", eligible: true, configured: true, amountMismatch: false, currentAmountCents: null });
+    expect(panel.consumption).toMatchObject({ available: true, environment: "production", testMode: false, nfceProduction: true, issuanceReady: true,
+      state: "pending", stateLabel: "Pendente", hasTestNote: false, truncated: false });
+    expect(panel.consumption.accounts.map(account => [account.accountId, account.state, account.stateLabel, account.actions.issue, account.serviceFeeNote])).toEqual([
+      [PAID, "pending", "Pendente", true, "Taxa de serviço (fora da nota): R$ 6,00"],
+      // conta ainda aberta: aparece, com o motivo, mas sem botão de emitir; nunca "Pendente" nem "Não se aplica"
+      [OPEN, "awaiting_payment", "Aguardando pagamento da conta", false, "Taxa de serviço (fora da nota): R$ 6,00"],
     ]);
+    expect(panel.consumption.accounts[0]).toMatchObject({ route: "consumption_note", routeReason: "nfce_production", routeMessage: null, hasTestNote: false });
+    // as notas são lidas em todos os ambientes: só as de produção definem o estado
+    expect(state.documentFilters).toEqual([{ environment: "all", reservationExternalId: "stays-synthetic", pageSize: 200 }]);
     expect(accountBlocks(panel.consumption.accounts[1].preview!)).toEqual([{ code: "ACCOUNT_NOT_PAID", message: "A conta ainda está aberta. A nota só sai depois do pagamento." }]);
     expect(panel.consumption.accounts[0]).toMatchObject({ document: null, history: [], pdfHref: null, xmlHref: null, previewError: null,
       actions: { issue: true, query: false, cancel: false, download: false } });
@@ -105,15 +118,120 @@ describe("reservation notes panel (lodging note + each consumption account)", ()
     let panel = await getReservationNotesPanel("QA01");
     // nota antiga (scope total): já levou o consumo junto, então não há consumo "de fora"
     expect(panel.lodging).toMatchObject({ state: "issued", amountCents: 117600, consumptionOutsideCents: 0, invoice: { number: "42", scope: "total", amountCents: 117600 },
-      recipient: { name: "Tomador Sintético", document: "52998224725", email: "tomador@example.test" }, pdfHref: "/gestao/api/reservations/invoices/inv-1/pdf", blocks: [] });
+      recipient: { name: "Tomador Sintético", document: "52998224725", email: "tomador@example.test" }, pdfHref: "/gestao/api/reservations/invoices/inv-1/pdf",
+      xmlHref: "/gestao/api/reservations/invoices/inv-1/xml" });
     state.lodgingEnabled = false;
     state.editor = editor({ id: "inv-1", status: "draft", revision: 1, amount_cents: 110000, number: null, scope: "lodging_only" }, { changed: true,
       current: { reservation: { externalId: "stays-synthetic", checkOutDate: "2099-01-01", checkOutTime: null }, amountCents: 111000, importedConsumptionCents: 7600, scope: "lodging_only" } });
     panel = await getReservationNotesPanel("QA01");
-    expect(panel.lodging).toMatchObject({ state: "pending", amountCents: 111000, consumptionOutsideCents: 7600, pdfHref: null });
+    // antes do check-out não há nada a emitir: o estado fica neutro, nunca "Pendente"; os motivos continuam listados
+    expect(panel.lodging).toMatchObject({ state: "not_applicable", stateLabel: "Não se aplica", eligible: false, configured: false,
+      amountCents: 111000, consumptionOutsideCents: 7600, pdfHref: null, xmlHref: null });
     expect(panel.lodging.blocks.map(block => block.code)).toEqual(["ISSUANCE_DISABLED", "CHECKOUT_REQUIRED", "TOTAL_CHANGED"]);
     state.editor = editor({ id: "inv-1", status: "unknown", revision: 2, amount_cents: 110000, number: null, scope: "lodging_only" });
     expect((await getReservationNotesPanel("QA01")).lodging).toMatchObject({ state: "processing", blocks: [{ code: "IN_PROGRESS" }] });
+  });
+
+  it("avisa quando a nota de hospedagem emitida ficou diferente do valor atual da reserva", async () => {
+    state.editor = editor({ id: "inv-1", status: "issued", revision: 3, amount_cents: 100000, number: "42", scope: "lodging_only" }, { expectedCents: 120000 });
+    let panel = await getReservationNotesPanel("QA01");
+    expect(panel.lodging).toMatchObject({ state: "issued", amountCents: 100000, amountMismatch: true, currentAmountCents: 120000 });
+    expect(panel.lodging.blocks).toMatchObject([{ code: "AMOUNT_DIFFERENT" }]);
+    expect(panel.lodging.blocks[0].message).toContain("R$ 1.000,00");
+    expect(panel.lodging.blocks[0].message).toContain("R$ 1.200,00");
+    // valor igual: nenhum aviso; nota cancelada ou ainda não emitida nunca é comparada
+    state.editor = editor({ id: "inv-1", status: "issued", revision: 3, amount_cents: 110000, number: "42", scope: "lodging_only" });
+    panel = await getReservationNotesPanel("QA01");
+    expect(panel.lodging).toMatchObject({ amountMismatch: false, currentAmountCents: 110000, blocks: [] });
+    state.editor = editor({ id: "inv-1", status: "cancelled", revision: 4, amount_cents: 100000, number: "42", scope: "lodging_only" }, { expectedCents: 120000 });
+    expect((await getReservationNotesPanel("QA01")).lodging).toMatchObject({ amountMismatch: false, currentAmountCents: null });
+  });
+
+  it("reserva cancelada ou sem valor: 'Não se aplica' com frase própria, sem sugerir tentar mais tarde", async () => {
+    state.editor = null; state.editorError = "INVOICE_NOT_APPLICABLE";
+    let panel = await getReservationNotesPanel("QA01");
+    expect(panel.lodging).toMatchObject({ available: true, state: "not_applicable", stateLabel: "Não se aplica", eligible: false, invoice: null, amountCents: null,
+      blocks: [{ code: "NOT_APPLICABLE", message: "Reserva cancelada: não há nota de hospedagem a emitir." }] });
+    state.editorError = "INVOICE_NO_AMOUNT";
+    panel = await getReservationNotesPanel("QA01");
+    expect(panel.lodging).toMatchObject({ state: "not_applicable", blocks: [{ code: "NOT_APPLICABLE", message: "Esta reserva não tem valor para nota de hospedagem." }] });
+    // nota que já existe nunca é escondida por a reserva ter sido cancelada depois
+    state.editorError = "INVOICE_NOT_APPLICABLE";
+    state.invoices = { available: true, invoices: new Map([["stays-synthetic", { id: "inv-1", status: "issued", revision: 3, amount_cents: 110000, number: "42", scope: "lodging_only" }]]) };
+    expect((await getReservationNotesPanel("QA01")).lodging).toMatchObject({ state: "issued", blocks: [], pdfHref: "/gestao/api/reservations/invoices/inv-1/pdf" });
+    // reserva cancelada sem consumo: o consumo também não se aplica
+    state.bills = { state: "ready", accountIds: [] }; state.charges = { state: "connected", charges: [] };
+    expect((await getReservationNotesPanel("QA01")).consumption).toMatchObject({ state: "not_applicable", accounts: [] });
+  });
+
+  it("c) nota de hospedagem que já saiu com o consumo dentro: o consumo aparece como incluído, não como pendente", async () => {
+    state.editor = editor({ id: "inv-1", status: "issued", revision: 3, amount_cents: 117600, number: "42", scope: "total" }, { expectedCents: 117600 });
+    state.previews.set(PAID, preview(PAID, { canIssue: false, blocks: [{ code: "INCLUDED_IN_LODGING", message: "O consumo desta reserva já saiu na nota de hospedagem nº 42." }] }));
+    state.bills = { state: "ready", accountIds: [PAID] };
+    let panel = await getReservationNotesPanel("QA01");
+    expect(panel.consumption).toMatchObject({ state: "included_in_lodging", stateLabel: "Incluído na hospedagem" });
+    expect(panel.consumption.accounts[0]).toMatchObject({ state: "included_in_lodging", route: "lodging_note", routeReason: "lodging_note_total",
+      routeMessage: "O consumo desta reserva já saiu na nota de hospedagem", actions: { issue: false } });
+    // a nota de hospedagem foi cancelada: a regra volta a valer e a conta fica pendente de nota de consumo
+    state.editor = editor({ id: "inv-1", status: "cancelled", revision: 4, amount_cents: 117600, number: "42", scope: "total" });
+    state.previews.set(PAID, preview(PAID));
+    panel = await getReservationNotesPanel("QA01");
+    expect(panel.consumption.accounts[0]).toMatchObject({ state: "pending", route: "consumption_note", actions: { issue: true } });
+  });
+
+  it("d) valor ajustado à mão: sai na nota de hospedagem, com a frase que explica", async () => {
+    state.charges = { state: "connected", charges: [charge(PAID, { amountCents: 5000 })] };
+    state.bills = { state: "ready", accountIds: [PAID] };
+    state.previews.set(PAID, preview(PAID, { canIssue: false, blocks: [{ code: "LOCAL_ADJUSTMENT", message: "Valor ajustado à mão: sai na nota de hospedagem." }] }));
+    const panel = await getReservationNotesPanel("QA01");
+    expect(panel.consumption.accounts[0]).toMatchObject({ state: "included_in_lodging", stateLabel: "Incluído na hospedagem", routeReason: "adjusted_by_hand",
+      routeMessage: "Valor ajustado à mão: sai na nota de hospedagem", actions: { issue: false } });
+  });
+
+  it("a) nota de consumo desligada: nada muda, o consumo aparece como incluído na nota de hospedagem", async () => {
+    vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "false");
+    state.bills = { state: "ready", accountIds: [PAID] };
+    const issued = document(PAID, "issued");
+    state.documents = { available: true, documents: [issued] };
+    state.previews.set(PAID, preview(PAID, { canIssue: false, existing: issued, blocks: [{ code: "ISSUANCE_DISABLED", message: "desligada" }] }));
+    let panel = await getReservationNotesPanel("QA01");
+    // nota de produção que já existe continua valendo, mas com a chave desligada nada fala com a SEFAZ
+    expect(panel.consumption).toMatchObject({ nfceProduction: false, testMode: false });
+    expect(panel.consumption.accounts[0]).toMatchObject({ state: "issued", actions: { query: false, cancel: false, download: true } });
+    state.documents = { available: true, documents: [] };
+    state.previews.set(PAID, preview(PAID, { canIssue: false, blocks: [{ code: "ISSUANCE_DISABLED", message: "desligada" }] }));
+    panel = await getReservationNotesPanel("QA01");
+    expect(panel.consumption).toMatchObject({ state: "included_in_lodging" });
+    expect(panel.consumption.accounts[0]).toMatchObject({ state: "included_in_lodging", routeReason: "nfce_not_in_production", routeMessage: "Incluído na nota de hospedagem" });
+  });
+
+  it("nota de teste nunca conta como emitida: o estado real continua e a tela sabe que há nota de teste", async () => {
+    vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "homologation");
+    state.bills = { state: "ready", accountIds: [PAID] };
+    const test = document(PAID, "issued", { environment: "homologation", state: "test" });
+    state.documents = { available: true, documents: [test] };
+    state.previews.set(PAID, preview(PAID, { canIssue: false, existing: test, blocks: [{ code: "ALREADY_ISSUED", message: "já tem nota de teste" }] }));
+    const panel = await getReservationNotesPanel("QA01");
+    expect(panel.consumption).toMatchObject({ environment: "homologation", testMode: true, nfceProduction: false, hasTestNote: true, state: "included_in_lodging" });
+    const [account] = panel.consumption.accounts;
+    // o estado nunca é "Emitida"; a nota de teste aparece no cartão, com os arquivos e as ações do ambiente de teste
+    expect(account).toMatchObject({ state: "included_in_lodging", hasTestNote: true, document: { status: "issued", environment: "homologation", state: "test" },
+      actions: { query: true, cancel: true, download: true } });
+    // com o servidor de volta em produção, a nota de teste some do cartão e não pode ser cancelada por ali
+    vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "production");
+    state.previews.set(PAID, preview(PAID));
+    const production = await getReservationNotesPanel("QA01");
+    expect(production.consumption).toMatchObject({ state: "pending", hasTestNote: true, testMode: false });
+    expect(production.consumption.accounts[0]).toMatchObject({ state: "pending", document: null, history: [], actions: { issue: true, query: false, cancel: false } });
+  });
+
+  it("sem saber da nota de hospedagem, não diz se o consumo já saiu nela", async () => {
+    state.editor = null; state.invoices = { available: false, invoices: new Map() };
+    state.bills = { state: "ready", accountIds: [PAID] };
+    const panel = await getReservationNotesPanel("QA01");
+    expect(panel.lodging.state).toBe("unavailable");
+    expect(panel.consumption).toMatchObject({ state: "unavailable" });
+    expect(panel.consumption.accounts[0].state).toBe("unavailable");
   });
 
   it("keeps an existing lodging note visible when today's values cannot be checked", async () => {

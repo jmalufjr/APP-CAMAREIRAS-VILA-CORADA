@@ -4,7 +4,9 @@ import { getStaysHospitalitySnapshot } from "@/gestao/lib/integrations/stays/sta
 import { getConsumptionAccount, listConsumptionRooms } from "./consumos-client.server";
 
 export type ImportedConsumptionCharge = { accountId: string; reservationExternalId: string; reservationReference: string;
-  amountCents: number; sourceAmountCents: number; distributedCents: number; sourceVersion: number; status: string };
+  amountCents: number; sourceAmountCents: number; distributedCents: number; sourceVersion: number; status: string;
+  /** Itens (ou valor) corrigidos à mão na reserva: este consumo sai na nota de hospedagem, não na de consumo. */
+  locallyAdjusted: boolean };
 
 export async function listImportedConsumptionCharges(accountIds: readonly string[]) {
   if (!accountIds.length) return { state: "connected" as const, charges: [] as ImportedConsumptionCharge[] };
@@ -16,13 +18,15 @@ export async function listImportedConsumptionCharges(accountIds: readonly string
     if (propertyError || !property) throw new Error("FINANCE_UNAVAILABLE");
     const keys = accountIds.map(id => `consumption-account:${id}`);
     const { data, error, count } = await client.from("stay_charges")
-      .select("source_key,reservation_external_id,reservation_reference,amount_cents,source_amount_cents,distributed_cents,source_version,status", { count: "exact" })
+      .select("source_key,reservation_external_id,reservation_reference,amount_cents,source_amount_cents,distributed_cents,source_version,status,local_items", { count: "exact" })
       .eq("property_id", property.id).eq("source", "consumption_api").in("source_key", keys);
     if (error || count !== data?.length) throw new Error("FINANCE_UNAVAILABLE");
     return { state: "connected" as const, charges: data.map(row => ({ accountId: row.source_key.slice("consumption-account:".length),
       reservationExternalId: row.reservation_external_id, reservationReference: row.reservation_reference,
       amountCents: Number(row.amount_cents), sourceAmountCents: Number(row.source_amount_cents ?? row.amount_cents), distributedCents: Number(row.distributed_cents),
-      sourceVersion: Number(row.source_version), status: row.status })) };
+      sourceVersion: Number(row.source_version), status: row.status,
+      locallyAdjusted: (row.local_items !== null && row.local_items !== undefined)
+        || (row.source_amount_cents !== null && row.source_amount_cents !== undefined && Number(row.source_amount_cents) !== Number(row.amount_cents)) })) };
   } catch { return { state: "unavailable" as const, charges: [] as ImportedConsumptionCharge[] }; }
 }
 

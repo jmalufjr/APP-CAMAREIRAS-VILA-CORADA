@@ -3,13 +3,18 @@ import { gestaoPath } from "@/gestao/lib/base-path";
 import { listExistingStayChargesByReference, listStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
 import { listConsumptionBillIdsForReservation } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
 import { getStaysHospitalitySnapshot } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
-import { invoiceCheckoutPassed, isImportedConsumptionCharge, type InvoiceScope, type InvoiceState } from "./invoice";
+import {
+  consumptionAccountState, consumptionChargeAccountId, isImportedConsumption, nfceProductionActive,
+  type ConsumptionRoute, type ConsumptionRouteReason, type RoutingCharge,
+} from "./consumption-note-routing";
+import { invoiceCheckoutPassed, lodgingInvoiceDiffers, type InvoiceScope, type InvoiceState } from "./invoice";
 import { getInvoiceEditor, issuanceConfigured, listInvoices } from "./invoice.server";
+import { nfceIssuanceEnabled, nfceIssuanceEnvironment } from "./nfce-config.server";
 import { formatBrl } from "./nfce-items";
 import { nfceErrorMessage } from "./nfce-errors";
 import { nfceIssuanceReadiness, previewNfce } from "./nfce-issuance.server";
 import {
-  NOTE_STATE_LABELS, consumptionAccountNoteState, consumptionNoteState, lodgingNoteState,
+  LODGING_BEFORE_CHECKOUT_DESCRIPTION, LODGING_CANCELLED_DESCRIPTION, NOTE_STATE_LABELS, consumptionNoteState, lodgingNoteState,
   type NfceBlock, type NfceDocumentSummary, type NfceEnvironment, type NfceIssuePreview, type NoteState,
 } from "./notes-contract";
 import { listNfceDocuments, nfceReadEnvironment } from "./notes-read.server";
@@ -18,10 +23,12 @@ import { listNfceDocuments, nfceReadEnvironment } from "./notes-read.server";
  * Resumo completo das notas de UMA reserva, para o painel "Notas fiscais" do detalhe da reserva:
  * a nota de hospedagem (NFS-e) e cada conta de consumo com a prévia e a situação da sua nota (NFC-e).
  * Só leitura: nada aqui emite, consulta a SEFAZ ou grava.
+ *
+ * O estado de cada conta vem de consumptionAccountState (consumption-note-routing.ts), a mesma regra dos selos da
+ * lista, do mapa e do topo da reserva: só nota de produção conta; nota de teste só acende hasTestNote.
  */
 
 const REFERENCE = /^[A-Za-z0-9_-]{1,80}$/;
-const ACCOUNT_SOURCE_KEY = /^consumption-account:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const MAX_ACCOUNTS = 10;
 
 export type LodgingNoteCard = {
@@ -30,7 +37,7 @@ export type LodgingNoteCard = {
   state: NoteState;
   stateLabel: string;
   invoice: { id: string; status: InvoiceState; revision: number; number: string | null; amountCents: number; scope: InvoiceScope } | null;
-  /** Valor da nota: o da nota já enviada, ou o que seria emitido agora. */
+  /** Valor da nota: o da nota já enviada, ou o que seria emitido agora. É o que a confirmação mostra e manda em expectedAmountCents. */
   amountCents: number | null;
   /** Consumo do aplicativo que fica FORA desta nota (sai em nota de consumo). */
   consumptionOutsideCents: number | null;
@@ -39,23 +46,43 @@ export type LodgingNoteCard = {
    * reserva prepara a nota de novo antes de autorizar: sem ele, o e-mail já salvo seria regravado em branco.
    */
   recipient: { name: string; document: string; email: string } | null;
+  /** Texto do serviço que vai (ou foi) na nota; null quando não foi possível conferir a reserva. */
+  description: string | null;
+  /** O check-out já passou (a nota só sai depois dele); null quando não foi possível conferir. */
+  eligible: boolean | null;
+  /** A emissão de notas de hospedagem está ligada no servidor. */
+  configured: boolean;
+  /** Nota emitida com valor diferente do que a reserva cobra hoje ("conferir diferença"). */
+  amountMismatch: boolean;
+  /** Valor que a nota emitida deveria ter hoje, conforme o scope dela; null quando não dá para comparar. */
+  currentAmountCents: number | null;
   /** Avisos em frase curta, com link para resolver. */
   blocks: { code: string; message: string; href?: string }[];
   /** Onde preparar, autorizar e consultar a nota de hospedagem. */
   manageHref: string;
   pdfHref: string | null;
+  /** XML da nota autorizada (só administrador da área fiscal consegue baixar). */
+  xmlHref: string | null;
 };
 export type ConsumptionAccountCard = {
   accountId: string;
   suiteLabel: string | null;
+  /** Estado REAL da conta: só nota de produção conta. Nota de teste nunca vira "emitida". */
   state: NoteState;
   stateLabel: string;
+  /** Em qual nota este consumo sai, quando há cobrança na reserva. */
+  route: ConsumptionRoute | null;
+  routeReason: ConsumptionRouteReason | null;
+  /** Frase curta da rota (ex.: "Valor ajustado à mão: sai na nota de hospedagem"). */
+  routeMessage: string | null;
+  /** Existe nota de TESTE (homologação) emitida para esta conta. */
+  hasTestNote: boolean;
   /** Prévia ao vivo; null quando não foi possível ler a conta agora (ver previewError). */
   preview: NfceIssuePreview | null;
   previewError: { code: string; message: string } | null;
-  /** Nota em vigor (ou a última tentativa) desta conta. */
+  /** Nota em vigor (ou a última tentativa) desta conta no ambiente configurado. Em teste, document.state é "test". */
   document: NfceDocumentSummary | null;
-  /** Todas as tentativas desta conta, da mais recente para a mais antiga. */
+  /** Todas as tentativas desta conta no ambiente configurado, da mais recente para a mais antiga. */
   history: NfceDocumentSummary[];
   /** "Taxa de serviço (fora da nota): R$ x", para o valor da nota não parecer erro. */
   serviceFeeNote: string | null;
@@ -69,11 +96,18 @@ export type ReservationNotesPanel = {
   lodging: LodgingNoteCard;
   consumption: {
     available: boolean;
+    /** Ambiente configurado: é o da prévia e o das notas em document/history. */
     environment: NfceEnvironment;
+    /** true = o servidor está no ambiente de teste: o que for emitido agora é nota de teste, sem valor fiscal. */
+    testMode: boolean;
+    /** A nota de consumo está ligada em produção (regra de consumption-note-routing.ts). */
+    nfceProduction: boolean;
     /** Chaves do servidor prontas para emitir nota de consumo. */
     issuanceReady: boolean;
+    /** Estado REAL do consumo da reserva: o mesmo dos selos da lista, do mapa e do topo. */
     state: NoteState;
     stateLabel: string;
+    hasTestNote: boolean;
     accounts: ConsumptionAccountCard[];
     /** true quando há mais contas do que o painel mostra. */
     truncated: boolean;
@@ -113,21 +147,30 @@ async function resolveExternalId(reference: string): Promise<string> {
 async function lodgingCard(reference: string, externalId: string): Promise<LodgingNoteCard> {
   const manageHref = gestaoPath(`/fiscal/emissao?reserva=${encodeURIComponent(reference)}`);
   const pdfHref = (id: string) => gestaoPath(`/api/reservations/invoices/${id}/pdf`);
-  const editor = await getInvoiceEditor(reference).catch(() => null);
+  const xmlHref = (id: string) => gestaoPath(`/api/reservations/invoices/${id}/xml`);
+  const configured = issuanceConfigured();
+  let editorError = "";
+  const editor = await getInvoiceEditor(reference).catch((error: unknown) => { editorError = error instanceof Error ? error.message : ""; return null; });
   if (editor && editor.current.reservation.externalId === externalId) {
     const { current, invoice } = editor;
-    const state = lodgingNoteState(invoice?.status);
+    const recorded = lodgingNoteState(invoice?.status);
     const sent = !!invoice && ["submitting", "unknown", "issued", "cancelled"].includes(invoice.status);
+    const eligible = invoiceCheckoutPassed(current.reservation.checkOutDate, current.reservation.checkOutTime);
+    // Antes do check-out não há nada a emitir: neutro ("Não se aplica"), nunca "Pendente".
+    const state: NoteState = recorded === "pending" && !eligible ? "not_applicable" : recorded;
     const blocks: LodgingNoteCard["blocks"] = [];
-    if (state === "pending" || state === "rejected" || state === "cancelled") {
-      if (!issuanceConfigured()) blocks.push({ code: "ISSUANCE_DISABLED", message: "A emissão de notas de hospedagem ainda não foi ligada no servidor.", href: gestaoPath("/fiscal/situacao") });
-      if (!invoiceCheckoutPassed(current.reservation.checkOutDate, current.reservation.checkOutTime))
-        blocks.push({ code: "CHECKOUT_REQUIRED", message: "A nota de hospedagem só pode ser emitida depois do check-out." });
+    if (recorded === "pending" || recorded === "rejected" || recorded === "cancelled") {
+      if (!configured) blocks.push({ code: "ISSUANCE_DISABLED", message: "A emissão de notas de hospedagem ainda não foi ligada no servidor.", href: gestaoPath("/fiscal/situacao") });
+      if (!eligible) blocks.push({ code: "CHECKOUT_REQUIRED", message: `${LODGING_BEFORE_CHECKOUT_DESCRIPTION}.` });
       if (editor.changed) blocks.push({ code: "TOTAL_CHANGED", message: "Os dados da reserva mudaram depois da preparação. Salve a preparação de novo.", href: manageHref });
-      if (state === "rejected") blocks.push({ code: "INVOICE_REJECTED", message: "A nota de hospedagem foi recusada. Revise os dados e prepare de novo.", href: manageHref });
+      if (recorded === "rejected") blocks.push({ code: "INVOICE_REJECTED", message: "A nota de hospedagem foi recusada. Revise os dados e prepare de novo.", href: manageHref });
     }
-    if (state === "processing") blocks.push({ code: "IN_PROGRESS", message: "A nota de hospedagem foi enviada e aguarda confirmação. Consulte o resultado; não será feito outro envio.", href: manageHref });
+    if (recorded === "processing") blocks.push({ code: "IN_PROGRESS", message: "A nota de hospedagem foi enviada e aguarda confirmação. Consulte o resultado; não será feito outro envio.", href: manageHref });
+    const amountMismatch = lodgingInvoiceDiffers(invoice, editor.expectedCents);
+    if (amountMismatch) blocks.push({ code: "AMOUNT_DIFFERENT", href: manageHref, message: `A nota foi emitida por ${formatBrl(Number(invoice!.amount_cents))}, mas hoje a reserva soma ${formatBrl(editor.expectedCents)} `
+      + "para esta nota. Confira a diferença: a nota emitida não muda sozinha." });
     const named = editor.recipient.name.trim() && editor.recipient.document.trim();
+    const downloadable = !!invoice && (invoice.status === "issued" || invoice.status === "cancelled");
     return {
       available: true, state, stateLabel: NOTE_STATE_LABELS[state],
       invoice: invoice ? { id: invoice.id, status: invoice.status, revision: invoice.revision, number: invoice.number,
@@ -136,20 +179,30 @@ async function lodgingCard(reference: string, externalId: string): Promise<Lodgi
       // Nota antiga (scope "total") já levou o consumo junto: para ela não há consumo "de fora".
       consumptionOutsideCents: sent && invoice!.scope === "total" ? 0 : current.importedConsumptionCents,
       recipient: named ? { name: editor.recipient.name, document: editor.recipient.document, email: editor.recipient.email ?? "" } : null,
-      blocks, manageHref, pdfHref: invoice && (invoice.status === "issued" || invoice.status === "cancelled") ? pdfHref(invoice.id) : null,
+      description: editor.description, eligible, configured, amountMismatch,
+      currentAmountCents: invoice?.status === "issued" ? editor.expectedCents : null,
+      blocks, manageHref, pdfHref: downloadable ? pdfHref(invoice!.id) : null, xmlHref: downloadable ? xmlHref(invoice!.id) : null,
     };
   }
   // Sem os valores de hoje (Stays fora do ar, reserva cancelada...), a nota que já existe continua visível.
   const store = await listInvoices([externalId]);
   const invoice = store.invoices.get(externalId);
-  const state: NoteState = !store.available ? "unavailable" : lodgingNoteState(invoice?.status);
+  const recorded: NoteState = !store.available ? "unavailable" : lodgingNoteState(invoice?.status);
+  // "Reserva sem nota a emitir" (cancelada ou sem valor) é diferente de "não deu para conferir agora".
+  const nothingToIssue = editorError === "INVOICE_NOT_APPLICABLE" || editorError === "INVOICE_NO_AMOUNT";
+  const state: NoteState = nothingToIssue && recorded === "pending" ? "not_applicable" : recorded;
+  const downloadable = !!invoice && (invoice.status === "issued" || invoice.status === "cancelled");
+  const blocks: LodgingNoteCard["blocks"] = nothingToIssue
+    ? (recorded === "pending" ? [{ code: "NOT_APPLICABLE", message: editorError === "INVOICE_NO_AMOUNT"
+      ? "Esta reserva não tem valor para nota de hospedagem." : `${LODGING_CANCELLED_DESCRIPTION}.` }] : [])
+    : [{ code: "SOURCE_UNAVAILABLE", message: "Não foi possível conferir os valores desta reserva agora. Nenhuma emissão foi iniciada." }];
   return {
     available: store.available, state, stateLabel: NOTE_STATE_LABELS[state],
     invoice: invoice ? { id: invoice.id, status: invoice.status, revision: invoice.revision, number: invoice.number,
       amountCents: Number(invoice.amount_cents), scope: invoice.scope } : null,
     amountCents: invoice ? Number(invoice.amount_cents) : null, consumptionOutsideCents: null, recipient: null,
-    blocks: [{ code: "SOURCE_UNAVAILABLE", message: "Não foi possível conferir os valores desta reserva agora. Nenhuma emissão foi iniciada." }],
-    manageHref, pdfHref: invoice && (invoice.status === "issued" || invoice.status === "cancelled") ? pdfHref(invoice.id) : null,
+    description: null, eligible: nothingToIssue ? false : null, configured, amountMismatch: false, currentAmountCents: null,
+    blocks, manageHref, pdfHref: downloadable ? pdfHref(invoice!.id) : null, xmlHref: downloadable ? xmlHref(invoice!.id) : null,
   };
 }
 
@@ -163,54 +216,77 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
   if (typeof reference !== "string" || !REFERENCE.test(reference)) throw new ReservationNotesError("INVALID_INPUT");
   const externalId = await resolveExternalId(reference);
   const environment = nfceReadEnvironment();
+  const nfceProduction = nfceProductionActive();
+  const enabled = nfceIssuanceEnabled();
+  const configuredEnvironment = nfceIssuanceEnvironment();
   const [lodging, bills, charges, documents] = await Promise.all([
     lodgingCard(reference, externalId),
     listConsumptionBillIdsForReservation(externalId),
     listStayCharges(externalId),
-    listNfceDocuments({ environment, reservationExternalId: externalId, pageSize: 200 }),
+    // Todos os ambientes: produção define o estado; o ambiente configurado é o que o cartão mostra e opera.
+    listNfceDocuments({ environment: "all", reservationExternalId: externalId, pageSize: 200 }),
   ]);
-  const chargedAccounts = new Set<string>();
+  const chargeByAccount = new Map<string, RoutingCharge>();
   if (charges.state === "connected") {
     for (const charge of charges.charges) {
-      const match = ACCOUNT_SOURCE_KEY.exec(charge.sourceKey ?? "");
-      if (match && charge.status === "active" && isImportedConsumptionCharge(charge)) chargedAccounts.add(match[1].toLowerCase());
+      const accountId = consumptionChargeAccountId(charge);
+      if (accountId && charge.status === "active" && isImportedConsumption(charge)) chargeByAccount.set(accountId, charge);
     }
   }
-  const byAccount = new Map<string, NfceDocumentSummary[]>();
-  for (const document of documents.documents) byAccount.set(document.accountId, [...(byAccount.get(document.accountId) ?? []), document]);
+  const allByAccount = new Map<string, NfceDocumentSummary[]>();
+  for (const document of documents.documents) allByAccount.set(document.accountId, [...(allByAccount.get(document.accountId) ?? []), document]);
+  const liveNfceAccountIds = new Set(documents.documents.filter(document => document.environment === "production"
+    && (document.status === "issued" || document.status === "submitting" || document.status === "unknown")).map(document => document.accountId));
+  const routing = { nfceProduction, lodgingInvoice: lodging.invoice, liveNfceAccountIds };
+  // Sem saber da nota de hospedagem, não dá para dizer se o consumo já saiu nela.
+  const lodgingUnknown = nfceProduction && !lodging.available;
   // Ordem: as contas do aplicativo (por abertura), depois as que só a gestão conhece.
-  const accountIds = [...new Set([...(bills.state === "ready" ? bills.accountIds : []), ...chargedAccounts, ...byAccount.keys()])];
+  const accountIds = [...new Set([...(bills.state === "ready" ? bills.accountIds : []), ...chargeByAccount.keys(), ...allByAccount.keys()])];
   const shown = accountIds.slice(0, MAX_ACCOUNTS);
-  const accounts = await Promise.all(shown.map(async (accountId): Promise<ConsumptionAccountCard> => {
-    const history = byAccount.get(accountId) ?? [];
+  const evaluated = await Promise.all(shown.map(async accountId => {
+    const every = allByAccount.get(accountId) ?? [];
+    const history = every.filter(document => document.environment === environment);
     let preview: NfceIssuePreview | null = null;
     let previewError: ConsumptionAccountCard["previewError"] = null;
     try { preview = await previewNfce(accountId); } catch (error) { previewError = nfceErrorMessage(error); }
-    const document = preview?.existing ?? history[0] ?? null;
-    const state: NoteState = consumptionAccountNoteState(chargedAccounts.has(accountId), history)
-      ?? (preview ? (preview.items.length ? "pending" : "not_applicable") : "unavailable");
+    const document = (preview?.existing?.environment === environment ? preview.existing : null) ?? history[0] ?? null;
+    const hasConsumption = !!preview && (preview.items.length > 0 || (preview.courtesyItems?.length ?? 0) > 0);
+    const real = consumptionAccountState({ charge: chargeByAccount.get(accountId) ?? null, documents: every,
+      accountStatus: preview?.accountStatus ?? null, hasConsumption }, routing);
+    // real.state null = a conta não conta para o estado da reserva (igual aos selos). O cartão ainda aparece:
+    // conta paga com consumo e sem cobrança na reserva pede associação ("pendente"); conta vazia não pede nada.
+    const state: NoteState = real.state === null ? (preview ? (hasConsumption ? "pending" : "not_applicable") : "unavailable")
+      : lodgingUnknown && real.route !== null ? "unavailable" : real.state;
     const downloadable = !!document && (document.status === "issued" || document.status === "cancelled");
-    return {
-      accountId, suiteLabel: preview?.suiteLabel ?? null, state, stateLabel: NOTE_STATE_LABELS[state], preview, previewError, document, history,
+    // Consultar e cancelar falam com a SEFAZ: só com a chave ligada; cancelar, só no mesmo ambiente da nota.
+    const sameEnvironment = !!document && configuredEnvironment === document.environment;
+    const card: ConsumptionAccountCard = {
+      accountId, suiteLabel: preview?.suiteLabel ?? null, state, stateLabel: NOTE_STATE_LABELS[state],
+      route: real.route, routeReason: real.reason, routeMessage: real.message, hasTestNote: real.hasTestNote,
+      preview, previewError, document, history,
       serviceFeeNote: preview ? serviceFeeNote(preview) : null,
       actions: {
         issue: preview?.canIssue === true,
         // Consultar nunca envia: serve para concluir nota sem resposta, liberar número de nota recusada e conferir cancelamento.
-        query: !!document && (document.status === "submitting" || document.status === "unknown" || document.status === "issued"
+        query: enabled && !!document && (document.status === "submitting" || document.status === "unknown" || document.status === "issued"
           || (document.status === "rejected" && !document.numberReleased && !!document.transmissionStartedAt)),
-        cancel: document?.status === "issued", download: downloadable,
+        cancel: enabled && sameEnvironment && document?.status === "issued", download: downloadable,
       },
       pdfHref: downloadable ? gestaoPath(`/api/fiscal/nfce/${document!.id}/pdf`) : null,
       xmlHref: downloadable ? gestaoPath(`/api/fiscal/nfce/${document!.id}/xml`) : null,
     };
+    return { card, counted: real.state !== null };
   }));
+  const accounts = evaluated.map(item => item.card);
   const available = bills.state === "ready" && charges.state === "connected" && documents.available;
-  const state: NoteState = !available && !accounts.length ? "unavailable"
-    : consumptionNoteState(accounts.map(account => account.state).filter(item => item !== "not_applicable" && item !== "unavailable"));
+  // O estado da reserva só olha as contas que contam, como os selos: é o que a lista, o mapa e o topo mostram.
+  const counted = evaluated.filter(item => item.counted).map(item => item.card.state);
+  const state: NoteState = (!available && !counted.length) || counted.includes("unavailable") ? "unavailable" : consumptionNoteState(counted);
   return {
     reference, reservationExternalId: externalId, lodging,
-    consumption: { available, environment, issuanceReady: nfceIssuanceReadiness().ready, state, stateLabel: NOTE_STATE_LABELS[state],
-      accounts, truncated: accountIds.length > shown.length },
+    consumption: { available, environment, testMode: configuredEnvironment === "homologation", nfceProduction,
+      issuanceReady: nfceIssuanceReadiness().ready, state, stateLabel: NOTE_STATE_LABELS[state],
+      hasTestNote: accounts.some(account => account.hasTestNote), accounts, truncated: accountIds.length > shown.length },
   };
 }
 

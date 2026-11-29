@@ -8,7 +8,10 @@ export const maxDuration = 120;
 /**
  * Emite a nota de consumo de uma conta. Exige administrador logado, pedido vindo da própria área e a chave de
  * emissão ligada no servidor. requestId é o identificador do clique: repetir o mesmo pedido nunca gera duas notas.
- * accountVersion e itemsHash (opcionais) são o que a pessoa viu na conferência; se a conta mudou, nada é enviado.
+ * expectedAmountCents e expectedItemsHash são o valor e a impressão digital da prévia que a pessoa confirmou
+ * (obrigatórios; itemsHash e accountVersion continuam aceitos). Se o valor de agora for outro, ou se eles não
+ * vierem, nada é enviado e a resposta é 409 { ok:false, code:"AMOUNT_CHANGED", message, amountCents, itemsHash,
+ * accountVersion }, para a tela pedir a confirmação com o valor novo.
  */
 export async function POST(request: NextRequest) {
   const access = await fiscalAdmin(request, { write: true });
@@ -19,11 +22,16 @@ export async function POST(request: NextRequest) {
   if (body.consumerCpf !== undefined && body.consumerCpf !== null && typeof body.consumerCpf !== "string") return invalid();
   if (body.accountVersion !== undefined && typeof body.accountVersion !== "number") return invalid();
   if (body.itemsHash !== undefined && typeof body.itemsHash !== "string") return invalid();
+  if (body.expectedItemsHash !== undefined && typeof body.expectedItemsHash !== "string") return invalid();
+  if (body.expectedAmountCents !== undefined && typeof body.expectedAmountCents !== "number") return invalid();
+  const expectedItemsHash = (body.expectedItemsHash ?? body.itemsHash) as string | undefined;
   try {
     const result = await issueNfce({
       accountId: body.accountId, requestId: body.requestId, consumerCpf: body.consumerCpf ?? null, actor: access.identity.username,
+      requireConfirmation: true,
       ...(body.accountVersion !== undefined ? { expectedAccountVersion: body.accountVersion } : {}),
-      ...(body.itemsHash !== undefined ? { expectedItemsHash: body.itemsHash } : {}),
+      ...(expectedItemsHash !== undefined ? { expectedItemsHash } : {}),
+      ...(body.expectedAmountCents !== undefined ? { expectedAmountCents: body.expectedAmountCents } : {}),
     });
     if (result.outcome === "issued") return fiscalOk(result);
     // Recusada, sem confirmação ou ainda em envio: a nota existe, mas não está emitida. A tela mostra a frase e a situação.

@@ -53,5 +53,7 @@ export function nfceFailure(error: unknown) {
   const { code, message } = nfceErrorMessage(error);
   const detail = error instanceof NfceError ? error.detail : {};
   return fiscalFailure(code, message, error instanceof NfceError ? STATUS[error.code] ?? 409 : 503,
-    { ...(detail.blocks ? { blocks: detail.blocks } : {}), ...(detail.document ? { document: detail.document } : {}) });
+    { ...(detail.blocks ? { blocks: detail.blocks } : {}), ...(detail.document ? { document: detail.document } : {}),
+      // AMOUNT_CHANGED: o valor de agora (e o que identifica a prévia nova) para a tela confirmar de novo.
+      ...(detail.confirmation ? { ...detail.confirmation } : {}) });
 }

@@ -17,6 +17,7 @@ describe("historical issued note names", () => {
     `${scope.property_id}:${scope.reservation_external_id}`);
     expect(archivedInvoiceParticipants({ ...scope, sealed_payload })).toEqual({
       providerName: "Prestador Sintético", recipientName: "Tomador Sintético",
+      recipientDocumentMasked: null, guestName: null, reservationReference: null,
     });
     expect(archivedInvoiceParticipants({ ...scope, property_id: "other-property", sealed_payload })).toBeNull();
   });

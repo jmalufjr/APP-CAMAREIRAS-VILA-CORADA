@@ -1,26 +1,57 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requestSessionIdentity } from "@/gestao/lib/auth/manual-transaction-request-auth.server";
 import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
-import { authorizeInvoice, checkInvoice, prepareInvoice } from "@/gestao/lib/integrations/fiscal/invoice.server";
+import { InvoiceAmountChangedError, authorizeInvoice, checkInvoice, invoiceSource, prepareInvoice } from "@/gestao/lib/integrations/fiscal/invoice.server";
 import { parseRecipient } from "@/gestao/lib/integrations/fiscal/invoice";
 export const runtime = "nodejs";
 export const maxDuration = 120;
 const headers = {"Cache-Control":"private, no-store"};
+const money = (cents: number) => `R$ ${(cents / 100).toFixed(2).replace(".", ",").replace(/\B(?=(\d{3})+(?!\d))/g, ".")}`;
+/** Falha sempre em { ok:false, code, message }; "error" repete a frase para as telas que já liam esse campo. */
+const failure = (code: string, message: string, status: number, extra: object = {}) =>
+  NextResponse.json({ok:false,code,message,error:message,...extra},{status,headers});
+const MESSAGES: Record<string,string> = {
+  CHECKOUT_REQUIRED:"A emissão só é permitida depois da data e do horário do check-out.",
+  RECIPIENT_INVALID:"Confira o CPF/CNPJ, o nome e o e-mail de quem recebe a nota, ou deixe todos em branco.",
+  TOTAL_CHANGED:"Os dados da reserva mudaram. Revise e salve a preparação novamente.",
+  INVOICE_CHANGED:"Esta nota foi atualizada. Recarregue a página antes de continuar.",
+  INVOICE_LOCKED:"Esta nota já foi enviada e não pode ser alterada ou emitida novamente.",
+  INVOICE_NOT_APPLICABLE:"Reserva cancelada: não há nota de hospedagem a emitir.",
+  INVOICE_NO_AMOUNT:"Esta reserva não tem valor para nota de hospedagem.",
+  CERTIFICATE_MISSING:"A emissão ainda não está habilitada no servidor.",
+  CERTIFICATE_SIGNING_FAILED:"Não foi possível validar o certificado no servidor. Nenhuma nota foi enviada.",
+  READBACK_PENDING:"O portal nacional ainda não confirmou a nota. Consulte novamente; não será feito outro envio.",
+  READBACK_UNAVAILABLE:"O portal nacional não respondeu à consulta. A nota não foi alterada; tente novamente em instantes.",
+  CANCELLATION_INVALID:"O evento recebido não confirmou um cancelamento válido desta nota. A emissão continua bloqueada; confira no portal e tente consultar novamente.",
+  FISCAL_TRANSPORT_FAILED:"Não foi possível conectar ao portal nacional. Nenhuma nota foi emitida ou cancelada por esta consulta.",
+};
+const FALLBACK = "Não foi possível concluir. Atualize a página e confira a situação da nota antes de tentar novamente.";
+/**
+ * Nota de hospedagem (NFS-e): preparar, emitir e consultar.
+ * expectedAmountCents é o valor que a pessoa VIU na confirmação. Em "authorize" ele é obrigatório; em "prepare" é
+ * conferido quando vem. Se o valor recalculado agora for outro, nada é gravado nem enviado e a resposta é
+ * 409 { ok:false, code:"AMOUNT_CHANGED", message, amountCents }, para a tela pedir a confirmação com o valor novo.
+ */
 export async function POST(request: NextRequest) {
   const identity = requestSessionIdentity(request);
   if (request.headers.get("origin") !== request.nextUrl.origin || !await canStartFiscalSync(identity))
-    return NextResponse.json({error:"Você não tem permissão para emitir notas."},{status:403,headers});
+    return failure("FORBIDDEN","Você não tem permissão para emitir notas.",403);
   try {
     const text = await request.text();
-    if (text.length>8000) return NextResponse.json({error:"Formulário inválido."},{status:400,headers});
+    if (text.length>8000) return failure("INVALID_INPUT","Formulário inválido.",400);
     const body = JSON.parse(text);
     if (!body || typeof body.reference!=="string" || !/^[A-Za-z0-9_-]{1,80}$/.test(body.reference)
       || !Number.isSafeInteger(body.revision) || body.revision<0) throw new Error("INVALID_INPUT");
+    const hasExpected = body.expectedAmountCents !== undefined && body.expectedAmountCents !== null;
+    if (hasExpected && (!Number.isSafeInteger(body.expectedAmountCents) || body.expectedAmountCents < 1)) throw new Error("INVALID_INPUT");
+    const expectedAmountCents: number|undefined = hasExpected ? body.expectedAmountCents : undefined;
     if (body.action === "prepare") {
       const recipient = parseRecipient(body.recipient); if (!recipient) throw new Error("RECIPIENT_INVALID");
-      await prepareInvoice(body.reference,recipient,body.revision,identity!.username);
+      await prepareInvoice(body.reference,recipient,body.revision,identity!.username,expectedAmountCents);
     } else if (body.action === "authorize" && body.authorized === true && body.notIssuedElsewhere === true) {
-      await authorizeInvoice(body.reference,body.revision,identity!.username);
+      // Sem o valor confirmado não há emissão: a resposta leva o valor de agora para a tela mostrar e confirmar.
+      if (expectedAmountCents === undefined) throw new InvoiceAmountChangedError((await invoiceSource(body.reference)).amountCents);
+      await authorizeInvoice(body.reference,body.revision,identity!.username,expectedAmountCents);
     } else if (body.action === "check") {
       if(body.invoiceId!==undefined&&(typeof body.invoiceId!=="string"||!/^[0-9a-f-]{36}$/i.test(body.invoiceId)))throw new Error("INVALID_INPUT");
       const result=await checkInvoice(body.reference,identity!.username,body.invoiceId);
@@ -29,20 +60,9 @@ export async function POST(request: NextRequest) {
     else throw new Error("INVALID_INPUT");
     return NextResponse.json({ok:true},{headers});
   } catch (error) {
+    if (error instanceof InvoiceAmountChangedError)
+      return failure("AMOUNT_CHANGED",`O valor da nota mudou para ${money(error.amountCents)}. Confira e confirme de novo.`,409,{amountCents:error.amountCents});
     const code = error instanceof Error ? error.message : "";
-    const messages: Record<string,string> = {
-      CHECKOUT_REQUIRED:"A emissão só é permitida depois da data e do horário do check-out.",
-      RECIPIENT_INVALID:"Confira o CPF/CNPJ, o nome e o e-mail do tomador, ou deixe todos em branco.",
-      TOTAL_CHANGED:"Os dados da reserva mudaram. Revise e salve a preparação novamente.",
-      INVOICE_CHANGED:"Esta nota foi atualizada. Recarregue a página antes de continuar.",
-      INVOICE_LOCKED:"Esta nota já foi enviada e não pode ser alterada ou emitida novamente.",
-      CERTIFICATE_MISSING:"A emissão ainda não está habilitada no servidor.",
-      CERTIFICATE_SIGNING_FAILED:"Não foi possível validar o certificado no servidor. Nenhuma nota foi enviada.",
-      READBACK_PENDING:"A API ainda não confirmou a nota. Consulte novamente; não será feito outro envio.",
-      READBACK_UNAVAILABLE:"A SEFIN não respondeu à consulta. A nota não foi alterada; tente novamente em instantes.",
-      CANCELLATION_INVALID:"O evento recebido não confirmou um cancelamento válido desta nota. A emissão continua bloqueada; confira no portal e tente consultar novamente.",
-      FISCAL_TRANSPORT_FAILED:"Não foi possível conectar à SEFIN. Nenhuma nota foi emitida ou cancelada por esta consulta.",
-    };
-    return NextResponse.json({error:messages[code] ?? "Não foi possível concluir. Atualize a página e confira a situação da nota antes de tentar novamente."},{status:409,headers});
+    return failure(MESSAGES[code] ? code : "ISSUANCE_FAILED",MESSAGES[code] ?? FALLBACK,409);
   }
 }

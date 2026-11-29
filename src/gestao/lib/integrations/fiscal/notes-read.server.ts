@@ -1,16 +1,19 @@
 import "server-only";
 import { createClient } from "@supabase/supabase-js";
-import type { InvoiceSummary } from "./invoice";
+import { listUnpaidConsumptionBills } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
+import { consumptionAccountState, lodgingNoteExpectedCents, nfceProductionActive, type RoutingCharge } from "./consumption-note-routing";
+import { lodgingInvoiceDiffers, type InvoiceSummary } from "./invoice";
 import { listInvoices } from "./invoice.server";
 import { decryptAdnOriginal } from "./adn-payload.server";
+import { nfceIssuanceEnvironment } from "./nfce-config.server";
 import { unsealNfcePayload } from "./nfce/sealed-payload.server";
 import type { NfceSealedPayload } from "./nfce/types";
 import {
   DFE_DOCUMENT_COLUMNS, DFE_MIN_INTERVAL_MS, DFE_RUN_STALE_MS, FISCAL_COLLECTION_SOURCES, FISCAL_SOURCE_LABELS,
-  NFCE_DOCUMENT_COLUMNS, consumptionAccountNoteState, consumptionNoteState, dfeDocumentFromRow, lodgingNoteState,
+  NFCE_DOCUMENT_COLUMNS, consumptionNoteState, dfeDocumentFromRow, lodgingNoteState, lodgingNoteStateForStay,
   nfceDocumentFromRow,
   type ConsumptionCategory, type DfeDocumentKind, type DfeDocumentRow, type DfeDocumentSummary, type DfeRunStatus,
-  type DfeSituation, type DfeSource, type DfeSourceStatus, type FiscalCollectionSource, type NfceDocumentEvent,
+  type DfeSituation, type DfeSource, type DfeSourceStatus, type FiscalCollectionSource, type LodgingStayFacts, type NfceDocumentEvent,
   type NfceDocumentRow, type NfceDocumentRowWithPayload, type NfceDocumentStatus, type NfceDocumentSummary,
   type NfceEnvironment, type NoteState, type ProductMapEntry, type ProductMapRow, type ReservationNotesResult,
   type ReservationNotesSummary,
@@ -69,90 +72,158 @@ function nextDayStart(day: string): string {
 // ---------------------------------------------------------------------------------------------------------------
 
 type InvoiceStore = { available: boolean; invoices: Map<string, InvoiceSummary> };
-type ConsumptionRead = {
-  available: boolean;
-  /** reserva -> conta -> cobrança ativa e documentos */
-  accounts: Map<string, Map<string, { charge: boolean; documents: NfceDocumentSummary[] }>>;
+type ConsumptionAccountRead = {
+  /** Cobrança ATIVA de consumo importado desta conta na reserva. */
+  charge: RoutingCharge | null;
+  /** Notas de consumo da conta, de qualquer ambiente. */
+  documents: NfceDocumentSummary[];
+  /** Situação no aplicativo, só para conta ainda sem pagamento. */
+  accountStatus: "open" | "closed_pending_payment" | null;
+  hasConsumption: boolean;
 };
+type ConsumptionRead = {
+  /** Cobranças e notas lidas. */
+  available: boolean;
+  /** Contas sem pagamento lidas no aplicativo. */
+  unpaidAvailable: boolean;
+  /** reserva -> conta */
+  accounts: Map<string, Map<string, ConsumptionAccountRead>>;
+};
+type ChargeRow = { reservation_external_id: string; source_key: string; kind: string; source: string; status: string;
+  amount_cents: number | string; source_amount_cents: number | string | null; local_items: unknown[] | null };
 
-async function readConsumption(ids: readonly string[], environment: NfceEnvironment): Promise<ConsumptionRead> {
+async function readConsumption(ids: readonly string[]): Promise<ConsumptionRead> {
   const accounts: ConsumptionRead["accounts"] = new Map();
   const account = (reservation: string, id: string) => {
-    const byAccount = accounts.get(reservation) ?? new Map<string, { charge: boolean; documents: NfceDocumentSummary[] }>();
+    const byAccount = accounts.get(reservation) ?? new Map<string, ConsumptionAccountRead>();
     accounts.set(reservation, byAccount);
-    const entry = byAccount.get(id) ?? { charge: false, documents: [] };
+    const entry = byAccount.get(id) ?? { charge: null, documents: [], accountStatus: null, hasConsumption: false };
     byAccount.set(id, entry);
     return entry;
   };
-  try {
+  const stored = (async () => {
     const { db, property } = await context();
-    const pages = await Promise.all(chunks(ids, CHUNK).map(part => Promise.all([
-      db.from("stay_charges").select("reservation_external_id,source_key", { count: "exact" })
+    return Promise.all(chunks(ids, CHUNK).map(part => Promise.all([
+      db.from("stay_charges").select("reservation_external_id,source_key,kind,source,status,amount_cents,source_amount_cents,local_items", { count: "exact" })
         .eq("property_id", property).eq("status", "active").eq("kind", "consumption").eq("source", "consumption_api")
         .in("reservation_external_id", part),
+      // Todos os ambientes: só produção define o estado; nota de teste só acende hasTestNote.
       db.from("nfce_documents").select(NFCE_DOCUMENT_COLUMNS, { count: "exact" })
-        .eq("property_id", property).eq("environment", environment).in("reservation_external_id", part),
+        .eq("property_id", property).in("reservation_external_id", part),
     ])));
+  })().catch(() => null);
+  const [pages, unpaid] = await Promise.all([stored, listUnpaidConsumptionBills(ids).catch(() => ({ state: "unavailable" as const, issue: "database_error" }))]);
+  try {
+    if (!pages) throw new Error("FISCAL_UNAVAILABLE");
     for (const [charges, documents] of pages) {
       // Página cortada pelo limite do servidor não pode virar "sem consumo": a leitura inteira fica indisponível.
       if (charges.error || documents.error || !charges.data || !documents.data
         || charges.count !== charges.data.length || documents.count !== documents.data.length) throw new Error("FISCAL_UNAVAILABLE");
-      for (const row of charges.data as { reservation_external_id: string; source_key: string }[]) {
+      for (const row of charges.data as unknown as ChargeRow[]) {
         const match = CHARGE_ACCOUNT.exec(row.source_key);
-        if (match) account(row.reservation_external_id, match[1].toLowerCase()).charge = true;
+        if (match) account(row.reservation_external_id, match[1].toLowerCase()).charge = { kind: row.kind, source: row.source, status: row.status,
+          amountCents: Number(row.amount_cents), sourceAmountCents: row.source_amount_cents === null || row.source_amount_cents === undefined ? null : Number(row.source_amount_cents),
+          localItems: row.local_items ?? null, sourceKey: row.source_key };
       }
       for (const row of documents.data as unknown as NfceDocumentRow[]) {
         account(row.reservation_external_id, row.account_id.toLowerCase()).documents.push(nfceDocumentFromRow(row));
       }
     }
-    return { available: true, accounts };
+    if (unpaid.state === "ready") {
+      for (const bill of unpaid.bills) {
+        // Conta aberta e vazia (toda suíte tem uma) não é consumo: só entra se tiver item ou se a gestão já a conhece.
+        if (!bill.hasConsumption && !accounts.get(bill.staysReservationId)?.has(bill.accountId)) continue;
+        const entry = account(bill.staysReservationId, bill.accountId);
+        entry.accountStatus = bill.status;
+        entry.hasConsumption = bill.hasConsumption;
+      }
+    }
+    return { available: true, unpaidAvailable: unpaid.state === "ready", accounts };
   } catch {
-    return { available: false, accounts: new Map() };
+    return { available: false, unpaidAvailable: false, accounts: new Map() };
   }
 }
 
+export type ReservationNotesOptions = {
+  /** Passe quando a página já tiver chamado listInvoices para os mesmos ids. */
+  invoices?: InvoiceStore;
+  /**
+   * O que a página sabe de cada estadia (check-out, cancelada). Com isto, reserva futura, em andamento ou
+   * cancelada sem nota mostra "Não se aplica" em hospedagem, e não "Pendente".
+   */
+  stays?: ReadonlyMap<string, LodgingStayFacts>;
+  /**
+   * Total da estadia hoje (hospedagem + extras + todo o consumo ativo), por reserva. Com isto, a nota de
+   * hospedagem emitida com valor diferente do que a reserva cobra hoje vem com amountMismatch = true.
+   */
+  stayTotalCents?: ReadonlyMap<string, number>;
+};
+
 /**
- * Os dois selos (hospedagem e consumo) de cada reserva, em lote: a leitura de notas de hospedagem que já existia
- * mais uma consulta às cobranças de consumo importado e uma às NFC-e. Passe options.invoices quando a página já
- * tiver chamado listInvoices para os mesmos ids.
- * Consumo: "pendente" = há cobrança ativa de consumo importado sem NFC-e emitida; "não se aplica" = sem consumo.
+ * Os dois selos (hospedagem e consumo) de cada reserva, em lote: a leitura de notas de hospedagem que já existia,
+ * as cobranças de consumo importado, as notas de consumo e as contas ainda sem pagamento no aplicativo.
+ * O estado do consumo vem de consumptionAccountState (consumption-note-routing.ts), a MESMA regra do painel da
+ * reserva: só nota de produção conta; nota de teste só acende hasTestNote.
  */
-export async function listReservationNotes(externalIds: readonly string[], options: { invoices?: InvoiceStore } = {}): Promise<ReservationNotesResult> {
+export async function listReservationNotes(externalIds: readonly string[], options: ReservationNotesOptions = {}): Promise<ReservationNotesResult> {
   const ids = [...new Set(externalIds.filter(id => typeof id === "string" && id.length > 0 && id.length <= 120))];
-  const environment = nfceReadEnvironment();
+  const nfceProduction = nfceProductionActive();
+  const mode = { environment: "production" as const, nfceProduction, testMode: nfceIssuanceEnvironment() === "homologation" };
   const notes = new Map<string, ReservationNotesSummary>();
-  if (!ids.length) return { available: true, lodgingAvailable: true, consumptionAvailable: true, environment, notes };
+  if (!ids.length) return { available: true, lodgingAvailable: true, consumptionAvailable: true, ...mode, notes };
   const [invoiceStore, consumption] = await Promise.all([
     options.invoices ?? listInvoices(ids),
-    readConsumption(ids, environment),
+    readConsumption(ids),
   ]);
   for (const id of ids) {
     const invoice = invoiceStore.invoices.get(id);
-    const lodging: ReservationNotesSummary["lodging"] = !invoiceStore.available ? { state: "unavailable" }
-      : !invoice ? { state: "pending" }
-      : { state: lodgingNoteState(invoice.status), amountCents: Number(invoice.amount_cents), invoiceId: invoice.id, scope: invoice.scope,
-          ...(invoice.number ? { number: invoice.number } : {}) };
-    let consumptionNote: ReservationNotesSummary["consumption"] = { state: "unavailable", count: 0, issuedCount: 0, pendingCount: 0 };
+    const accounts = [...(consumption.accounts.get(id)?.entries() ?? [])];
+    const liveNfceAccountIds = new Set(accounts.filter(([, entry]) => entry.documents.some(document => document.environment === "production"
+      && (document.status === "issued" || document.status === "submitting" || document.status === "unknown"))).map(([accountId]) => accountId));
+    let lodging: ReservationNotesSummary["lodging"];
+    if (!invoiceStore.available) lodging = { state: "unavailable" };
+    else if (!invoice) lodging = lodgingNoteStateForStay("pending", options.stays?.get(id));
+    else {
+      const shown = lodgingNoteStateForStay(lodgingNoteState(invoice.status), options.stays?.get(id));
+      const stayTotal = options.stayTotalCents?.get(id);
+      const expected = typeof stayTotal === "number" && consumption.available
+        ? lodgingNoteExpectedCents(invoice.scope, stayTotal, accounts.flatMap(([, entry]) => entry.charge ? [entry.charge] : []), liveNfceAccountIds) : undefined;
+      lodging = { ...shown, status: invoice.status, amountCents: Number(invoice.amount_cents), invoiceId: invoice.id, scope: invoice.scope,
+        ...(invoice.number ? { number: invoice.number } : {}),
+        ...(expected !== undefined ? { expectedAmountCents: expected, amountMismatch: lodgingInvoiceDiffers(invoice, expected) } : {}) };
+    }
+    const empty = { count: 0, issuedCount: 0, pendingCount: 0, hasTestNote: false, includedInLodgingCount: 0, awaitingPaymentCount: 0 };
+    let consumptionNote: ReservationNotesSummary["consumption"] = { state: "unavailable", ...empty };
     if (consumption.available) {
-      const states: NoteState[] = [];
-      let issuedCents = 0;
-      for (const entry of consumption.accounts.get(id)?.values() ?? []) {
-        const state = consumptionAccountNoteState(entry.charge, entry.documents);
-        if (!state) continue;
-        states.push(state);
-        if (state === "issued") issuedCents += entry.documents.filter(document => document.status === "issued").reduce((sum, document) => sum + document.amountCents, 0);
-      }
+      const evaluated = accounts.map(([, entry]) => ({ entry, result: consumptionAccountState(
+        { charge: entry.charge, documents: entry.documents, accountStatus: entry.accountStatus, hasConsumption: entry.hasConsumption },
+        { nfceProduction, lodgingInvoice: invoice, liveNfceAccountIds }) }));
+      const counted = evaluated.filter(item => item.result.state !== null);
+      const states = counted.map(item => item.result.state as NoteState);
+      const issuedCents = counted.filter(item => item.result.state === "issued")
+        .reduce((sum, item) => sum + item.entry.documents.filter(document => document.environment === "production" && document.status === "issued")
+          .reduce((total, document) => total + document.amountCents, 0), 0);
       const issuedCount = states.filter(state => state === "issued").length;
+      // Sem saber da nota de hospedagem não dá para dizer se o consumo já saiu nela; sem ler o aplicativo não dá para
+      // dizer que não há conta aguardando pagamento. Na dúvida, "indisponível", nunca "pendente" ou "não se aplica".
+      const undecided = (nfceProduction && !invoiceStore.available && counted.some(item => item.result.route !== null))
+        || (!consumption.unpaidAvailable && !states.length);
+      const state = undecided ? "unavailable" : consumptionNoteState(states);
+      const detail = undecided ? undefined : counted.find(item => item.result.state === state && item.result.message)?.result.message ?? undefined;
       consumptionNote = {
-        state: consumptionNoteState(states), count: states.length, issuedCount,
-        pendingCount: states.filter(state => state === "pending" || state === "rejected" || state === "cancelled").length,
+        state, count: states.length, issuedCount,
+        pendingCount: states.filter(item => item === "pending" || item === "rejected" || item === "cancelled").length,
         ...(issuedCount ? { amountCents: issuedCents } : {}),
+        hasTestNote: evaluated.some(item => item.result.hasTestNote),
+        includedInLodgingCount: states.filter(item => item === "included_in_lodging").length,
+        awaitingPaymentCount: states.filter(item => item === "awaiting_payment").length,
+        ...(detail ? { detail } : {}),
       };
     }
     notes.set(id, { lodging, consumption: consumptionNote });
   }
-  return { available: invoiceStore.available && consumption.available, lodgingAvailable: invoiceStore.available,
-    consumptionAvailable: consumption.available, environment, notes };
+  const consumptionAvailable = consumption.available && consumption.unpaidAvailable;
+  return { available: invoiceStore.available && consumptionAvailable, lodgingAvailable: invoiceStore.available, consumptionAvailable, ...mode, notes };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
