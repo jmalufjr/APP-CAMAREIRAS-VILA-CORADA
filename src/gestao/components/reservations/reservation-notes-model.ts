@@ -13,7 +13,7 @@
  *     lodging: {
  *       state: NoteState,                       // obrigatório; sem ele o cartão fica "indisponível". Estado que a tela
  *                                               //   ainda não conhece é mantido e aparece com rótulo neutro, sem ação
- *       invoice?: { id, status, revision, number, amountCents, scope } | null,   // linha de reservation_invoices
+ *       invoice?: { id, status, revision, number, amountCents, scope, issuedAt? } | null,   // linha de reservation_invoices
  *                                               //   (os mesmos campos também são aceitos soltos: invoiceId, status, revision...)
  *       amountCents?: number | null,            // valor emitido ou, antes disso, o valor que SERÁ emitido (regra D4)
  *       breakdown?: { lodgingCents, extrasCents, consumptionCents, combined } | null,   // o que compõe amountCents; só é
@@ -145,6 +145,8 @@ export type LodgingNotePanel = {
   number: string | null;
   /** Valor da nota emitida ou, antes disso, o valor que será emitido. */
   amountCents: number | null;
+  /** Data e hora da emissão, quando a rota informar. */
+  issuedAt?: string | null;
   /** O que compõe amountCents (hospedagem, extras e consumo dentro da nota); null quando a rota não informou ou as partes não somam o valor. */
   breakdown?: LodgingBreakdown | null;
   /** Valor gravado na linha da nota (rascunho ou nota enviada); null quando ainda não existe ou a rota não informou. */
@@ -361,7 +363,7 @@ function lodging(raw: unknown): LodgingNotePanel {
     state, status: oneOf(field("status"), INVOICE_STATES),
     invoiceId: typeof id === "string" && UUID.test(id) ? id.toLowerCase() : null,
     revision: revision !== null && revision >= 0 ? revision : 0,
-    number: text(field("number"), 20), amountCents, breakdown: lodgingBreakdown(source.breakdown, amountCents),
+    number: text(field("number"), 20), amountCents, issuedAt: text(field("issuedAt"), 40), breakdown: lodgingBreakdown(source.breakdown, amountCents),
     invoiceAmountCents: cents(invoice?.amountCents),
     scope: oneOf(field("scope"), ["total", "lodging_only"] as const), consumptionOutsideCents: cents(source.consumptionOutsideCents),
     includesConsumption: typeof source.includesConsumption === "boolean" ? source.includesConsumption : null,
@@ -540,14 +542,17 @@ export function lodgingContentsText(lodging: Pick<LodgingNotePanel, "scope" | "i
   const carried = lodging.includesConsumption === true || inside > 0
     ? ` Também entra aqui o consumo da reserva que não tem nota de consumo própria${inside > 0 ? ` (${formatCents(inside)})` : ""}, como o lançado à mão.` : "";
   const outside = outsideCents > 0
-    ? ` O consumo do bar e do frigobar do aplicativo (${formatCents(outsideCents)}) fica fora desta nota e sai na nota de consumo, ao lado.` : "";
+    ? ` O consumo do bar e do frigobar do aplicativo (${formatCents(outsideCents)}) fica fora desta nota e sai na nota de consumo.` : "";
   return `${LODGING_NOTE_CONTENTS}.${carried}${outside}`;
 }
 
-/** A frase única da confirmação: o que vai ser enviado, por quanto e para quem. */
+/**
+ * A frase única da confirmação: o que vai ser enviado, por quanto e para quem. Quem recebe vem pronto em target:
+ * "Fulano (CNPJ 00.000.000/0000-00)", "CPF 000.000.000-00" ou "sem identificação".
+ */
 export function issueConfirmationSentence(input: { amountCents: number | null; target: string; test?: boolean }): string {
   const amount = typeof input.amountCents === "number" ? `de ${formatCents(input.amountCents)}` : "";
-  const target = input.target === UNIDENTIFIED_RECIPIENT ? `, ${UNIDENTIFIED_RECIPIENT}` : ` para ${input.target}`;
+  const target = input.target.startsWith("sem identificação") ? `, ${input.target}` : ` para ${input.target}`;
   return (input.test
     ? `Você vai emitir uma nota de teste ${amount}${target}. Ela não tem valor fiscal.`
     : `Você vai emitir uma nota fiscal de verdade ${amount}${target}.`).replace(/ +,/g, ",").replace(/ {2,}/g, " ");
@@ -556,6 +561,36 @@ export function issueConfirmationSentence(input: { amountCents: number | null; t
 export function amountChangedMessage(amountCents: number | null): string {
   return typeof amountCents === "number" ? `O valor da nota mudou para ${formatCents(amountCents)}. Confira e confirme de novo.`
     : "O valor da nota mudou. Confira e confirme de novo.";
+}
+
+/**
+ * Detalhamento do cartão da nota de consumo, no mesmo formato do da nota de hospedagem: "Itens (2)", a taxa de
+ * serviço (fora da nota ou incluída nela) e "Valor da nota". Com a nota já enviada, o valor é o da nota; antes
+ * disso, o da prévia. Lista vazia quando não há prévia nem nota.
+ */
+export function consumptionAmountLines(preview: NotePreview | null | undefined,
+  note?: Pick<NoteDocument, "amountCents" | "serviceFeeCents" | "serviceFeeMode"> | null): NoteAmountLine[] {
+  const source = note && note.amountCents !== null ? note : preview ?? null;
+  const amountCents = source?.amountCents ?? null;
+  if (!source || amountCents === null) return [];
+  const fee = serviceFeeLine(source.serviceFeeCents, source.serviceFeeMode);
+  // Os itens só entram quando fecham com o valor mostrado: conta que mudou depois da nota não é misturada com ela.
+  const includedFee = source.serviceFeeMode === "voutro" ? source.serviceFeeCents : 0;
+  const items = preview && preview.items.length && preview.productsCents + includedFee === amountCents
+    ? [{ label: `Itens (${preview.items.length})`, value: formatCents(preview.productsCents) }] : [];
+  return [...items, ...(fee ? [fee] : []), { label: "Valor da nota", value: formatCents(amountCents), total: true }];
+}
+
+export type NoteFact = { label: string; value: string; /** Número longo: letra de máquina. */ code?: boolean };
+/** Identificação de uma nota já emitida (ou cancelada): número, data e hora e protocolo, quando houver. */
+export function issuedNoteFacts(input: { prefix: "NFS-e" | "NFC-e"; number: string | number | null | undefined; issuedAt?: string | null; protocol?: string | null }): NoteFact[] {
+  const number = input.number === null || input.number === undefined || input.number === "" ? null : String(input.number);
+  const issued = formatDateTime(input.issuedAt);
+  return [
+    ...(number ? [{ label: "Número", value: `${input.prefix} ${number}` }] : []),
+    ...(issued ? [{ label: "Emitida em", value: issued }] : []),
+    ...(input.protocol ? [{ label: "Protocolo", value: input.protocol, code: true }] : []),
+  ];
 }
 
 /** Linha da taxa de serviço na prévia: fora da nota (padrão) ou somada a ela. Sem taxa, não há linha. */

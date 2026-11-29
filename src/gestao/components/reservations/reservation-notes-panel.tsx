@@ -10,7 +10,10 @@ import { clearReservationMapCache } from "@/gestao/lib/reservations/reservation-
 import { gestaoPath } from "@/gestao/lib/base-path";
 import { loadReservationNotes, notesLoadMessage, postFiscal } from "@/gestao/components/fiscal/note-issue-client";
 import { NoteIssueDialog, type NoteIssueOutcome } from "@/gestao/components/fiscal/note-issue-dialog";
-import { IssueConfirmation, NoteBlockList, NoteFeedbackLine as Feedback, NoteItemsTable, NoteStateBadge } from "@/gestao/components/fiscal/note-pieces";
+import {
+  IssueConfirmation, NoteBlockList, NoteFeedbackLine as Feedback, NoteIcon, NoteItemsTable, NoteLines, NoteStateBadge,
+} from "@/gestao/components/fiscal/note-pieces";
+import { noteTargetLabel } from "@/gestao/components/fiscal/note-recipient";
 import {
   INCLUDED_IN_LODGING_STATE, TEST_NOTE_STATE, lodgingNoteDiffers, noteStateDescription, shownNoteState, testNoteContext,
   type LodgingExpectedAmounts, type ShownNoteState,
@@ -18,10 +21,10 @@ import {
 import { ReservationInvoicePdf } from "./reservation-invoice-pdf";
 import {
   CANCEL_REASON_MAX, CANCEL_REASON_MIN, COVERED_BY_LODGING_MESSAGE, OFFICIAL_NOTE_LABEL, TEST_NOTE_WARNING, UNREAD_FEEDBACK,
-  accountActionFeedback, accountStateNotes, courtesyLines, cancelReasonError, cleanCancelReason, consumptionAccountActions, consumptionContentsHint, consumptionCoveredByLodging, feedbackForState,
-  formatCents, formatDateTime, isOfficialConsumptionNote, isOfficialLodgingNote, isOpenNoteState, isTestEnvironment, issuedAccountWarnings, lodgingActions, lodgingBlocks,
-  lodgingBreakdownLines, lodgingContentsText, lodgingXmlHref, notesIntroText, previewBlocks, recipientLabel, sefazAuthorizationText, testOnlyIssue,
-  type ConsumptionAccountPanel, type LodgingNotePanel, type NoteFeedback, type ReservationNotesPanelData,
+  accountActionFeedback, accountStateNotes, courtesyLines, cancelReasonError, cleanCancelReason, consumptionAccountActions, consumptionAmountLines, consumptionContentsHint, consumptionCoveredByLodging,
+  feedbackForState, formatCents, formatDateTime, isOfficialConsumptionNote, isOfficialLodgingNote, isOpenNoteState, isTestEnvironment, issuedAccountWarnings, issuedNoteFacts,
+  lodgingActions, lodgingBlocks, lodgingBreakdownLines, lodgingContentsText, lodgingXmlHref, notesIntroText, previewBlocks, testOnlyIssue,
+  type ConsumptionAccountPanel, type LodgingNotePanel, type NoteAmountLine, type NoteFact, type NoteFeedback, type ReservationNotesPanelData,
 } from "./reservation-notes-model";
 import ledger from "./reservation-ledger.module.css";
 import styles from "./reservation-notes-panel.module.css";
@@ -29,7 +32,23 @@ import styles from "./reservation-notes-panel.module.css";
 // As peças abaixo moram em components/fiscal (são as mesmas da confirmação compartilhada com a área fiscal).
 export { IssueConfirmation, NoteBlockList, NoteItemsTable, NoteStateBadge };
 
+/**
+ * Painel "Notas fiscais" da reserva: dois cartões irmãos (hospedagem e consumo) com a MESMA estrutura, de cima
+ * para baixo: cabeçalho (tipo + situação), valor em destaque, detalhamento em linhas, quem recebe a nota,
+ * identificação da nota emitida, avisos, "Detalhes" e a barra de ações no rodapé.
+ *
+ * A barra de ações tem sempre a mesma ordem: [Emitir nota] [Ver PDF] [Baixar XML] e, separado à direita,
+ * [Cancelar nota] (com confirmação). "Consultar resultado" fica dentro de "Detalhes"; só ganha destaque, fora
+ * dela, quando a nota está "Aguardando resposta".
+ */
+
 const sentenceCase = (value: string) => value.charAt(0).toLocaleUpperCase("pt-BR") + value.slice(1);
+/** Frase curta ao lado do botão de emitir: clicar abre a conferência, não envia nada. */
+export const ISSUE_HINT = "Você confere o valor e quem recebe antes de enviar.";
+/** Barra de ações de uma nota enviada e ainda sem resposta: a consulta está em destaque, logo acima. */
+const AWAITING_BAR_NOTE = "Aguardando a resposta da nota.";
+/** Quem recebe a nota, enquanto ela não foi emitida e ninguém foi informado. */
+const RECIPIENT_TO_CHOOSE = { value: "A definir ao emitir", note: "CPF ou CNPJ é opcional." };
 
 /** Nota de verdade já emitida: em verde, para ninguém ficar em dúvida se ela vale. */
 function OfficialNote() {
@@ -37,7 +56,60 @@ function OfficialNote() {
 }
 
 function TestWarning() {
-  return <p className={styles.testWarning} role="note"><strong>{TEST_NOTE_WARNING}.</strong> Este sistema está no ambiente de teste das notas de consumo: o que for emitido aqui serve só para conferência.</p>;
+  return <p className={styles.testWarning} role="note"><strong>{TEST_NOTE_WARNING}.</strong> Ambiente de teste: o que for emitido aqui serve só para conferência.</p>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Blocos que os dois cartões usam, na mesma ordem
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Valor em destaque. */
+function AmountBlock({ label, value, note }: { label: string; value: string; note?: string | null }) {
+  return <div className={styles.amountBlock}><span>{label}</span><strong>{value}</strong>{note ? <small>{note}</small> : null}</div>;
+}
+
+/** Detalhamento em linhas. Só o total, sozinho, não é desenhado: o valor já está em destaque logo acima. */
+function BreakdownLines({ lines }: { lines: readonly NoteAmountLine[] }) {
+  return lines.some(line => !line.total) ? <NoteLines lines={lines}/> : null;
+}
+
+function RecipientBlock({ value, note }: { value: string; note?: string | null }) {
+  return <div className={styles.recipient}><span>Quem recebe a nota</span><strong>{value}</strong>{note ? <small>{note}</small> : null}</div>;
+}
+
+/** Identificação da nota emitida: número, data e hora, protocolo e, na nota de verdade, o aviso de que ela vale. */
+function IssuedIdentity({ facts, official, cancelled = false }: { facts: readonly NoteFact[]; official: boolean; /** Os dados são de uma nota cancelada. */ cancelled?: boolean }) {
+  if (!facts.length && !official) return null;
+  return <div className={styles.identity} data-official={official ? "true" : undefined}>
+    {official ? <OfficialNote/> : null}
+    {cancelled && !official ? <p className={styles.identityTitle}>Nota cancelada</p> : null}
+    {facts.length ? <dl className={styles.idFacts}>{facts.map(fact =>
+      <div key={fact.label}><dt>{fact.label}</dt><dd className={fact.code ? styles.code : undefined}>{fact.value}</dd></div>)}</dl> : null}
+  </div>;
+}
+
+/** Nota enviada e ainda sem resposta: é o único caso em que "Consultar resultado" aparece em destaque. */
+function AwaitingAnswer({ busy, onQuery }: { busy: boolean; onQuery: () => void }) {
+  return <div className={styles.awaiting} role="note">
+    <p><strong>A nota foi enviada.</strong> A resposta ainda não chegou; não é preciso enviar de novo.</p>
+    <button type="button" className={styles.button} disabled={busy} aria-busy={busy} onClick={onQuery}>
+      <NoteIcon name="refresh"/>{busy ? "Consultando…" : "Consultar resultado"}</button>
+  </div>;
+}
+
+/**
+ * Barra de ações do rodapé do cartão, sempre na mesma ordem: emitir, PDF, XML e, separado à direita, cancelar.
+ * Sem nenhuma ação, diz isso em uma frase curta, para os dois cartões terminarem do mesmo jeito.
+ */
+function ActionBar({ children, cancel, empty, emptyNote = "Nenhuma ação para esta nota agora." }: {
+  children?: ReactNode; cancel?: ReactNode; /** Não há nenhuma ação a mostrar. */ empty: boolean; /** O que dizer quando não há ação. */ emptyNote?: string;
+}) {
+  return <footer className={styles.actionBar}>
+    {empty ? <p className={styles.barNote}>{emptyNote}</p> : <>
+      <div className={styles.barMain}>{children}</div>
+      {cancel ? <div className={styles.barEnd}>{cancel}</div> : null}
+    </>}
+  </footer>;
 }
 
 function ConfirmDialog({ open, title, confirmLabel, busyLabel, busy, disabled = false, danger = false, onConfirm, onClose, children }: {
@@ -66,7 +138,7 @@ function ConfirmDialog({ open, title, confirmLabel, busyLabel, busy, disabled = 
   </dialog>;
 }
 
-function XmlDownload({ href, fileName, label = "Baixar XML" }: { href: string; fileName: string; label?: string }) {
+function XmlDownload({ href, fileName, label = "Baixar XML", quiet = false }: { href: string; fileName: string; label?: string; /** Dentro de "Detalhes". */ quiet?: boolean }) {
   const [state, setState] = useState<"idle" | "loading" | "error" | "denied">("idle");
   async function download() {
     if (state === "loading") return;
@@ -89,8 +161,8 @@ function XmlDownload({ href, fileName, label = "Baixar XML" }: { href: string; f
     }
   }
   return <>
-    <button type="button" className={styles.secondary} onClick={() => void download()} disabled={state === "loading"} aria-busy={state === "loading"}>
-      {state === "loading" ? "Baixando…" : label}</button>
+    <button type="button" className={quiet ? styles.ghost : styles.secondary} onClick={() => void download()} disabled={state === "loading"} aria-busy={state === "loading"}>
+      <NoteIcon name="download"/>{state === "loading" ? "Baixando…" : label}</button>
     {state === "error" ? <span className={styles.inlineError} role="alert">Não foi possível baixar o XML agora. Isso não altera a nota.</span> : null}
     {state === "denied" ? <span className={styles.inlineError} role="alert">Seu acesso não permite baixar o XML. Peça a um administrador.</span> : null}
   </>;
@@ -98,7 +170,17 @@ function XmlDownload({ href, fileName, label = "Baixar XML" }: { href: string; f
 
 type CardShell = { busy: boolean; feedback?: NoteFeedback | null };
 
-/// ---- Hospedagem (NFS-e) ----
+// ---------------------------------------------------------------------------------------------------------------
+// Hospedagem (NFS-e)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** O que a pessoa lê antes de conferir o cancelamento: a nota de hospedagem é cancelada no portal, não aqui. */
+export function LodgingCancelContent({ number }: { number: string | null }) {
+  return <>
+    <p className={styles.confirmSentence}>A nota de hospedagem{number ? ` NFS-e ${number}` : ""} é cancelada no portal nacional da nota de serviço.</p>
+    <p className={styles.hint}>Depois de cancelar lá, confirme aqui para liberar uma nova emissão. Este botão só consulta: não cancela nem emite nada.</p>
+  </>;
+}
 
 export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy, feedback, expected, onIssue, onCheck }: CardShell & {
   lodging: LodgingNotePanel; canWrite: boolean; checkoutPassed: boolean;
@@ -109,6 +191,7 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
   /** Abre a confirmação de emissão. */ onIssue: () => void; onCheck: () => Promise<void>;
 }) {
   const fieldId = useId();
+  const [cancelling, setCancelling] = useState(false);
   const blocks = lodgingBlocks(lodging, checkoutPassed);
   const actions = lodgingActions(lodging, canWrite, blocks.length > 0);
   // O mesmo estado do selo do topo, da lista e do mapa.
@@ -123,68 +206,91 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
   const differs = lodging.status === "issued" && lodgingNoteDiffers({ state: "issued", amountCents: issuedCents, scope: lodging.scope }, expected);
   const currentCents = lodging.scope === "lodging_only" ? expected?.lodgingOnlyCents : expected?.totalCents;
   const explained = lodging.blocks.map(entry => entry.message);
-  // "Hospedagem R$ X" e "Extras R$ Y" antes do valor da nota, quando a rota trouxe a composição.
-  const parts = lodgingBreakdownLines(lodging.breakdown, lodging.amountCents).filter(line => !line.total);
-  return <article className={styles.card} aria-labelledby={`${fieldId}-title`} aria-busy={busy}>
+  const sent = lodging.status === "issued" || lodging.status === "cancelled";
+  const identified = !!lodging.recipient?.document && !!lodging.recipient.name;
+  const recipient = identified ? { value: sentenceCase(noteTargetLabel(lodging.recipient!.document, lodging.recipient!.name)), note: null }
+    : open ? RECIPIENT_TO_CHOOSE : { value: lodging.recipient ? "Sem identificação" : "Não informado", note: null };
+  const showPdf = actions.files && !!lodging.invoiceId;
+  const showXml = actions.files && !!xmlHref;
+  const cancelXmlHref = showXml && lodging.status === "cancelled" ? `${xmlHref}${xmlHref!.includes("?") ? "&" : "?"}tipo=cancelamento` : null;
+
+  async function confirmCancel() {
+    await onCheck();
+    setCancelling(false);
+  }
+
+  return <article className={styles.card} data-kind="lodging" aria-labelledby={`${fieldId}-title`} aria-busy={busy}>
     <header className={styles.cardHeader}>
       <div><p className={styles.eyebrow}>Hospedagem</p><h3 id={`${fieldId}-title`}>{NOTE_KIND_DOCUMENT_LABELS.lodging}</h3></div>
-      <NoteStateBadge kind="lodging" state={shown}/>
+      <NoteStateBadge kind="lodging" state={shown} large/>
     </header>
-    <dl className={styles.facts}>
-      {parts.map(line => <div key={line.label}><dt>{line.label}</dt><dd>{line.value}</dd></div>)}
-      <div><dt>Valor da nota</dt><dd>{formatCents(lodging.amountCents, shown === "not_applicable" ? "—" : "A conferir")}</dd></div>
-      <div><dt>Quem recebe a nota</dt><dd>{lodging.recipient ? sentenceCase(recipientLabel(lodging.recipient)) : "Não informado"}</dd></div>
-      {lodging.number && (lodging.status === "issued" || lodging.status === "cancelled") ? <div><dt>Número</dt><dd>NFS-e {lodging.number}</dd></div> : null}
-    </dl>
-    {isOfficialLodgingNote(lodging) ? <OfficialNote/> : null}
-    <p className={styles.hint}>{lodgingContentsText(lodging)}</p>
+    <div className={styles.sheet}>
+      {/* A mesma linha que, no cartão de consumo, traz o nome da conta: os dois cartões ficam alinhados. */}
+      <header className={styles.sheetHeader}><h4>{lodging.scope === "total" ? "Diárias, extras e consumo" : "Diárias e extras"}</h4></header>
+      <AmountBlock label="Valor da nota" value={formatCents(lodging.amountCents, shown === "not_applicable" ? "—" : "A conferir")}/>
+      <BreakdownLines lines={lodgingBreakdownLines(lodging.breakdown, lodging.amountCents)}/>
+      <RecipientBlock value={recipient.value} note={recipient.note}/>
+      <IssuedIdentity official={isOfficialLodgingNote(lodging)} cancelled={lodging.status === "cancelled"}
+        facts={sent ? issuedNoteFacts({ prefix: "NFS-e", number: lodging.number, issuedAt: lodging.issuedAt }) : []}/>
+      <p className={styles.caption}>{lodgingContentsText(lodging)}</p>
 
-    {differs ? <p className={styles.notice} role="note"><strong>Confira a diferença de valor.</strong> Esta nota foi emitida por {formatCents(issuedCents)}, mas a reserva hoje daria uma nota de {formatCents(currentCents)}.
-      {" "}A nota emitida não muda sozinha: confira com a contabilidade se é preciso cancelar no portal e emitir de novo.</p> : null}
-    {lodging.state === "unavailable" ? <p className={styles.notice}>{noteStateDescription("lodging", "unavailable")}. Isso não quer dizer que a nota não existe.</p> : null}
-    {lodging.state === "not_applicable" ? <p className={styles.hint}>{explained.length ? explained.join(" ") : `${noteStateDescription("lodging", "not_applicable")}.`}</p> : null}
-    {nothingToIssue ? <p className={styles.hint}>{stage === "canceled" ? "Reserva cancelada: não há nota de hospedagem a emitir." : `${noteStateDescription("lodging", "not_applicable")}.`}</p> : null}
-    {lodging.state === "rejected" ? <p className={styles.notice}>A última tentativa foi recusada e a nota não chegou a ser emitida. Revise quem recebe a nota e emita de novo.</p> : null}
-    {lodging.state === "cancelled" ? <p className={styles.notice}>Esta nota foi cancelada e continua guardada no histórico. Se precisar, emita uma nova.</p> : null}
-    {lodging.state === "processing" ? <p className={styles.notice}>A nota foi enviada e a resposta ainda não chegou. Consulte o resultado; não é preciso enviar de novo.</p> : null}
-    {!open && !nothingToIssue && !["issued", "unavailable", "not_applicable", "processing"].includes(lodging.state)
-      ? <p className={styles.hint}>{explained.length ? explained.join(" ") : `${noteStateDescription("lodging", lodging.state)}.`}</p> : null}
+      {differs ? <p className={styles.notice} role="note"><strong>Confira a diferença de valor.</strong> Esta nota foi emitida por {formatCents(issuedCents)}, mas a reserva hoje daria uma nota de {formatCents(currentCents)}.
+        {" "}A nota emitida não muda sozinha: confira com a contabilidade se é preciso cancelar no portal e emitir de novo.</p> : null}
+      {lodging.state === "unavailable" ? <p className={styles.notice}>{noteStateDescription("lodging", "unavailable")}. Isso não quer dizer que a nota não existe.</p> : null}
+      {lodging.state === "not_applicable" ? <p className={styles.hint}>{explained.length ? explained.join(" ") : `${noteStateDescription("lodging", "not_applicable")}.`}</p> : null}
+      {nothingToIssue ? <p className={styles.hint}>{stage === "canceled" ? "Reserva cancelada: não há nota de hospedagem a emitir." : `${noteStateDescription("lodging", "not_applicable")}.`}</p> : null}
+      {lodging.state === "rejected" ? <p className={styles.notice}>A última tentativa foi recusada e a nota não chegou a ser emitida. Revise quem recebe a nota e emita de novo.</p> : null}
+      {lodging.state === "cancelled" ? <p className={styles.notice}>Esta nota foi cancelada e continua guardada no histórico. Se precisar, emita uma nova.</p> : null}
+      {actions.query ? <AwaitingAnswer busy={busy} onQuery={() => void onCheck()}/> : null}
+      {lodging.state === "processing" && !actions.query ? <p className={styles.notice}>A nota foi enviada e a resposta ainda não chegou. Não é preciso enviar de novo.</p> : null}
+      {!open && !nothingToIssue && !["issued", "unavailable", "not_applicable", "processing"].includes(lodging.state)
+        ? <p className={styles.hint}>{explained.length ? explained.join(" ") : `${noteStateDescription("lodging", lodging.state)}.`}</p> : null}
 
-    {canPrepare ? <NoteBlockList blocks={blocks}/> : null}
-    {canPrepare && !blocks.length && !actions.issue ? <p className={styles.notice}>Não foi possível calcular o valor desta nota agora. Atualize para tentar de novo; nada foi enviado.</p> : null}
-    {!canWrite && open ? <p className={styles.hint}>Seu acesso permite consultar. Emitir a nota exige um administrador.</p> : null}
+      {canPrepare ? <NoteBlockList blocks={blocks}/> : null}
+      {canPrepare && !blocks.length && !actions.issue ? <p className={styles.notice}>Não foi possível calcular o valor desta nota agora. Atualize para tentar de novo; nada foi enviado.</p> : null}
+      {!canWrite && open ? <p className={styles.hint}>Seu acesso permite consultar. Emitir a nota exige um administrador.</p> : null}
+      <Feedback value={feedback}/>
 
-    <div className={styles.actions}>
-      {canPrepare ? <button type="button" className={styles.button} disabled={busy || !actions.issue} onClick={onIssue}>
-        {lodging.state === "cancelled" ? "Emitir nova nota" : "Emitir nota"}</button> : null}
-      {actions.query ? <button type="button" className={styles.button} disabled={busy} aria-busy={busy} onClick={() => void onCheck()}>
-        {busy ? "Consultando…" : "Consultar resultado"}</button> : null}
-      {actions.files && lodging.invoiceId ? <ReservationInvoicePdf id={lodging.invoiceId} number={lodging.number} cancelled={lodging.status === "cancelled"}
-        label={lodging.status === "cancelled" ? "Ver PDF da nota cancelada" : "Ver PDF"} quiet={lodging.status === "cancelled"}/> : null}
-      {actions.files && xmlHref ? <XmlDownload href={xmlHref} fileName={`nfse-${lodging.number ?? "hospedagem"}.xml`}/> : null}
-      {actions.files && xmlHref && lodging.status === "cancelled" ? <XmlDownload href={`${xmlHref}${xmlHref.includes("?") ? "&" : "?"}tipo=cancelamento`}
-        fileName={`nfse-${lodging.number ?? "hospedagem"}-cancelamento.xml`} label="Baixar XML do cancelamento"/> : null}
+      {lodging.description || lodging.manageHref || cancelXmlHref ? <details className={styles.details}><summary>Detalhes</summary>
+        <div className={styles.detailsBody}>
+          {lodging.description ? <p className={styles.hint}>Texto do serviço na nota: {lodging.description}</p> : null}
+          {cancelXmlHref ? <div className={styles.detailsActions}><XmlDownload quiet href={cancelXmlHref}
+            fileName={`nfse-${lodging.number ?? "hospedagem"}-cancelamento.xml`} label="Baixar XML do cancelamento"/></div> : null}
+          {lodging.manageHref ? <p className={styles.hint}><Link className={styles.textLink} href={lodging.manageHref}>Ver esta nota na área fiscal <span aria-hidden="true">→</span></Link></p> : null}
+        </div>
+      </details> : null}
+
+      {canPrepare && actions.issue ? <p className={styles.barHint}>{ISSUE_HINT}</p> : null}
+      <ActionBar empty={!canPrepare && !showPdf && !showXml && !actions.cancel} emptyNote={actions.query ? AWAITING_BAR_NOTE : undefined}
+        cancel={actions.cancel ? <button type="button" className={styles.dangerQuiet} disabled={busy} onClick={() => setCancelling(true)}>Cancelar nota</button> : null}>
+        {canPrepare ? <button type="button" className={styles.button} disabled={busy || !actions.issue} onClick={onIssue}>
+          {lodging.state === "cancelled" ? "Emitir nova nota" : "Emitir nota"}</button> : null}
+        {showPdf ? <ReservationInvoicePdf id={lodging.invoiceId!} number={lodging.number} cancelled={lodging.status === "cancelled"} label="Ver PDF" triggerClassName={styles.secondary}/> : null}
+        {showXml ? <XmlDownload href={xmlHref!} fileName={`nfse-${lodging.number ?? "hospedagem"}.xml`}/> : null}
+      </ActionBar>
     </div>
-    {canPrepare && actions.issue ? <p className={styles.hint}>Ao clicar, você confere o valor e escolhe quem recebe a nota antes de enviar.</p> : null}
-    {lodging.status === "issued" ? <div className={styles.cancelBox}>
-      <strong>Precisa cancelar?</strong>
-      <p className={styles.hint}>A nota de hospedagem é cancelada no portal nacional da nota de serviço. Depois de cancelar lá, confirme aqui para liberar uma nova emissão. Este botão só consulta: não cancela nem emite nada.</p>
-      {actions.cancel ? <button type="button" className={styles.secondary} disabled={busy} aria-busy={busy} onClick={() => void onCheck()}>
-        {busy ? "Consultando…" : "Já cancelei no portal — conferir"}</button> : null}
-    </div> : null}
-    <Feedback value={feedback}/>
-    {lodging.description || lodging.manageHref ? <details className={styles.details}><summary>Detalhes</summary>
-      {lodging.description ? <p className={styles.hint}>Texto do serviço na nota: {lodging.description}</p> : null}
-      {lodging.manageHref ? <p className={styles.hint}><Link className={styles.textLink} href={lodging.manageHref}>Ver esta nota na área fiscal <span aria-hidden="true">→</span></Link></p> : null}
-    </details> : null}
+
+    <ConfirmDialog open={cancelling} title="Cancelar nota de hospedagem" confirmLabel="Já cancelei no portal — conferir" busyLabel="Consultando…" busy={busy}
+      onClose={() => setCancelling(false)} onConfirm={() => void confirmCancel()}>
+      <LodgingCancelContent number={lodging.number}/>
+    </ConfirmDialog>
   </article>;
 }
 
-// ---- Consumo (NFC-e) ----
+// ---------------------------------------------------------------------------------------------------------------
+// Consumo (NFC-e)
+// ---------------------------------------------------------------------------------------------------------------
 
-export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback, covered = false, onIssue, onQuery, onCancel }: CardShell & {
+/** O que a pessoa lê antes de cancelar a nota de consumo: o cancelamento é definitivo. */
+export function ConsumptionCancelSentence({ number, amountCents }: { number: string | null; amountCents: number | null | undefined }) {
+  return <p className={styles.confirmSentence}>Você vai cancelar a NFC-e {number ?? ""} de {formatCents(amountCents)}. O cancelamento é definitivo e fica registrado na SEFAZ.</p>;
+}
+
+export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback, covered = false, single = false, caption, onIssue, onQuery, onCancel }: CardShell & {
   account: ConsumptionAccountPanel; canWrite: boolean; test: boolean;
   /** A nota de hospedagem já levou o consumo desta reserva: nada de nota de consumo nova. */ covered?: boolean;
+  /** Única conta da reserva: a situação já está no cabeçalho do cartão. */ single?: boolean;
+  /** Frase do que entra na nota (uma vez por cartão). */ caption?: string | null;
   /** Abre a confirmação de emissão desta conta. */ onIssue: () => void; onQuery: (documentId: string) => Promise<void>;
   onCancel: (documentId: string, reason: string) => Promise<boolean>;
 }) {
@@ -206,7 +312,16 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
   const stateNotes = accountStateNotes(account);
   // Nota de verdade (produção) emitida: vale, e mostra a autorização da SEFAZ quando a rota trouxe.
   const official = !testNote && isOfficialConsumptionNote(note);
-  const authorization = official ? sefazAuthorizationText(note) : null;
+  const sent = !!note && (note.status === "issued" || note.status === "cancelled");
+  const production = note?.environment === "production";
+  const facts = sent ? issuedNoteFacts({ prefix: "NFC-e", number, issuedAt: production ? note.issuedAt : null, protocol: production ? note.protocol : null }) : [];
+  const paid = preview?.paymentLabel ? `Pago com ${preview.paymentLabel}${formatDateTime(preview.paidAt) ? ` · ${formatDateTime(preview.paidAt)}` : ""}` : null;
+  const recipient = note && !openState ? { value: note.consumerIdentified ? "Com CPF ou CNPJ na nota" : "Sem identificação", note: null }
+    : canStart ? RECIPIENT_TO_CHOOSE : { value: "Sem identificação", note: null };
+  const awaiting = account.state === "processing" && actions.query && !!note;
+  const queryInDetails = actions.query && !!note && !awaiting;
+  const showFiles = actions.files && !!note;
+  const cancelXml = showFiles && note.status === "cancelled" && canWrite;
 
   async function confirmCancel() {
     if (!note || reasonError) return;
@@ -215,30 +330,29 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
     setCancelling(false);
   }
 
-  return <section className={styles.account} aria-labelledby={`${fieldId}-title`} aria-busy={busy}>
-    <header className={styles.accountHeader}>
+  return <section className={styles.sheet} aria-labelledby={`${fieldId}-title`} aria-busy={busy}>
+    <header className={styles.sheetHeader}>
       <h4 id={`${fieldId}-title`}>{account.label}</h4>
-      <NoteStateBadge kind="consumption" state={account.state}/>
+      {paid ? <small>{paid}</small> : null}
+      {single ? null : <NoteStateBadge kind="consumption" state={account.state}/>}
     </header>
-    <dl className={styles.facts}>
-      <div><dt>{openState || note ? "Valor da nota" : "Valor do consumo"}</dt><dd>{formatCents(amountCents)}</dd></div>
-      {note && !openState ? <div><dt>Consumidor</dt><dd>{note.consumerIdentified ? "Com CPF na nota" : "Sem CPF na nota"}</dd></div> : null}
-      {preview?.paymentLabel ? <div><dt>Pagamento</dt><dd>{preview.paymentLabel}{formatDateTime(preview.paidAt) ? ` · ${formatDateTime(preview.paidAt)}` : ""}</dd></div> : null}
-      {number && (note?.status === "issued" || note?.status === "cancelled") ? <div><dt>Número</dt><dd>NFC-e {number}</dd></div> : null}
-      {authorization ? <div><dt>Autorização da SEFAZ</dt><dd>{authorization}</dd></div> : null}
-    </dl>
+    <AmountBlock label={openState || note ? "Valor da nota" : "Valor do consumo"} value={formatCents(amountCents)}/>
+    <BreakdownLines lines={consumptionAmountLines(preview, openState ? null : note)}/>
+    <RecipientBlock value={recipient.value} note={recipient.note}/>
+    <IssuedIdentity official={official} cancelled={note?.status === "cancelled"} facts={facts}/>
+    {caption ? <p className={styles.caption}>{caption}</p> : null}
 
-    {official ? <OfficialNote/> : null}
     {testNote ? <p className={styles.testWarning} role="note"><strong>{TEST_NOTE_WARNING}.</strong> Esta nota foi emitida no ambiente de teste e não vale como nota do consumo.</p> : null}
     {account.state === "unavailable" ? <p className={styles.notice}>{noteStateDescription("consumption", "unavailable")}. Isso não quer dizer que a nota não existe.</p> : null}
     {account.state === "rejected" ? <p className={styles.notice}>A última tentativa foi recusada e a nota não foi emitida{note?.rejectionMessage ? `: ${note.rejectionMessage.replace(/[.\s]+$/, "")}.` : "."} Depois de corrigir, emita de novo.</p> : null}
     {account.state === "cancelled" ? <p className={styles.notice}>A nota desta conta foi cancelada{formatDateTime(note?.cancelledAt) ? ` em ${formatDateTime(note?.cancelledAt)}` : ""}{note?.cancellationReason ? `. Motivo: ${note.cancellationReason.replace(/[.\s]+$/, "")}.` : "."}</p> : null}
-    {account.state === "processing" ? <p className={styles.notice}>A nota foi enviada e a confirmação ainda não chegou. Consulte o resultado; não é preciso enviar de novo.</p> : null}
+    {awaiting ? <AwaitingAnswer busy={busy} onQuery={() => void onQuery(note.id)}/> : null}
+    {account.state === "processing" && !awaiting ? <p className={styles.notice}>A nota foi enviada e a confirmação ainda não chegou. Não é preciso enviar de novo.</p> : null}
     {stateNotes.map(message => <p key={message} className={styles.hint}>{message}</p>)}
     {issuedAccountWarnings(account).map(entry => <p key={entry.code} className={styles.notice} role="note"><strong>Atenção:</strong> {entry.message}</p>)}
     {openState && !preview ? <p className={styles.notice}>{account.previewError ?? "Não foi possível montar a prévia desta conta agora."} Atualize para tentar de novo; nada foi enviado.</p> : null}
 
-    {preview && preview.items.length ? <details className={styles.optional} open={openState}>
+    {preview && preview.items.length ? <details className={styles.optional} open={preview.items.some(item => item.blocks.length > 0)}>
       <summary>{openState || note ? "Itens da nota" : "Itens da conta"} <small>({preview.items.length})</small></summary>
       <NoteItemsTable preview={preview}/>
     </details> : null}
@@ -247,40 +361,43 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
     {startable && !covered ? <NoteBlockList blocks={blocks.filter(entry => !stateNotes.includes(entry.message))}/> : null}
     {startable && !covered && preview && !blocks.length && !preview.canIssue ? <p className={styles.notice}>Esta conta ainda não pode receber nota. Atualize a página para conferir de novo.</p> : null}
     {!canWrite && openState ? <p className={styles.hint}>Seu acesso permite consultar. Emitir a nota exige um administrador.</p> : null}
-
-    <div className={styles.actions}>
-      {canStart ? <button type="button" className={styles.button} disabled={busy || !actions.issue} onClick={onIssue}>
-        {testOnly ? "Emitir nota de teste" : account.state === "cancelled" ? "Emitir nova nota" : "Emitir nota"}</button> : null}
-      {actions.query && note ? <button type="button" className={account.state === "processing" ? styles.button : styles.secondary} disabled={busy} aria-busy={busy}
-        onClick={() => void onQuery(note.id)}>{busy ? "Consultando…" : account.state === "rejected" ? "Conferir a recusa na SEFAZ" : "Consultar resultado"}</button> : null}
-      {actions.files && note ? <>
-        <ReservationInvoicePdf kind="nfce" id={note.id} number={number} cancelled={note.status === "cancelled"} test={test || note.environment === "homologation"}
-          label={note.status === "cancelled" ? "Ver PDF da nota cancelada" : "Ver PDF"} quiet={note.status === "cancelled"}/>
-        <XmlDownload href={gestaoPath(`/api/fiscal/nfce/${encodeURIComponent(note.id)}/xml`)} fileName={`nfce-${number ?? "consumo"}.xml`}/>
-        {note.status === "cancelled" && canWrite ? <XmlDownload href={account.cancellationXmlHref ?? gestaoPath(`/api/fiscal/nfce/${encodeURIComponent(note.id)}/xml?tipo=cancelamento`)}
-          fileName={`nfce-${number ?? "consumo"}-cancelamento.xml`} label="Baixar XML do cancelamento"/> : null}
-      </> : null}
-      {actions.cancel ? <button type="button" className={styles.dangerQuiet} disabled={busy} onClick={() => setCancelling(true)}>Cancelar nota</button> : null}
-    </div>
-    {canStart && actions.issue ? <p className={styles.hint}>{testOnly ? "Neste ambiente de teste você pode emitir uma nota de teste desta conta. Ela não tem valor fiscal e não muda a nota de hospedagem. "
-      : ""}Ao clicar, você confere o valor e informa o CPF (se o hóspede pedir) antes de enviar.</p> : null}
-    {note?.status === "issued" && actions.query ? <p className={styles.hint}>“Consultar resultado” só confere a situação desta nota na SEFAZ (por exemplo, depois de um cancelamento sem resposta). Não emite nem cancela nada.</p> : null}
     <Feedback value={feedback}/>
 
     {note ? <details className={styles.details}><summary>Detalhes</summary>
-      <dl className={styles.technical}>
-        <div><dt>Série e número</dt><dd>{note.series ?? "—"} / {note.number ?? "—"}</dd></div>
-        <div><dt>Ambiente</dt><dd>{note.environment === "homologation" ? "Teste (sem valor fiscal)" : note.environment === "production" ? "Produção" : "—"}</dd></div>
-        {note.accessKey ? <div><dt>Chave de acesso</dt><dd className={styles.code}>{note.accessKey}</dd></div> : null}
-        {note.protocol ? <div><dt>Protocolo</dt><dd className={styles.code}>{note.protocol}</dd></div> : null}
-        {formatDateTime(note.issuedAt) ? <div><dt>Emitida em</dt><dd>{formatDateTime(note.issuedAt)}</dd></div> : null}
-        {note.rejectionCode ? <div><dt>Código da recusa</dt><dd className={styles.code}>{note.rejectionCode}</dd></div> : null}
-      </dl>
+      <div className={styles.detailsBody}>
+        <dl className={styles.technical}>
+          <div><dt>Série e número</dt><dd>{note.series ?? "—"} / {note.number ?? "—"}</dd></div>
+          <div><dt>Ambiente</dt><dd>{note.environment === "homologation" ? "Teste (sem valor fiscal)" : note.environment === "production" ? "Produção" : "—"}</dd></div>
+          {note.accessKey ? <div><dt>Chave de acesso</dt><dd className={styles.code}>{note.accessKey}</dd></div> : null}
+          {note.protocol ? <div><dt>Protocolo</dt><dd className={styles.code}>{note.protocol}</dd></div> : null}
+          {formatDateTime(note.issuedAt) ? <div><dt>Emitida em</dt><dd>{formatDateTime(note.issuedAt)}</dd></div> : null}
+          {note.rejectionCode ? <div><dt>Código da recusa</dt><dd className={styles.code}>{note.rejectionCode}</dd></div> : null}
+        </dl>
+        {queryInDetails || cancelXml ? <div className={styles.detailsActions}>
+          {queryInDetails ? <button type="button" className={styles.ghost} disabled={busy} aria-busy={busy} onClick={() => void onQuery(note.id)}>
+            <NoteIcon name="refresh"/>{busy ? "Consultando…" : account.state === "rejected" ? "Conferir a recusa na SEFAZ" : "Consultar resultado"}</button> : null}
+          {cancelXml ? <XmlDownload quiet href={account.cancellationXmlHref ?? gestaoPath(`/api/fiscal/nfce/${encodeURIComponent(note.id)}/xml?tipo=cancelamento`)}
+            fileName={`nfce-${number ?? "consumo"}-cancelamento.xml`} label="Baixar XML do cancelamento"/> : null}
+        </div> : null}
+        {queryInDetails ? <p className={styles.hint}>A consulta só confere a situação desta nota na SEFAZ. Não emite nem cancela nada.</p> : null}
+      </div>
     </details> : null}
+
+    {canStart && actions.issue ? <p className={styles.barHint}>{testOnly ? "Nota de teste: ela não tem valor fiscal e não muda a nota de hospedagem. " : ""}{ISSUE_HINT}</p> : null}
+    <ActionBar empty={!canStart && !showFiles && !actions.cancel} emptyNote={awaiting ? AWAITING_BAR_NOTE : undefined}
+      cancel={actions.cancel ? <button type="button" className={styles.dangerQuiet} disabled={busy} onClick={() => setCancelling(true)}>Cancelar nota</button> : null}>
+      {canStart ? <button type="button" className={styles.button} disabled={busy || !actions.issue} onClick={onIssue}>
+        {testOnly ? "Emitir nota de teste" : account.state === "cancelled" ? "Emitir nova nota" : "Emitir nota"}</button> : null}
+      {showFiles ? <>
+        <ReservationInvoicePdf kind="nfce" id={note.id} number={number} cancelled={note.status === "cancelled"} test={test || note.environment === "homologation"}
+          label="Ver PDF" triggerClassName={styles.secondary}/>
+        <XmlDownload href={gestaoPath(`/api/fiscal/nfce/${encodeURIComponent(note.id)}/xml`)} fileName={`nfce-${number ?? "consumo"}.xml`}/>
+      </> : null}
+    </ActionBar>
 
     <ConfirmDialog open={cancelling} title="Cancelar nota de consumo" confirmLabel="Cancelar a nota" busyLabel="Cancelando…" busy={busy} danger
       disabled={reasonError !== null} onClose={() => setCancelling(false)} onConfirm={() => void confirmCancel()}>
-      <p className={styles.confirmSentence}>Você vai cancelar a NFC-e {number ?? ""} de {formatCents(note?.amountCents)}. O cancelamento é definitivo e fica registrado na SEFAZ.</p>
+      <ConsumptionCancelSentence number={number} amountCents={note?.amountCents}/>
       {test || testNote ? <p className={styles.testWarning}><strong>{TEST_NOTE_WARNING}.</strong></p> : null}
       <label className={styles.reason} htmlFor={`${fieldId}-reason`}><span>Motivo do cancelamento</span>
         <textarea id={`${fieldId}-reason`} rows={3} maxLength={CANCEL_REASON_MAX} value={reason} disabled={busy} onChange={event => setReason(event.target.value)}
@@ -305,21 +422,34 @@ export function ConsumptionNoteCard({ consumption, lodging, canWrite, busyKey, f
   const waiting = consumption.accounts.some(entry => isOpenNoteState(entry.state));
   // Com o consumo já dentro da nota de hospedagem, o cartão não pode dizer "Pendente".
   const shown: ShownNoteState = covered && isOpenNoteState(consumption.state) ? INCLUDED_IN_LODGING_STATE : consumption.state;
-  return <article className={styles.card} aria-labelledby={titleId}>
+  const caption = `${consumptionContentsHint(consumption.nfceProduction)} Cada conta de consumo paga recebe a sua própria nota.`;
+  const unavailable = consumption.state === "unavailable" && !consumption.accounts.length;
+  const coveredNotice = waiting && covered;
+  const testNoteNotice = consumption.hasTestNote && !test && shown !== TEST_NOTE_STATE;
+  const hasNotes = test || consumption.blocks.length > 0 || coveredNotice || testNoteNotice || consumption.truncated === true;
+  return <article className={styles.card} data-kind="consumption" aria-labelledby={titleId}>
     <header className={styles.cardHeader}>
       <div><p className={styles.eyebrow}>Consumo</p><h3 id={titleId}>{NOTE_KIND_DOCUMENT_LABELS.consumption}</h3></div>
-      <NoteStateBadge kind="consumption" state={shown}/>
+      <NoteStateBadge kind="consumption" state={shown} large/>
     </header>
-    {test ? <TestWarning/> : null}
-    <p className={styles.hint}>{consumptionContentsHint(consumption.nfceProduction)} Cada conta de consumo paga recebe a sua própria nota.</p>
-    <NoteBlockList blocks={consumption.blocks}/>
-    {waiting && covered ? <p className={styles.notice} role="note">{COVERED_BY_LODGING_MESSAGE}</p> : null}
-    {consumption.hasTestNote && !test && shown !== TEST_NOTE_STATE ? <p className={styles.testWarning} role="note"><strong>Há nota de teste para este consumo.</strong> Ela não tem valor fiscal e não conta como nota emitida.</p> : null}
-    {consumption.state === "unavailable" && !consumption.accounts.length ? <p className={styles.notice}>{noteStateDescription("consumption", "unavailable")}. Isso não quer dizer que não há consumo ou que a nota não existe.</p> : null}
-    {consumption.state !== "unavailable" && !consumption.accounts.length ? <p className={styles.empty}>Esta reserva não tem consumo de bar ou frigobar registrado. Não há nota de consumo a emitir.</p> : null}
-    {consumption.truncated ? <p className={styles.notice}>Esta reserva tem mais contas de consumo do que cabem aqui. <Link className={styles.textLink} href={gestaoPath("/fiscal/emitidas")}>Ver todas em Notas emitidas <span aria-hidden="true">→</span></Link></p> : null}
-    {consumption.accounts.map(entry => <ConsumptionAccountCard key={`${entry.accountId}:${entry.document?.id ?? "nova"}:${entry.state}`} account={entry} canWrite={canWrite} test={test}
-      covered={covered} busy={busyKey !== null} feedback={feedback[entry.accountId]}
+    {hasNotes ? <div className={styles.cardNotes}>
+      {test ? <TestWarning/> : null}
+      <NoteBlockList blocks={consumption.blocks}/>
+      {coveredNotice ? <p className={styles.notice} role="note">{COVERED_BY_LODGING_MESSAGE}</p> : null}
+      {testNoteNotice ? <p className={styles.testWarning} role="note"><strong>Há nota de teste para este consumo.</strong> Ela não tem valor fiscal e não conta como nota emitida.</p> : null}
+      {consumption.truncated ? <p className={styles.notice}>Esta reserva tem mais contas de consumo do que cabem aqui. <Link className={styles.textLink} href={gestaoPath("/fiscal/emitidas")}>Ver todas em Notas emitidas <span aria-hidden="true">→</span></Link></p> : null}
+    </div> : null}
+    {!consumption.accounts.length ? <div className={styles.sheet}>
+      <div className={styles.emptyState} data-tone={unavailable ? "warn" : undefined}>
+        {unavailable ? <><strong>Consumo indisponível agora</strong>
+          <p>{noteStateDescription("consumption", "unavailable")}. Isso não quer dizer que não há consumo ou que a nota não existe.</p></>
+          : <><strong>Sem consumo nesta reserva</strong><p>Nenhum consumo de bar ou frigobar registrado. Não há nota de consumo a emitir.</p></>}
+      </div>
+      <p className={styles.caption}>{caption}</p>
+      <ActionBar empty/>
+    </div> : null}
+    {consumption.accounts.map((entry, index) => <ConsumptionAccountCard key={`${entry.accountId}:${entry.document?.id ?? "nova"}:${entry.state}`} account={entry} canWrite={canWrite} test={test}
+      covered={covered} busy={busyKey !== null} feedback={feedback[entry.accountId]} single={consumption.accounts.length === 1} caption={index === 0 ? caption : null}
       onIssue={() => onIssue(entry.accountId)} onQuery={documentId => onQuery(entry.accountId, documentId)}
       onCancel={(documentId, reason) => onCancel(entry.accountId, documentId, reason)}/>)}
   </article>;
@@ -327,13 +457,19 @@ export function ConsumptionNoteCard({ consumption, lodging, canWrite, busyKey, f
 
 /** Cartão enquanto os dados completos não chegaram: mostra o estado que a página já leu, sem nenhuma ação. */
 export function NoteCardPlaceholder({ kind, state, error }: { kind: NoteKind; state: ShownNoteState | null; error?: boolean }) {
-  return <article className={styles.card} aria-busy={!error}>
+  return <article className={styles.card} data-kind={kind} aria-busy={!error}>
     <header className={styles.cardHeader}>
       <div><p className={styles.eyebrow}>{kind === "lodging" ? "Hospedagem" : "Consumo"}</p><h3>{NOTE_KIND_DOCUMENT_LABELS[kind]}</h3></div>
-      {state ? <NoteStateBadge kind={kind} state={state}/> : null}
+      {state ? <NoteStateBadge kind={kind} state={state} large/> : null}
     </header>
-    {state ? <p className={styles.hint}>{noteStateDescription(kind, state)}.</p> : null}
-    {error ? null : <div className={styles.skeleton} aria-hidden="true"><span/><span/><span/></div>}
+    <div className={styles.sheet}>
+      {error ? <div className={styles.emptyState} data-tone="warn"><strong>Não foi possível carregar esta nota</strong>
+        <p>{state ? `Última situação lida: ${noteStateDescription(kind, state)}.` : "Tente de novo em instantes."}</p></div>
+        : <>
+          {state ? <p className={styles.hint}>{noteStateDescription(kind, state)}.</p> : null}
+          <div className={styles.skeleton} aria-hidden="true"><span data-shape="amount"/><span/><span/><span data-shape="bar"/></div>
+        </>}
+    </div>
   </article>;
 }
 
@@ -464,13 +600,14 @@ export function ReservationNotesPanel({ reference, initial, checkoutPassed, stag
       <p>{intro} Nada é emitido sozinho: cada nota só sai depois que você confirma.</p>
     </header>
     <div className={styles.toolbar}>
-      <span className={styles.hint} role="status">{loading ? "Conferindo a situação das notas…" : error ? "" : "Situação conferida agora."}</span>
+      <span className={styles.toolbarStatus} data-state={loading ? "loading" : error ? "error" : "ok"} role="status">
+        <i aria-hidden="true"/>{loading ? "Conferindo a situação das notas…" : error ? "Não foi possível conferir agora." : "Situação conferida agora."}</span>
       <button type="button" className={styles.ghost} onClick={() => setRefresh(value => value + 1)} disabled={loading || busyKey !== null}>
-        {loading && data ? "Atualizando…" : "Atualizar"}</button>
+        <NoteIcon name="refresh"/>{loading && data ? "Atualizando…" : "Atualizar"}</button>
     </div>
     {error ? <div className={styles.loadError} role="alert">
-      <p>{error}{data ? " Os dados abaixo podem estar desatualizados." : " Nenhuma nota foi emitida ou alterada."}</p>
-      <div className={styles.actions}>
+      <p><strong>{error}</strong>{data ? " Os dados abaixo podem estar desatualizados." : " Nenhuma nota foi emitida ou alterada."}</p>
+      <div className={styles.loadErrorActions}>
         <button type="button" className={styles.secondary} onClick={() => setRefresh(value => value + 1)}>Tentar novamente</button>
         <Link className={styles.ghost} href={gestaoPath(`/fiscal/emissao?reserva=${encodeURIComponent(reference)}`)}>Abrir na área fiscal</Link>
       </div>

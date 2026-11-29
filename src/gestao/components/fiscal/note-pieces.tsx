@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { NoteKind } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import {
   TEST_NOTE_WARNING, blockLink, formatCents, formatQuantity, issueConfirmationSentence, serviceFeeLine,
-  type NoteBlock, type NoteFeedback, type NotePreview,
+  type NoteAmountLine, type NoteBlock, type NoteFeedback, type NotePreview,
 } from "@/gestao/components/reservations/reservation-notes-model";
 import styles from "@/gestao/components/reservations/reservation-notes-panel.module.css";
 import { TEST_NOTE_STATE, noteStateDescription, noteStateLabel, noteStateTone, type ShownNoteState } from "./note-state-display";
@@ -13,9 +13,10 @@ import { TEST_NOTE_STATE, noteStateDescription, noteStateLabel, noteStateTone, t
  * emissão compartilhada com a área fiscal.
  */
 
-export function NoteStateBadge({ kind, state }: { kind: NoteKind; state: ShownNoteState }) {
+/** Selo da situação da nota. large: o selo do cabeçalho de cada cartão do painel da reserva. */
+export function NoteStateBadge({ kind, state, large = false }: { kind: NoteKind; state: ShownNoteState; large?: boolean }) {
   return <span className={styles.badge} data-tone={noteStateTone(state)} data-test={state === TEST_NOTE_STATE ? "true" : undefined}
-    title={noteStateDescription(kind, state)}><i aria-hidden="true"/>{noteStateLabel(state)}</span>;
+    data-size={large ? "large" : undefined} title={noteStateDescription(kind, state)}><i aria-hidden="true"/>{noteStateLabel(state)}</span>;
 }
 
 export function NoteBlockList({ blocks }: { blocks: readonly NoteBlock[] }) {
@@ -32,6 +33,23 @@ export function NoteBlockList({ blocks }: { blocks: readonly NoteBlock[] }) {
 export function NoteFeedbackLine({ value }: { value?: NoteFeedback | null }) {
   if (!value) return null;
   return <p className={styles.feedback} data-tone={value.tone} role={value.tone === "danger" ? "alert" : "status"}>{value.message}</p>;
+}
+
+/** Detalhamento em linhas ("Hospedagem R$ X", "Extras R$ Y", "Valor da nota R$ Z"): o mesmo desenho nas duas notas. */
+export function NoteLines({ lines, label = "O que compõe o valor da nota" }: { lines: readonly NoteAmountLine[]; label?: string }) {
+  if (!lines.length) return null;
+  return <dl className={styles.amounts} aria-label={label}>{lines.map(line =>
+    <div key={line.label} data-total={line.total ? "true" : undefined}><dt>{line.label}</dt><dd>{line.value}</dd></div>)}</dl>;
+}
+
+const ICONS = {
+  /** Folha de papel. */ pdf: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></>,
+  /** Seta para baixo. */ download: <><path d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></>,
+  /** Consultar de novo. */ refresh: <><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/></>,
+} as const;
+/** Ícone de linha dos botões de ação das notas (decorativo: o texto do botão diz o que ele faz). */
+export function NoteIcon({ name }: { name: keyof typeof ICONS }) {
+  return <svg className={styles.icon} viewBox="0 0 24 24" aria-hidden="true" focusable="false">{ICONS[name]}</svg>;
 }
 
 /** Prévia dos itens que vão na nota de consumo. */

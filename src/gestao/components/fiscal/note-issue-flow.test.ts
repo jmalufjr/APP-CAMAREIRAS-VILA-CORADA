@@ -3,7 +3,8 @@ import {
   classifyFiscalResponse, normalizeReservationNotesPanel, type FiscalPostResult, type ReservationNotesPanelData,
 } from "@/gestao/components/reservations/reservation-notes-model";
 import {
-  afterIssue, consumptionIssuePlan, consumptionRequestId, issuableAccounts, issueConsumptionNote, issueLodgingNote, lodgingIssuePlan, settleConsumptionRequest,
+  afterIssue, consumerKey, consumerPayload, consumptionIssuePlan, consumptionRequestId, issuableAccounts, issueConsumptionNote, issueLodgingNote, lodgingIssuePlan,
+  settleConsumptionRequest,
   type IssueTransport,
 } from "./note-issue-flow";
 
@@ -147,6 +148,27 @@ describe("emissão da nota de consumo: o pedido leva o que a pessoa viu", () => 
     expect(withCpf.calls[0].payload.consumerCpf).toBe("52998224725");
   });
 
+  it("quem recebe a nota: CPF ou CNPJ em consumerDocument, o nome em consumerName, e o CPF também no campo antigo", async () => {
+    const send = async (extra: Record<string, unknown>) => {
+      const net = fakeTransport({ loads: [panel({}, issuedAccount)], posts: [ok({ document: nfce() })] });
+      await issueConsumptionNote(net.transport, { ...input, consumerCpf: undefined, ...extra });
+      const { consumerDocument, consumerName, consumerCpf } = net.calls[0].payload;
+      return { consumerDocument, consumerName, consumerCpf };
+    };
+    // CPF: vai nos dois campos, para a rota que só conhece consumerCpf continuar identificando a nota.
+    expect(await send({ consumerDocument: "52998224725" })).toEqual({ consumerDocument: "52998224725", consumerCpf: "52998224725", consumerName: undefined });
+    expect(await send({ consumerDocument: "52998224725", consumerName: " Hóspede   Sintético " }))
+      .toEqual({ consumerDocument: "52998224725", consumerCpf: "52998224725", consumerName: "Hóspede Sintético" });
+    // CNPJ: só em consumerDocument (não é CPF).
+    expect(await send({ consumerDocument: "11222333000181", consumerName: "Empresa Sintética Ltda" }))
+      .toEqual({ consumerDocument: "11222333000181", consumerCpf: undefined, consumerName: "Empresa Sintética Ltda" });
+    // Sem documento a nota sai sem identificação: nome sozinho não é enviado.
+    expect(await send({ consumerDocument: null, consumerName: "Hóspede Sintético" })).toEqual({ consumerDocument: undefined, consumerCpf: undefined, consumerName: undefined });
+    expect(consumerPayload("529.982.247-25")).toEqual({ consumerDocument: "52998224725", consumerCpf: "52998224725" });
+    expect(consumerPayload("123", "Hóspede Sintético")).toEqual({});
+    expect(consumerPayload("11222333000181", "N".repeat(80)).consumerName).toHaveLength(60);
+  });
+
   it("conta que mudou depois da conferência: nada é enviado e a confirmação reabre com o valor novo", async () => {
     const changedPreview = { accounts: [{ accountId: ACCOUNT, suiteLabel: "Suíte 03", state: "pending", preview: preview({ amountCents: 4500, productsCents: 4500, itemsHash: "b".repeat(64) }), document: null }] };
     const net = fakeTransport({ loads: [panel({}, changedPreview)],
@@ -199,6 +221,19 @@ describe("identificador do pedido de consumo", () => {
     settleConsumptionRequest(ACCOUNT, null, HASH);
     expect(consumptionRequestId(ACCOUNT, null, HASH)).not.toBe(first);
     for (const [cpf, hash] of [[null, HASH], ["52998224725", HASH], [null, "b".repeat(64)]] as const) settleConsumptionRequest(ACCOUNT, cpf, hash);
+  });
+
+  it("mudar o documento ou o nome de quem recebe é outro pedido; sem documento, o nome não conta", () => {
+    expect(consumerKey(null)).toBeNull();
+    expect(consumerKey(null, "Hóspede Sintético")).toBeNull();
+    expect(consumerKey("52998224725")).toBe("52998224725");
+    expect(consumerKey("11222333000181", " Empresa   Sintética Ltda ")).toBe("11222333000181|Empresa Sintética Ltda");
+    const company = consumptionRequestId(ACCOUNT, consumerKey("11222333000181", "Empresa Sintética Ltda"), HASH);
+    expect(consumptionRequestId(ACCOUNT, consumerKey("11222333000181", "Empresa Sintética Ltda"), HASH)).toBe(company);
+    expect(consumptionRequestId(ACCOUNT, consumerKey("11222333000181", "Outro Nome Sintético"), HASH)).not.toBe(company);
+    expect(consumptionRequestId(ACCOUNT, consumerKey("11222333000181"), HASH)).not.toBe(company);
+    for (const key of [consumerKey("11222333000181", "Empresa Sintética Ltda"), consumerKey("11222333000181", "Outro Nome Sintético"), consumerKey("11222333000181")])
+      settleConsumptionRequest(ACCOUNT, key, HASH);
   });
 });
 

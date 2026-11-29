@@ -1,19 +1,23 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { parseRecipient, type Recipient } from "@/gestao/lib/integrations/fiscal/invoice";
+import { parseRecipient } from "@/gestao/lib/integrations/fiscal/invoice";
 import {
-  CONSUMPTION_NOTE_CONTENTS, LODGING_NOTE_CONTENTS, TEST_NOTE_WARNING, UNCERTAIN_MESSAGE, consumerLabel, courtesyLines, formatCents, lodgingBreakdownLines,
-  parseConsumerCpf, recipientLabel, serviceFeeLine,
-  type ConsumerCpfResult, type ConsumptionAccountPanel, type LodgingBreakdown, type NoteBlock, type NoteFeedback, type ReservationNotesPanelData,
+  CONSUMPTION_NOTE_CONTENTS, LODGING_NOTE_CONTENTS, TEST_NOTE_WARNING, UNCERTAIN_MESSAGE, consumptionAmountLines, courtesyLines, formatCents, lodgingBreakdownLines,
+  type ConsumptionAccountPanel, type LodgingBreakdown, type NoteBlock, type NoteFeedback, type ReservationNotesPanelData,
 } from "@/gestao/components/reservations/reservation-notes-model";
 import styles from "@/gestao/components/reservations/reservation-notes-panel.module.css";
 import { browserIssueTransport, loadReservationNotes, notesLoadMessage } from "./note-issue-client";
 import {
-  afterIssue, consumptionIssuePlan, consumptionRequestId, issuableAccounts, issueConsumptionNote, issueLodgingNote, lodgingIssuePlan, settleConsumptionRequest,
+  afterIssue, consumerKey, consumptionIssuePlan, consumptionRequestId, issuableAccounts, issueConsumptionNote, issueLodgingNote, lodgingIssuePlan, settleConsumptionRequest,
   type ConsumptionIssuePlan, type IssueResult, type IssueTransport, type LodgingIssuePlan, type NoteIssueKind,
 } from "./note-issue-flow";
-import { IssueConfirmation, NoteBlockList, NoteFeedbackLine, NoteItemsTable } from "./note-pieces";
+import { IssueConfirmation, NoteBlockList, NoteFeedbackLine, NoteItemsTable, NoteLines } from "./note-pieces";
+import {
+  EMPTY_IDENTITY, NAME_MAX, applyLookupToIdentity, changeIdentityDocument, changeIdentityEmail, changeIdentityName, checkIdentity, createTaxIdLookupScheduler,
+  identityFromSaved, lookupCardView, lookupInvalidMessage, lookupStateFor, readTaxId,
+  type IdentityCheck, type IdentityNoteKind, type NoteIdentity, type TaxIdLookupState,
+} from "./note-recipient";
 
 /**
  * Confirmação de emissão de uma nota, a MESMA no painel "Notas fiscais" da reserva e na seção "Emitir notas" da
@@ -26,6 +30,9 @@ import { IssueConfirmation, NoteBlockList, NoteFeedbackLine, NoteItemsTable } fr
  *
  * O valor mostrado vai junto no pedido. Se o servidor for emitir outro valor, nada é enviado e a confirmação
  * reabre com o valor novo ("O valor da nota mudou para R$ X. Confira e confirme de novo.").
+ *
+ * Quem recebe a nota: um campo só, "CPF ou CNPJ na nota (opcional)", igual nas duas notas (ver note-recipient.ts).
+ * Em branco, a nota sai sem identificação. Número completo e válido dispara a consulta que sugere o nome.
  */
 export type NoteIssueOutcome = {
   /** Alguma nota ficou emitida. */ issued: boolean;
@@ -45,7 +52,7 @@ export type NoteIssueDialogProps = {
   transport?: IssueTransport;
 };
 
-const EMPTY_RECIPIENT: Recipient = { document: "", name: "", email: "" };
+const IDLE_LOOKUP: TaxIdLookupState = { status: "idle" };
 const TITLES: Record<NoteIssueKind, string> = { lodging: "Emitir nota de hospedagem", consumption: "Emitir nota de consumo" };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -62,6 +69,68 @@ export function NotReadyContent({ message, blocks }: { message: string; blocks: 
     <NoteBlockList blocks={blocks}/>
     <p className={styles.hint}>Nada foi emitido.</p>
   </>;
+}
+
+/** Cartãozinho com o que a consulta do CPF ou CNPJ trouxe: nome, nome fantasia, cidade e a situação (verde ou alerta). */
+export function LookupCard({ lookup }: { lookup: TaxIdLookupState }) {
+  const view = lookupCardView(lookup);
+  if (!view) return null;
+  return <div className={styles.lookupCard} data-tone={view.tone} role="status" aria-live="polite">
+    {view.title ? <strong>{view.title}</strong> : null}
+    {view.lines.length ? <dl>{view.lines.map(line => <div key={line.label}><dt>{line.label}</dt><dd>{line.value}</dd></div>)}</dl> : null}
+    {view.status ? <span className={styles.lookupStatus} data-ok={view.tone === "warn" ? "false" : "true"}><i aria-hidden="true"/>{view.status}</span> : null}
+    {view.message ? <p>{view.message}</p> : null}
+  </div>;
+}
+
+/**
+ * "Quem recebe a nota": o campo único de CPF ou CNPJ, o resultado da consulta e o nome que vai na nota (mais o
+ * e-mail, na nota de hospedagem). O nome e o e-mail só aparecem com um número completo e válido.
+ */
+export function RecipientFields({ kind, identity, check, lookup = IDLE_LOOKUP, busy, onIdentity }: {
+  kind: IdentityNoteKind; identity: NoteIdentity; check: IdentityCheck; lookup?: TaxIdLookupState; busy: boolean; onIdentity: (value: NoteIdentity) => void;
+}) {
+  const fieldId = useId();
+  /** A pessoa saiu do campo (ou ele já veio preenchido): só aí 11 números que não fecham um CPF viram erro. */
+  const [left, setLeft] = useState(true);
+  const reading = readTaxId(identity.document);
+  // Quem digita um CNPJ passa pelos 11 números: enquanto digita, isso ainda não é um CPF errado.
+  const maybeCnpj = reading.status === "invalid" && reading.kind === "cpf" && !left;
+  const documentError = !check.ok && check.field === "document" && reading.status !== "incomplete" && !maybeCnpj ? check.message : null;
+  const documentHelp = documentError ?? (maybeCnpj ? "Se for CNPJ, continue digitando." : reading.status === "incomplete" ? reading.message
+    : reading.status === "empty" ? "Em branco, a nota sai sem identificação." : null);
+  // Enquanto a consulta busca o nome, a falta dele ainda não é erro.
+  const waitingName = lookup.status === "loading" && !identity.name.trim();
+  const nameError = !check.ok && check.field === "name" && !waitingName ? check.message : null;
+  const emailError = !check.ok && check.field === "email" ? check.message : null;
+  const showDetails = reading.status === "valid" && !documentError;
+  return <div className={styles.recipientBox} role="group" aria-labelledby={`${fieldId}-title`}>
+    <p id={`${fieldId}-title`} className={styles.recipientTitle}>Quem recebe a nota</p>
+    <div className={styles.field}>
+      <label htmlFor={`${fieldId}-doc`}>CPF ou CNPJ na nota <small>(opcional)</small></label>
+      <input id={`${fieldId}-doc`} autoComplete="off" inputMode="numeric" maxLength={24} placeholder="Só os números" disabled={busy}
+        value={identity.document} onChange={event => { setLeft(false); onIdentity(changeIdentityDocument(identity, event.target.value)); }} onBlur={() => setLeft(true)}
+        aria-invalid={documentError !== null} aria-describedby={documentHelp ? `${fieldId}-doc-help` : undefined}/>
+      {documentHelp ? <p id={`${fieldId}-doc-help`} className={documentError ? styles.inlineError : styles.hint} role={documentError ? "alert" : undefined}>{documentHelp}</p> : null}
+    </div>
+    {showDetails ? <>
+      <LookupCard lookup={lookup}/>
+      <div className={styles.field}>
+        <label htmlFor={`${fieldId}-name`}>Nome na nota{kind === "consumption" ? <> <small>(opcional)</small></> : null}</label>
+        <input id={`${fieldId}-name`} autoComplete="off" maxLength={NAME_MAX[kind]} disabled={busy} placeholder={waitingName ? "Buscando o nome…" : undefined}
+          value={identity.name} onChange={event => onIdentity(changeIdentityName(identity, event.target.value))}
+          aria-invalid={nameError !== null} aria-describedby={nameError ? `${fieldId}-name-help` : undefined}/>
+        {nameError ? <p id={`${fieldId}-name-help`} className={styles.inlineError} role="alert">{nameError}</p> : null}
+      </div>
+      {kind === "lodging" ? <div className={styles.field}>
+        <label htmlFor={`${fieldId}-email`}>E-mail <small>(opcional)</small></label>
+        <input id={`${fieldId}-email`} type="email" autoComplete="off" maxLength={80} disabled={busy}
+          value={identity.email} onChange={event => onIdentity(changeIdentityEmail(identity, event.target.value))}
+          aria-invalid={emailError !== null} aria-describedby={emailError ? `${fieldId}-email-help` : undefined}/>
+        {emailError ? <p id={`${fieldId}-email-help`} className={styles.inlineError} role="alert">{emailError}</p> : null}
+      </div> : null}
+    </> : null}
+  </div>;
 }
 
 /**
@@ -81,72 +150,52 @@ export function lodgingContentSentence(input: { includesConsumption: boolean; ca
 
 /** "Hospedagem R$ X", "Extras R$ Y", "Valor da nota R$ Z": o que compõe a nota, quando a leitura trouxe a composição. */
 export function NoteAmountLines({ breakdown, amountCents }: { breakdown: LodgingBreakdown | null | undefined; amountCents: number }) {
-  const lines = lodgingBreakdownLines(breakdown, amountCents);
-  if (!lines.length) return null;
-  return <dl className={styles.amounts} aria-label="O que compõe o valor da nota">{lines.map(line =>
-    <div key={line.label} data-total={line.total ? "true" : undefined}><dt>{line.label}</dt><dd>{line.value}</dd></div>)}</dl>;
+  return <NoteLines lines={lodgingBreakdownLines(breakdown, amountCents)}/>;
 }
 
-export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, includesConsumption = false, carriesConsumption = false, breakdown = null, recipient, busy, notice, error, onRecipient }: {
+export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, includesConsumption = false, carriesConsumption = false, breakdown = null, identity, lookup = IDLE_LOOKUP,
+  busy, notice, error, onIdentity }: {
   amountCents: number; consumptionOutsideCents: number | null;
   /** O que compõe o valor (hospedagem, extras e consumo dentro da nota); sem ela, só a frase. */ breakdown?: LodgingBreakdown | null;
   /** A nota leva o consumo da estadia junto (enquanto a nota de consumo de verdade não está ligada). */ includesConsumption?: boolean;
   /** Nota só de hospedagem que leva algum consumo dentro. */ carriesConsumption?: boolean;
-  recipient: Recipient; busy: boolean;
-  notice?: string | null; error?: string | null; onRecipient: (value: Recipient) => void;
+  /** O que está nos campos de quem recebe a nota. */ identity: NoteIdentity;
+  /** Consulta do número que está no campo (sem ela, a pessoa só digita o nome). */ lookup?: TaxIdLookupState;
+  busy: boolean; notice?: string | null; error?: string | null; onIdentity: (value: NoteIdentity) => void;
 }) {
-  const fieldId = useId();
-  const parsed = parseRecipient(recipient);
-  const change = (field: keyof Recipient) => (event: { target: { value: string } }) => onRecipient({ ...recipient, [field]: event.target.value });
+  const check = checkIdentity("lodging", identity, lookupInvalidMessage(lookup));
   return <>
     <ChangeNotice message={notice}/>
-    <IssueConfirmation amountCents={amountCents} target={parsed ? recipientLabel(parsed) : "quem você informar abaixo"}/>
+    <IssueConfirmation amountCents={amountCents} target={check.target}/>
     <NoteAmountLines breakdown={breakdown} amountCents={amountCents}/>
+    <RecipientFields kind="lodging" identity={identity} check={check} lookup={lookup} busy={busy} onIdentity={onIdentity}/>
     <p className={styles.hint}>{lodgingContentSentence({ includesConsumption, carriesConsumption, consumptionOutsideCents })}</p>
-    <details className={styles.optional} open={!!(recipient.document || recipient.name || recipient.email)}>
-      <summary>Identificar quem recebe a nota <small>(opcional)</small></summary>
-      <p className={styles.hint}>Para a nota sair no nome de uma pessoa ou empresa, preencha CPF ou CNPJ e nome. Para emitir sem identificação, deixe tudo em branco.</p>
-      <div className={styles.fields}>
-        <label htmlFor={`${fieldId}-doc`}><span>CPF ou CNPJ</span><input id={`${fieldId}-doc`} autoComplete="off" inputMode="numeric" maxLength={18} disabled={busy}
-          value={recipient.document} onChange={change("document")} aria-invalid={!parsed} aria-describedby={!parsed ? `${fieldId}-error` : undefined}/></label>
-        <label htmlFor={`${fieldId}-name`}><span>Nome ou razão social</span><input id={`${fieldId}-name`} autoComplete="off" maxLength={150} disabled={busy}
-          value={recipient.name} onChange={change("name")} aria-invalid={!parsed} aria-describedby={!parsed ? `${fieldId}-error` : undefined}/></label>
-        <label htmlFor={`${fieldId}-email`}><span>E-mail <small>(opcional)</small></span><input id={`${fieldId}-email`} type="email" autoComplete="off" maxLength={80} disabled={busy}
-          value={recipient.email} onChange={change("email")} aria-invalid={!parsed} aria-describedby={!parsed ? `${fieldId}-error` : undefined}/></label>
-      </div>
-    </details>
-    {!parsed ? <p id={`${fieldId}-error`} className={styles.inlineError} role="alert">Confira o CPF ou CNPJ, o nome e o e-mail, ou deixe os três em branco.</p> : null}
     <p className={styles.hint}>Ao confirmar, você declara que conferiu o valor e que não existe outra nota válida para esta estadia, no portal ou em outro sistema. A nota não pode ser editada depois de emitida.</p>
     {error ? <p className={styles.feedback} data-tone="danger" role="alert">{error}</p> : null}
   </>;
 }
 
-export function ConsumptionConfirmContent({ account, amountCents, test, nfceProduction = null, cpfInput, cpf, busy, notice, error, onCpf }: {
-  account: ConsumptionAccountPanel; amountCents: number; test: boolean; cpfInput: string; cpf: ConsumerCpfResult; busy: boolean;
+export function ConsumptionConfirmContent({ account, amountCents, test, nfceProduction = null, identity, lookup = IDLE_LOOKUP, busy, notice, error, onIdentity }: {
+  account: ConsumptionAccountPanel; amountCents: number; test: boolean;
   /** A nota de consumo está ligada de verdade: só então a confirmação afirma o que sai em cada nota. */ nfceProduction?: boolean | null;
-  notice?: string | null; error?: string | null; onCpf: (value: string) => void;
+  /** O que está nos campos de quem recebe a nota. */ identity: NoteIdentity;
+  /** Consulta do número que está no campo (sem ela, a pessoa só digita o nome). */ lookup?: TaxIdLookupState;
+  busy: boolean; notice?: string | null; error?: string | null; onIdentity: (value: NoteIdentity) => void;
 }) {
-  const fieldId = useId();
   const preview = account.preview;
-  const fee = preview ? serviceFeeLine(preview.serviceFeeCents, preview.serviceFeeMode) : null;
   const courtesy = courtesyLines(preview);
   const paidDay = paymentDay(preview?.paidAt);
+  const check = checkIdentity("consumption", identity, lookupInvalidMessage(lookup));
   return <>
     <ChangeNotice message={notice}/>
-    <IssueConfirmation amountCents={amountCents} target={cpf.ok ? consumerLabel(cpf.cpf) : "o CPF que você informar abaixo"} test={test}/>
+    <IssueConfirmation amountCents={amountCents} target={check.target} test={test}/>
+    <NoteLines lines={preview && preview.amountCents === amountCents ? consumptionAmountLines(preview) : []}/>
+    <RecipientFields kind="consumption" identity={identity} check={check} lookup={lookup} busy={busy} onIdentity={onIdentity}/>
     {nfceProduction === true && !test ? <p className={styles.hint}>{CONSUMPTION_NOTE_CONTENTS}. As diárias e os extras lançados na reserva saem na nota de hospedagem.</p> : null}
     {preview ? <p className={styles.hint}>{preview.items.length} {preview.items.length === 1 ? "item" : "itens"} da conta {account.label}
-      {paidDay ? `, paga em ${paidDay}${preview.paymentLabel ? ` (${preview.paymentLabel})` : ""}` : ""}.
-      {fee ? ` ${fee.label}: ${fee.value}.` : ""} A nota não pode ser editada depois de emitida.</p> : null}
+      {paidDay ? `, paga em ${paidDay}${preview.paymentLabel ? ` (${preview.paymentLabel})` : ""}` : ""}. A nota não pode ser editada depois de emitida.</p> : null}
     {courtesy.length ? <ul className={styles.blocks} aria-label="Itens de cortesia, fora da nota">{courtesy.map(line => <li key={line}><span>{line}</span></li>)}</ul> : null}
     {!test ? <p className={styles.hint}>Ao confirmar, você declara que este consumo não saiu em outra nota, no portal ou em outro sistema.</p> : null}
-    <div className={styles.cpfField}>
-      <label htmlFor={`${fieldId}-cpf`}>CPF na nota <small>(opcional)</small></label>
-      <input id={`${fieldId}-cpf`} autoComplete="off" inputMode="numeric" maxLength={14} placeholder="000.000.000-00" disabled={busy}
-        value={cpfInput} onChange={event => onCpf(event.target.value)} aria-invalid={!cpf.ok} aria-describedby={`${fieldId}-cpf-help`}/>
-      <p id={`${fieldId}-cpf-help`} className={cpf.ok ? styles.hint : styles.inlineError} role={cpf.ok ? undefined : "alert"}>
-        {cpf.ok ? "Só preencha se o hóspede pedir o CPF na nota. Em branco, a nota sai sem identificação." : cpf.message}</p>
-    </div>
     {preview ? <details className={styles.optional}>
       <summary>Itens da nota <small>({preview.items.length})</small></summary>
       <NoteItemsTable preview={preview}/>
@@ -195,8 +244,10 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
   const [chosenAccount, setChosenAccount] = useState<string | null>(accountId ?? null);
   /** Conta do último pedido: depois do resultado, só as OUTRAS contas são oferecidas. */
   const [lastAccount, setLastAccount] = useState<string | null>(null);
-  const [recipient, setRecipient] = useState<Recipient | null>(null);
-  const [cpfInput, setCpfInput] = useState("");
+  /** O que a pessoa digitou em "Quem recebe a nota"; null = ainda não mexeu (vale quem já estava salvo na nota). */
+  const [typedIdentity, setTypedIdentity] = useState<NoteIdentity | null>(null);
+  /** Última resposta da consulta do CPF ou CNPJ. */
+  const [settledLookup, setSettledLookup] = useState<TaxIdLookupState>(IDLE_LOOKUP);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Valor novo informado pelo servidor na recusa: é o que a confirmação reaberta mostra e envia. */
@@ -241,13 +292,33 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
 
   const lodgingPlan: LodgingIssuePlan | null = data && kind === "lodging" ? lodgingIssuePlan(data, checkoutPassed) : null;
   const consumptionPlan: ConsumptionIssuePlan | null = data && kind === "consumption" ? consumptionIssuePlan(data, chosenAccount) : null;
-  const shownRecipient = recipient ?? (lodgingPlan?.ready ? lodgingPlan.recipient : null) ?? EMPTY_RECIPIENT;
-  const parsedRecipient = parseRecipient(shownRecipient);
-  const cpf = parseConsumerCpf(cpfInput);
+  const identity = typedIdentity ?? (lodgingPlan?.ready ? identityFromSaved(lodgingPlan.recipient) : EMPTY_IDENTITY);
+  const reading = readTaxId(identity.document);
+  const lookupFn = transport.lookup;
+  const lookup = lookupFn ? lookupStateFor(reading, settledLookup) : IDLE_LOOKUP;
+  const check = checkIdentity(kind, identity, lookupInvalidMessage(lookup));
   const lodgingAmount = lodgingPlan?.ready ? seenOverride ?? lodgingPlan.amountCents : null;
   const ready = phase === "confirm" && !loadError && (lodgingPlan?.ready === true || consumptionPlan?.ready === true);
-  const canConfirm = ready && (kind === "lodging" ? !!parsedRecipient && lodgingAmount !== null : cpf.ok);
+  const canConfirm = ready && check.ok && (kind === "lodging" ? lodgingAmount !== null : true);
   const busy = phase === "sending";
+
+  // A consulta do CPF ou CNPJ: espera a pessoa parar de digitar, cancela a anterior e nunca trava a emissão.
+  const latestIdentity = useRef(identity);
+  useEffect(() => { latestIdentity.current = identity; });
+  const [scheduler] = useState(() => lookupFn ? createTaxIdLookupScheduler({
+    lookup: (digits, signal) => lookupFn(digits, reference, signal),
+    onSettled: state => {
+      setSettledLookup(state);
+      // O nome que veio da consulta entra no campo, a menos que a pessoa já tenha digitado um.
+      if (state.status === "done") setTypedIdentity(current => applyLookupToIdentity(kind, current ?? latestIdentity.current, state.digits, state.result));
+    },
+  }) : null);
+  const lookupDigits = reading.status === "valid" ? reading.digits : null;
+  useEffect(() => {
+    if (!scheduler || !lookupDigits) return;
+    scheduler.request(lookupDigits);
+    return () => scheduler.cancel();
+  }, [scheduler, lookupDigits]);
 
   function settle(outcomeResult: IssueResult, account: string | null) {
     outcome.current = { ...outcome.current, changed: true, accountId: account, data: outcomeResult.data ?? outcome.current.data };
@@ -264,19 +335,23 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
   }
 
   async function confirm() {
-    if (inFlight.current || !canConfirm) return;
+    if (inFlight.current || !canConfirm || !check.ok) return;
+    // Quem recebe a nota de hospedagem passa pela mesma conferência da rota: em branco ou CPF/CNPJ com nome.
+    const recipient = kind === "lodging" ? parseRecipient({ document: check.document ?? "", name: check.name ?? "", email: check.email ?? "" }) : null;
+    if (kind === "lodging" && !recipient) return;
     inFlight.current = true; setPhase("sending"); setError(null);
     // A partir daqui a situação das notas pode mudar, mesmo que a janela seja fechada antes da resposta.
     outcome.current = { ...outcome.current, changed: true };
     try {
-      if (kind === "lodging" && lodgingPlan?.ready && parsedRecipient && lodgingAmount !== null) {
-        settle(await issueLodgingNote(transport, { reference, recipient: parsedRecipient, seenAmountCents: lodgingAmount, revision: lodgingPlan.revision }), null);
-      } else if (kind === "consumption" && consumptionPlan?.ready && cpf.ok) {
+      if (kind === "lodging" && lodgingPlan?.ready && recipient && lodgingAmount !== null) {
+        settle(await issueLodgingNote(transport, { reference, recipient, seenAmountCents: lodgingAmount, revision: lodgingPlan.revision }), null);
+      } else if (kind === "consumption" && consumptionPlan?.ready) {
         const { account, amountCents, itemsHash, accountVersion } = consumptionPlan;
-        const requestId = consumptionRequestId(account.accountId, cpf.cpf, itemsHash);
-        const issued = await issueConsumptionNote(transport, { reference, accountId: account.accountId, consumerCpf: cpf.cpf, requestId,
+        const consumer = consumerKey(check.document, check.name);
+        const requestId = consumptionRequestId(account.accountId, consumer, itemsHash);
+        const issued = await issueConsumptionNote(transport, { reference, accountId: account.accountId, consumerDocument: check.document, consumerName: check.name, requestId,
           seen: { amountCents, itemsHash, accountVersion } });
-        if (issued.answered) settleConsumptionRequest(account.accountId, cpf.cpf, itemsHash);
+        if (issued.answered) settleConsumptionRequest(account.accountId, consumer, itemsHash);
         settle(issued, account.accountId);
       }
     } catch {
@@ -301,11 +376,11 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
       {(phase === "confirm" || phase === "sending") && !loadError ? <>
         {lodgingPlan?.ready && lodgingAmount !== null ? <LodgingConfirmContent amountCents={lodgingAmount} consumptionOutsideCents={lodgingPlan.consumptionOutsideCents}
           includesConsumption={lodgingPlan.includesConsumption} carriesConsumption={lodgingPlan.carriesConsumption} breakdown={lodgingPlan.breakdown}
-          recipient={shownRecipient} busy={busy} notice={notice} error={error} onRecipient={setRecipient}/> : null}
+          identity={identity} lookup={lookup} busy={busy} notice={notice} error={error} onIdentity={setTypedIdentity}/> : null}
         {lodgingPlan && !lodgingPlan.ready ? <NotReadyContent message={lodgingPlan.message} blocks={lodgingPlan.blocks}/> : null}
         {consumptionPlan?.ready ? <ConsumptionConfirmContent account={consumptionPlan.account} amountCents={consumptionPlan.amountCents} test={consumptionPlan.test}
           nfceProduction={data?.consumption.nfceProduction}
-          cpfInput={cpfInput} cpf={cpf} busy={busy} notice={notice} error={error} onCpf={setCpfInput}/> : null}
+          identity={identity} lookup={lookup} busy={busy} notice={notice} error={error} onIdentity={setTypedIdentity}/> : null}
         {consumptionPlan && !consumptionPlan.ready ? (consumptionPlan.choices.length
           ? <AccountChoiceContent message={consumptionPlan.message} choices={consumptionPlan.choices} onChoose={setChosenAccount}/>
           : <><ChangeNotice message={notice}/><NotReadyContent message={consumptionPlan.message} blocks={consumptionPlan.blocks}/>
@@ -316,7 +391,7 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
       <button type="button" className={styles.secondary} onClick={close} disabled={busy}>{ready || busy ? "Voltar" : "Fechar"}</button>
       {phase !== "loading" && loadError ? <button type="button" className={styles.button} onClick={retryLoad}>Tentar de novo</button> : null}
       {phase === "result" && next.length ? <button type="button" className={styles.button}
-        onClick={() => { setChosenAccount(next.length === 1 ? next[0].accountId : null); setCpfInput(""); setResult(null); setPhase("confirm"); }}>
+        onClick={() => { setChosenAccount(next.length === 1 ? next[0].accountId : null); setTypedIdentity(null); setResult(null); setPhase("confirm"); }}>
         Emitir a nota de outra conta</button> : null}
       {ready || busy ? <button type="button" className={styles.button} onClick={() => void confirm()} disabled={busy || !canConfirm} aria-busy={busy}>
         {confirmLabel}</button> : null}
