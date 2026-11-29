@@ -1,16 +1,42 @@
-import Link from "next/link";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import type { NfceEnvironment } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { ActionBar, ButtonLink, DataCell, DataRow, StatusPill, TextLink } from "../_ui";
 import { DocumentPreview } from "../document-preview";
 import { dateTime, money } from "../fiscal-format";
-import { StatePill } from "../fiscal-ui";
-import styles from "../fiscal.module.css";
-import { ISSUED_KIND_CODES, ISSUED_KIND_LABELS, issuedRowView, nfceRowActions, recipientText, type IssuedNoteRow } from "./issued-notes";
+import styles from "./issued.module.css";
+import { ISSUED_KIND_CODES, ISSUED_KIND_LABELS, issuedRowView, nfceRowActions, recipientText, type IssuedNoteKind, type IssuedNoteRow } from "./issued-notes";
+import { MenuLink, MoreMenu } from "./more-menu";
 import { NfceActions } from "./nfce-actions";
+
+/** Colunas da tabela de notas emitidas, na ordem das células de IssuedNoteRowView. */
+export const ISSUED_NOTE_COLUMNS = [
+  { label: "Tipo" }, { label: "Número" }, { label: "Data" }, { label: "Reserva e hóspede" }, { label: "Para quem" },
+  { label: "Valor", numeric: true }, { label: "Situação" }, { label: "Ações", hidden: true },
+] as const;
+
+// Traço simples, no mesmo desenho dos ícones do kit: uma cama para hospedagem, uma taça para o consumo do bar.
+const KIND_ICONS: Record<IssuedNoteKind, string> = {
+  nfse: "M3 18V6M3 14h18v4M21 14v-1.5a3.5 3.5 0 0 0-3.5-3.5H11v5M7 12a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z",
+  nfce: "M7 4h10l-.7 5.2a4.3 4.3 0 0 1-8.6 0L7 4ZM12 13.5V20M8.5 20h7",
+};
+
+/**
+ * Tipo da nota: ícone, nome em português e, pequeno, a sigla que a contabilidade usa. "number" só aparece quando a
+ * coluna "Número" não cabe na tela (ver .tableFit em issued.module.css).
+ */
+export function NoteKind({ kind, number }: { kind: IssuedNoteKind; number?: string | null }) {
+  return <span className={styles.kind} data-kind={kind}>
+    <span className={styles.kindIcon}>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d={KIND_ICONS[kind]} /></svg>
+    </span>
+    <span className={styles.kindText}><strong>{ISSUED_KIND_LABELS[kind]}</strong><small>{ISSUED_KIND_CODES[kind]}{number ? <span className={styles.numberInline}> nº {number}</span> : null}</small></span>
+  </span>;
+}
 
 /**
  * Uma linha de "Notas emitidas". Mostra a reserva com o hóspede, para quem a nota saiu (só o nome que está na
- * própria nota; nunca CPF ou CNPJ) e as ações de cada tipo. Nota de teste aparece como "Teste", nunca "Emitida".
+ * própria nota; nunca CPF ou CNPJ) e as ações de cada tipo: ver o PDF e baixar o XML à vista, o resto no menu
+ * "Mais". Nota de teste aparece como "Teste", nunca "Emitida".
  */
 export function IssuedNoteRowView({ row, canWrite, issuing = { enabled: false, environment: null } }: {
   row: IssuedNoteRow; canWrite: boolean;
@@ -25,30 +51,40 @@ export function IssuedNoteRowView({ row, canWrite, issuing = { enabled: false, e
   const lodgingXml = row.kind === "nfse" && hasFile && canWrite;
   const invoicePath = `/api/reservations/invoices/${encodeURIComponent(row.id)}`;
   const numberQuery = `?number=${encodeURIComponent(row.number ?? "")}`;
-  return <tr className={row.state === "cancelled" ? styles.rowMuted : undefined}>
-    <td data-label="Tipo"><div><span className={styles.kind} data-kind={row.kind}>{ISSUED_KIND_CODES[row.kind]}</span><small>{ISSUED_KIND_LABELS[row.kind]}</small></div></td>
-    <td data-label="Número"><div><strong className={styles.numeric}>{row.number ?? "—"}</strong>{row.series !== null ? <small>Série {row.series}</small> : null}</div></td>
-    <td data-label="Data" className={styles.numeric}>{dateTime(row.date)}</td>
-    <td data-label="Reserva">{reservationHref ? <div><Link className={styles.link} href={reservationHref}>{row.reservationReference}</Link>
-      <small>{row.guestName ?? "Hóspede não informado"}</small></div> : row.guestName ?? "—"}</td>
-    <td data-label="Para quem">{recipientText(row)}</td>
-    <td data-label="Valor" className={styles.numeric}><strong>{money(row.amountCents)}</strong></td>
-    <td data-label="Situação"><div><StatePill state={view.state} />
+  // A nota de hospedagem é cancelada no portal nacional e conferida na página da reserva: a linha leva até lá.
+  const resolveHref = reservationHref && row.current && row.state !== "cancelled" ? reservationHref : null;
+  const resolveLabel = row.state === "issued" ? "Cancelar ou conferir na reserva" : "Resolver na reserva";
+  const cancellationXml = lodgingXml && row.state === "cancelled";
+  const [day, time] = dateTime(row.date).split(", ");
+  const recipient = recipientText(row);
+  return <DataRow muted={row.state === "cancelled"}>
+    <DataCell label="Tipo" primary><NoteKind kind={row.kind} number={row.number} /></DataCell>
+    <DataCell label="Número"><strong>{row.number ?? "—"}</strong>{row.series !== null ? <small>Série {row.series}</small> : null}</DataCell>
+    <DataCell label="Data"><span className={styles.nowrap}>{day}</span>{time ? <small>{time}</small> : null}</DataCell>
+    <DataCell label="Reserva">{reservationHref ? <><strong>{row.guestName ?? "Hóspede não informado"}</strong>
+      <small><TextLink href={reservationHref}>Reserva {row.reservationReference}</TextLink></small></> : row.guestName ?? "—"}
+      {/* Só aparece quando a coluna "Para quem" não cabe (ver .tableFit em issued.module.css). */}
+      {recipient === "—" ? null : <small className={styles.recipientInline}>Para: {recipient}</small>}</DataCell>
+    <DataCell label="Para quem">{recipient}</DataCell>
+    <DataCell label="Valor" numeric><strong>{money(row.amountCents)}</strong></DataCell>
+    <DataCell label="Situação"><StatusPill state={view.state} wrap />
       {view.detail ? <small>{view.detail}</small> : null}
-      {!row.current ? <small>Nota anterior da mesma reserva</small> : null}</div></td>
-    <td data-label=""><div className={styles.actions}>
+      {!row.current ? <small>Nota anterior da mesma reserva</small> : null}</DataCell>
+    <DataCell actions>
       {row.kind === "nfce" ? <NfceActions id={row.id} number={row.number ?? "—"} state={row.state} canWrite={canWrite} test={row.test} actions={nfceRowActions(row, issuing)} />
-        : <>
+        : <ActionBar label={`Ações da nota de hospedagem${row.number ? ` nº ${row.number}` : ""}`}>
           {hasFile ? <DocumentPreview xmlAvailable={lodgingXml} path={`${invoicePath}/pdf${numberQuery}`}
             title={`Nota de hospedagem nº ${row.number}${row.state === "cancelled" ? " (cancelada)" : ""}`}
             origin="Nota de hospedagem emitida pela pousada" fileName={`nota-hospedagem-${row.number}.pdf`} /> : null}
-          {lodgingXml ? <a className={styles.buttonQuiet} href={gestaoPath(`${invoicePath}/xml${numberQuery}`)}
-            download={`nota-hospedagem-${row.number}.xml`}>Baixar XML</a> : null}
-          {lodgingXml && row.state === "cancelled" ? <a className={styles.buttonQuiet} href={gestaoPath(`${invoicePath}/xml${numberQuery}&tipo=cancelamento`)}
-            download={`nota-hospedagem-${row.number}-cancelamento.xml`}>Baixar XML do cancelamento</a> : null}
-          {reservationHref && row.current && row.state !== "cancelled" ? <Link className={styles.buttonQuiet} href={reservationHref}>
-            {row.state === "issued" ? "Cancelar ou conferir" : "Resolver na reserva"}</Link> : null}
-        </>}
-    </div></td>
-  </tr>;
+          {lodgingXml ? <ButtonLink size="sm" href={gestaoPath(`${invoicePath}/xml${numberQuery}`)}
+            download={`nota-hospedagem-${row.number}.xml`}>Baixar XML</ButtonLink> : null}
+          {resolveHref && !hasFile ? <ButtonLink size="sm" href={resolveHref}>{resolveLabel}</ButtonLink> : null}
+          {hasFile && (cancellationXml || resolveHref) ? <MoreMenu label={`nota de hospedagem nº ${row.number}`}>
+            {cancellationXml ? <MenuLink href={gestaoPath(`${invoicePath}/xml${numberQuery}&tipo=cancelamento`)}
+              download={`nota-hospedagem-${row.number}-cancelamento.xml`}>Baixar XML do cancelamento</MenuLink> : null}
+            {resolveHref ? <MenuLink href={resolveHref}>{resolveLabel}</MenuLink> : null}
+          </MoreMenu> : null}
+        </ActionBar>}
+    </DataCell>
+  </DataRow>;
 }

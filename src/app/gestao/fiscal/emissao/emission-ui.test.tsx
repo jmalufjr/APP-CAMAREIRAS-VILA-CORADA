@@ -77,7 +77,7 @@ describe("células de nota em Emitir notas", () => {
     expect(same).not.toContain("conferir diferença");
     const differs = renderToStaticMarkup(<LodgingCell notes={issued} expectedCents={null} differenceCents={20000} />);
     expect(differs).toContain("Emitida · conferir diferença");
-    expect(differs).toContain('data-tone="pending"');
+    expect(differs).toContain('data-tone="warn"');
     expect(differs).not.toMatch(GREEN);
     expect(differs).toMatch(/a reserva hoje vale R\$\s200,00 a mais que a nota/);
     expect(renderToStaticMarkup(<LodgingCell notes={issued} expectedCents={null} differenceCents={-1500} />)).toMatch(/R\$\s15,00 a menos que a nota/);
