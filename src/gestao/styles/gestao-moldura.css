@@ -1,0 +1,13 @@
+/*
+ * Ajustes da area para caber na moldura do sistema principal. Escrito a mao (o gestao-scoped.css e gerado
+ * e nao deve ser editado). Vale so dentro de .gestao-root.
+ *
+ * Entre 681px e 1023px (tablet) o menu do sistema principal vira uma barra fixa no topo da pagina.
+ * As abas da ficha da reserva grudam no topo ao rolar e ficavam escondidas atras dessa barra;
+ * aqui elas passam a grudar logo abaixo dela. Abaixo de 681px as abas nao grudam; a partir de
+ * 1024px nao existe barra no topo.
+ */
+@media (min-width: 681px) and (max-width: 1023.98px) {
+  .gestao-root .reservationDetailNav { top: 4.25rem; }
+  .gestao-root .reservationCaseSection { scroll-margin-top: 9.5rem; }
+}

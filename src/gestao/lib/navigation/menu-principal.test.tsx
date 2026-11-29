@@ -8,8 +8,9 @@ let pathname = "/dashboard";
 
 vi.mock("next/navigation", () => ({ usePathname: () => pathname }));
 vi.mock("next/link", () => ({
-  default: ({ href, children, className, ...rest }: { href: string; children: ReactNode; className?: string; "aria-current"?: string }) =>
-    createElement("a", { href, className, "aria-current": rest["aria-current"] }, children),
+  default: ({ href, children, className, ...rest }: { href: string; children: ReactNode; className?: string; "aria-current"?: string; prefetch?: boolean }) =>
+    createElement("a", { href, className, "aria-current": rest["aria-current"],
+      "data-prefetch": rest.prefetch === undefined ? undefined : String(rest.prefetch) }, children),
 }));
 vi.mock("@/lib/actions/auth", () => ({ signOutAction: async () => {} }));
 vi.mock("@/components/shared/theme-toggle", () => ({ ThemeToggle: () => null }));
@@ -72,6 +73,15 @@ describe("menu do sistema principal com a area ligada", () => {
     expect([...html.matchAll(/aria-current="page"/g)]).toHaveLength(1);
     expect(html).toMatch(/<a href="\/gestao\/reservas\/mapa"[^>]*aria-current="page"/);
     for (const section of ["Hospedagem", "Financeiro", "Fiscal"]) expect(html).toContain(`>${section}</p>`);
+  });
+
+  it("subitens da area nao sao pre-carregados; os itens do sistema principal continuam como eram", async () => {
+    const html = desktop(await render("admin", "true", "/gestao/consumo"));
+    const anchors = [...html.matchAll(/<a [^>]*>/g)].map((match) => match[0]);
+    const gestao = anchors.filter((tag) => tag.includes('href="/gestao/'));
+    expect(gestao).toHaveLength(13);
+    for (const tag of gestao) expect(tag).toContain('data-prefetch="false"');
+    for (const tag of anchors.filter((item) => !item.includes('href="/gestao/'))) expect(tag).not.toContain("data-prefetch");
   });
 
   it("detalhe de uma reserva marca Reservas", async () => {

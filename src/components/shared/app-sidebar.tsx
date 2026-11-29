@@ -128,6 +128,12 @@ const manutencaoNav: NavItem[] = [
   { href: "/manutencao/preventiva", label: "Manutenção Preventiva", icon: CalendarCheck2 },
 ];
 
+// Ao entrar numa tela do grupo, o subitem marcado pode estar abaixo da parte visível do menu
+// (a lista é longa): rola só o necessário para ele aparecer.
+function showActiveSubitem(node: HTMLAnchorElement | null) {
+  node?.scrollIntoView?.({ block: "nearest" });
+}
+
 // Item que abre/fecha dentro do menu, mostrando os subitens. Começa aberto
 // quando o endereço atual pertence ao grupo; o clique no título só abre ou
 // fecha (não navega).
@@ -187,6 +193,9 @@ function NavGroup({
                 )}
                 <Link
                   href={child.href}
+                  // Sem pré-carregamento: abrir o grupo não dispara um pedido por subitem.
+                  prefetch={false}
+                  ref={active ? showActiveSubitem : undefined}
                   onClick={onNavigate}
                   aria-current={active ? "page" : undefined}
                   className={cn(

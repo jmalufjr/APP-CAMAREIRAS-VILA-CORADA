@@ -7,6 +7,7 @@ import { AppShell } from "@/gestao/components/layout/app-shell";
 import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { gestaoEnabled } from "@/gestao/lib/flag";
 import "@/gestao/styles/gestao-scoped.css";
+import "@/gestao/styles/gestao-moldura.css";
 
 export const metadata: Metadata = {
   title: "Vila Corada",
@@ -19,7 +20,8 @@ export default async function GestaoLayout({ children }: Readonly<{ children: Re
   if (!gestaoEnabled()) notFound();
   const cookieStore = await cookies();
   const identity = getBoundSessionIdentity(cookieStore.getAll());
-  // import dinamico: com a area desligada nada do sistema principal e carregado por este layout
+  // Com a area desligada nada do sistema principal e EXECUTADO por este layout (o proxy ja responde 404
+  // antes, e o notFound acima para aqui). O menu (AppSidebar) e importado no topo, mas so e desenhado abaixo.
   const { getCurrentProfile } = await import("@/lib/actions/session");
   const profile = await getCurrentProfile();
   if (profile.role !== "admin" || !profile.active) redirect("/");
