@@ -35,7 +35,10 @@ import { extractTopicsForPending } from "@/lib/review-topics";
 import {
   planExtraCleaning,
   planExtraCleaningV2,
+  planExtraCleaningV3,
+  extraCleaningToRemoveV3,
   EXTRA_RULES_V2_START,
+  EXTRA_RULES_V3_START,
   weekStartKey,
   EXTRA_BASE_TYPES,
   type ExtraBaseType,
@@ -242,14 +245,56 @@ async function allocateExtraCleaning(supabase: ReturnType<typeof createAdminClie
     const weekDays = days.filter((d) => weekStartKey(d) === wk);
     const weekEnd = addDays(wk, 6);
 
+    // A partir da V3 (30/11/2026) a mesma suíte só recebe a limpeza adicional a cada duas semanas: por isso a busca
+    // das já marcadas vai de 14 dias antes até 14 dias depois da semana (as regras antigas só olham a própria semana).
+    const isV3Week = wk >= EXTRA_RULES_V3_START;
     const { data: flaggedRows } = await supabase
       .from("daily_room_tasks")
-      .select("date, room_id")
+      .select("id, date, room_id, task_type, status, assigned_to, second_assigned_to, extra_cleaning_locked")
       .eq("extra_cleaning", true)
       .neq("status", "cancelado")
-      .gte("date", wk)
-      .lte("date", weekEnd);
-    const flagged = (flaggedRows ?? []).map((r) => ({ date: r.date as string, roomId: r.room_id as string }));
+      .gte("date", isV3Week ? addDays(wk, -14) : wk)
+      .lte("date", isV3Week ? addDays(weekEnd, 14) : weekEnd);
+    let flaggedAll = (flaggedRows ?? []).map((r) => ({
+      id: r.id as string,
+      date: r.date as string,
+      roomId: r.room_id as string,
+      type: r.task_type as ExtraBaseType,
+      adjustable:
+        r.status === "pendente" && !r.assigned_to && !r.second_assigned_to && !(r as { extra_cleaning_locked?: boolean }).extra_cleaning_locked,
+    }));
+
+    // Já marcadas que deixaram de cumprir as regras novas (saída com chegada; menos de 14 dias de outra limpeza adicional
+    // da mesma suíte) perdem a marca, desde que ainda não tenham camareira nem travamento do admin. Idempotente.
+    if (isV3Week) {
+      const toRemove = extraCleaningToRemoveV3({
+        adjustable: flaggedAll
+          .filter((f) => f.adjustable && f.date >= EXTRA_RULES_V3_START && weekDays.includes(f.date))
+          .map((f) => ({ taskId: f.id, date: f.date, roomId: f.roomId, type: f.type })),
+        fixed: flaggedAll
+          .filter((f) => !(f.adjustable && f.date >= EXTRA_RULES_V3_START && weekDays.includes(f.date)))
+          .map((f) => ({ date: f.date, roomId: f.roomId })),
+      });
+      for (const taskId of toRemove) {
+        const { data: undone, error } = await supabase
+          .from("daily_room_tasks")
+          .update({ extra_cleaning: false })
+          .eq("id", taskId)
+          .eq("status", "pendente")
+          .is("assigned_to", null)
+          .is("second_assigned_to", null)
+          .select("id")
+          .maybeSingle();
+        if (error || !undone) continue;
+        const { data: extraItems } = await supabase.from("checklist_items").select("id").eq("type", "limpeza_adicional");
+        const extraIds = (extraItems ?? []).map((i) => i.id as string);
+        if (extraIds.length > 0) {
+          await supabase.from("daily_room_task_checks").delete().eq("daily_room_task_id", taskId).in("checklist_item_id", extraIds);
+        }
+        flaggedAll = flaggedAll.filter((f) => f.id !== taskId);
+      }
+    }
+    const flagged = flaggedAll.map((f) => ({ date: f.date, roomId: f.roomId }));
 
     // Suítes que ficaram sem a limpeza adicional na semana anterior vêm primeiro (só se houve
     // alguma limpeza adicional lá — na primeira semana de uso ninguém tem prioridade).
@@ -258,7 +303,7 @@ async function allocateExtraCleaning(supabase: ReturnType<typeof createAdminClie
       .select("room_id")
       .eq("extra_cleaning", true)
       .neq("status", "cancelado")
-      .gte("date", addDays(wk, -7))
+      .gte("date", addDays(wk, isV3Week ? -14 : -7))
       .lte("date", addDays(wk, -1));
     let priorityRooms = new Set<string>();
     if ((prevRows ?? []).length > 0) {
@@ -294,7 +339,8 @@ async function allocateExtraCleaning(supabase: ReturnType<typeof createAdminClie
     // Dias anteriores a EXTRA_RULES_V2_START seguem a regra antiga; a partir dele vale a nova (teto do dia
     // conforme quantas suítes têm serviço, máximo 3, e ordem de prioridade dos dias da semana).
     const legacyDays = weekDays.filter((d) => d < EXTRA_RULES_V2_START);
-    const v2Days = weekDays.filter((d) => d >= EXTRA_RULES_V2_START);
+    const v2Days = weekDays.filter((d) => d >= EXTRA_RULES_V2_START && d < EXTRA_RULES_V3_START);
+    const v3Days = weekDays.filter((d) => d >= EXTRA_RULES_V3_START);
     const chosen: string[] = [];
     if (legacyDays.length > 0) {
       chosen.push(...planExtraCleaning({ days: legacyDays, flagged, candidates, priorityRooms }));
@@ -324,6 +370,29 @@ async function allocateExtraCleaning(supabase: ReturnType<typeof createAdminClie
           candidates: candidates.filter((c) => !chosen.includes(c.taskId)),
           priorityRooms,
           suitesWithServiceByDate,
+        })
+      );
+    }
+    if (v3Days.length > 0) {
+      const { data: serviceRowsV3 } = await supabase
+        .from("daily_room_tasks")
+        .select("date, room_id")
+        .in("date", v3Days)
+        .neq("status", "cancelado");
+      const roomsByDateV3 = new Map<string, Set<string>>();
+      (serviceRowsV3 ?? []).forEach((r) => {
+        const set = roomsByDateV3.get(r.date as string) ?? new Set<string>();
+        set.add(r.room_id as string);
+        roomsByDateV3.set(r.date as string, set);
+      });
+      chosen.push(
+        ...planExtraCleaningV3({
+          days: v3Days,
+          flagged,
+          // Saída com chegada não recebe mais a limpeza adicional.
+          candidates: candidates.filter((c) => c.type !== "preparacao"),
+          priorityRooms,
+          suitesWithServiceByDate: new Map(Array.from(roomsByDateV3.entries()).map(([d, s]) => [d, s.size])),
         })
       );
     }
