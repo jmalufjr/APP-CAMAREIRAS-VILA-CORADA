@@ -1788,8 +1788,8 @@ export default function QuestoesRespostasPage() {
                 No topo da tela ficam a lista de camareiras com as folgas fixas (adicionar, editar e excluir; quem sai continua
                 no histórico) e a lista de tipos de serviço (adicionar, editar nome, descrição e horário de chegada, mudar a
                 ordem e excluir). Na escala, toque num dia para trocar o serviço ou dar folga; nas semanas que ainda não
-                começaram, dá para trocar o serviço da semana de uma camareira. O que foi editado à mão ganha um cadeado e é
-                preservado pela Sincronização Parcial; a Sincronização Total recalcula tudo de hoje em diante. Toda edição
+                começaram, dá para trocar o serviço da semana de uma camareira. O que foi editado à mão ganha um cadeado e fica em amarelo (o mesmo amarelo das mesas editadas; só o
+                administrador e o gerente veem o amarelo) e é preservado pela Sincronização Parcial; a Sincronização Total recalcula tudo de hoje em diante. Toda edição
                 recalcula o rodízio dali em diante, sem nunca mudar o passado. O botão “Recalcular escala” faz o mesmo que a
                 Sincronização Parcial, só para a escala. A escala também é recalculada todos os dias, de madrugada.
               </P>

@@ -26,7 +26,7 @@ export default async function EscalaTrabalhoPage() {
       <ScheduleWarnings warnings={scheduleWarnings(weeks)} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm text-muted-foreground">
-          Toque num dia para trocar o serviço ou dar folga; o cadeado marca o que foi editado à mão (a sincronização parcial
+          Toque num dia para trocar o serviço ou dar folga; o cadeado e o amarelo marcam o que foi editado à mão (a sincronização parcial
           preserva; a total recalcula). Nas semanas que ainda não começaram, dá para trocar o serviço da semana.
         </p>
         <RecalculateButton />

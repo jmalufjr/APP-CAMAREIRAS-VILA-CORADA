@@ -172,16 +172,33 @@ export async function setScheduleDay(input: { date: string; staffId: string; kin
     return afterChange();
   }
   if (!["trabalho", "folga_fixa", "folga_domingo"].includes(input.kind)) return { error: "Tipo de dia inválido." };
+  const { data: assign } = await admin.from("work_days").select("week_id, work_weeks(regime)").eq("id", row.id).single();
+  const regime = (assign?.work_weeks as unknown as { regime: string } | null)?.regime;
   let arrival: string | null = null;
+  let departure: string | null = null;
   let serviceId: string | null = null;
   if (input.kind === "trabalho") {
     if (!input.serviceTypeId || !UUID.test(input.serviceTypeId)) return { error: "Escolha o serviço." };
     const { data: svc } = await admin.from("work_service_types").select("arrival_time").eq("id", input.serviceTypeId).maybeSingle();
     if (!svc) return { error: "Serviço não encontrado." };
     serviceId = input.serviceTypeId;
-    arrival = (svc.arrival_time as string).slice(0, 5);
+    if (regime === "antigo") {
+      // Regra antiga (até 15/12/2026): horário antigo daquele serviço na semana (ex.: Ajuda geral 8:00–16:20).
+      const { data: old } = await admin
+        .from("work_week_assignments")
+        .select("arrival_time, departure_time")
+        .eq("week_id", assign!.week_id)
+        .eq("service_type_id", serviceId)
+        .not("arrival_time", "is", null)
+        .limit(1)
+        .maybeSingle();
+      arrival = old ? (old.arrival_time as string).slice(0, 5) : null;
+      departure = old ? (old.departure_time as string).slice(0, 5) : null;
+    } else {
+      arrival = (svc.arrival_time as string).slice(0, 5);
+      departure = departureFor(arrival, input.date);
+    }
   }
-  const { data: assign } = await admin.from("work_days").select("week_id").eq("id", row.id).single();
   const { data: home } = await admin
     .from("work_week_assignments")
     .select("service_type_id")
@@ -195,7 +212,7 @@ export async function setScheduleDay(input: { date: string; staffId: string; kin
       service_type_id: serviceId,
       substitute: input.kind === "trabalho" && home?.service_type_id !== serviceId,
       arrival_time: arrival,
-      departure_time: arrival ? departureFor(arrival, input.date) : null,
+      departure_time: departure,
       locked: true,
       updated_at: new Date().toISOString(),
     })

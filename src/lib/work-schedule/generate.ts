@@ -262,7 +262,24 @@ export async function regenerateWorkSchedule(options?: { force?: boolean }): Pro
         if (row?.locked && !force) {
           fixedRow.add(s.id);
           kinds.set(s.id, row.kind as DayKind);
-          if (row.kind === "trabalho" && row.service_type_id) lockedService.set(s.id, row.service_type_id as string);
+          if (row.kind === "trabalho" && row.service_type_id) {
+            lockedService.set(s.id, row.service_type_id as string);
+            // Dia editado à mão: mantém o serviço e o cadeado, mas o horário segue sempre a regra da semana
+            // (regra antiga: horário antigo do serviço; 5x2: chegada do serviço + jornada + almoço).
+            const t = plan.timesOf(row.service_type_id as string, date);
+            dayUpserts.push({
+              date,
+              staff_id: s.id,
+              week_id: plan.weekId,
+              kind: row.kind,
+              service_type_id: row.service_type_id,
+              substitute: plan.homes.get(s.id) !== row.service_type_id,
+              arrival_time: t.arrival,
+              departure_time: t.departure,
+              locked: true,
+              updated_at: new Date().toISOString(),
+            });
+          }
           if (row.substitute) bumpSub(date, s.id);
           continue;
         }

@@ -21,6 +21,8 @@ function weekday(date: string): number {
 const ddmm = (date: string) => `${date.slice(8, 10)}/${date.slice(5, 7)}`;
 const FOLGA = "__folga__";
 const AUTO = "__auto__";
+// Célula editada à mão (só admin e gerente veem): mesmo amarelo das mesas editadas no café.
+const EDITED = "bg-amber-200 text-amber-950 [&_*]:text-amber-950 rounded-md";
 
 type EditTarget = { date: string; staffId: string; name: string; cell: ScheduleCell };
 
@@ -117,7 +119,9 @@ export function WorkScheduleTable({
                       {w.rows.map((r) => (
                         <tr key={r.staffId} className="border-t border-border align-top">
                           <td className="py-1.5 pr-2 text-sm font-medium whitespace-nowrap">{r.name}</td>
-                          <td className="py-1.5 pr-2 whitespace-nowrap">
+                          <td
+                            className={`py-1.5 pr-2 whitespace-nowrap ${editable && r.weekService?.locked && w.regime === "5x2" ? EDITED : ""}`}
+                          >
                             {editable && futureWeek && w.weekId ? (
                               <Select
                                 value={r.weekService?.serviceId ?? ""}
@@ -166,7 +170,7 @@ export function WorkScheduleTable({
                               </div>
                             );
                             return (
-                              <td key={d} className="px-1 py-1 text-center">
+                              <td key={d} className={`px-1 py-1 text-center ${editable && c?.locked ? EDITED : ""}`}>
                                 {canEdit ? (
                                   <button
                                     type="button"
