@@ -102,9 +102,9 @@ export default async function FiscalHealthPage({ searchParams }: { searchParams:
         <div className={styles.panelHead}><div><h2 id="situacao-chaves">O que está ligado</h2><p>Estas chaves são definidas no servidor por quem cuida do sistema.</p></div></div>
         <div className={styles.panelBody}>
           <ul className={styles.switches}>
-            <Switch title="Emitir nota de hospedagem" on={switches.nfseIssuance}>Permite autorizar a nota de hospedagem pela página da reserva.</Switch>
+            <Switch title="Emitir nota de hospedagem" on={switches.nfseIssuance}>Permite emitir a nota de hospedagem em “Emitir notas” e na página da reserva.</Switch>
             <Switch title="Emitir nota de consumo" on={switches.nfceIssuance}>
-              {`Permite emitir a nota do bar e do frigobar. Ambiente: ${switches.nfceEnvironment === "production" ? "produção" : switches.nfceEnvironment === "homologation" ? "teste (as notas não têm valor fiscal)" : "ainda não definido (nada é enviado)"}.`}
+              {`Permite emitir a nota do bar e do frigobar. Ambiente: ${switches.nfceEnvironment === "production" ? "de verdade (as notas têm valor fiscal)" : switches.nfceEnvironment === "homologation" ? "teste (as notas não têm valor fiscal e o consumo continua saindo na nota de hospedagem)" : "ainda não definido (nada é enviado)"}.`}
             </Switch>
             <Switch title="Buscar notas de serviço recebidas" on={switches.nfseCollection}>Traz as notas de serviços contratados pela pousada.</Switch>
             <Switch title="Buscar notas de compra e de frete" on={switches.dfeCollection}>Traz da SEFAZ as notas de fornecedores e de transportadoras.</Switch>

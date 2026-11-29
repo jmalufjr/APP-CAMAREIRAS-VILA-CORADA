@@ -38,6 +38,17 @@ export function CatalogCodes({ line }: { line: CatalogLine }) {
 }
 
 /**
+ * Os códigos de imposto de uma linha, recolhidos: quem confere os produtos precisa do nome da linha, não das
+ * siglas; elas ficam a um toque para a contabilidade e o suporte.
+ */
+export function CatalogCodeDetails({ line }: { line: CatalogLine }) {
+  return <details className={styles.inlineDetails}>
+    <summary>Códigos de imposto desta linha</summary>
+    <CatalogCodes line={line} />
+  </details>;
+}
+
+/**
  * Vínculo entre os produtos reais do frigobar e do bar e as linhas da planilha contábil. A tela sugere pelo nome;
  * nada vale para a nota antes de uma pessoa confirmar.
  */
@@ -128,7 +139,7 @@ export function ProductLinksPanel({ catalog, catalogVersion, canWrite }: { catal
       </div>
       <div className={styles.productMatch}>
         <span>{chosenLine ? "Nova linha escolhida" : linked ? "Linha confirmada" : line ? (view.exact ? "Sugestão · nome igual" : "Sugestão · nome parecido") : "Sem sugestão"}</span>
-        {(chosenLine ?? line) ? <><strong>{(chosenLine ?? line)!.description}</strong><CatalogCodes line={(chosenLine ?? line)!} /></>
+        {(chosenLine ?? line) ? <><strong>{(chosenLine ?? line)!.description}</strong><CatalogCodeDetails line={(chosenLine ?? line)!} /></>
           : <strong>{view.state === "stale" ? "A linha confirmada não existe mais na planilha. Escolha outra." : "Escolha a linha da planilha ao lado."}</strong>}
         {view.state === "stale" && line ? <span className={styles.pill} data-tone="danger">A planilha mudou depois desta confirmação: escolha a linha de novo</span> : null}
         {(chosenLine ?? line)?.pending ? <span className={styles.pill} data-tone="danger">Aguardando a contabilidade: bloqueia a nota</span> : null}

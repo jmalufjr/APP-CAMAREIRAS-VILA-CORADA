@@ -29,6 +29,8 @@ describe("subitens de Gestão no menu do sistema principal", () => {
       "Fiscal: Emitir notas -> /gestao/fiscal/emissao",
       "Fiscal: Notas emitidas -> /gestao/fiscal/emitidas",
       "Fiscal: Notas recebidas -> /gestao/fiscal/recebidas",
+      "Fiscal: Produtos -> /gestao/fiscal/produtos",
+      "Fiscal: Situação -> /gestao/fiscal/situacao",
     ]);
   });
 
@@ -54,11 +56,12 @@ describe("subitens de Gestão no menu do sistema principal", () => {
     expect(gestaoMenuItemsFor(true)).toBe(gestaoMenuItems);
   });
 
-  it("os subitens fiscais usam os mesmos nomes e enderecos da barra interna da area", () => {
-    const internal = new Map(fiscalSections.map((section) => [gestaoPath(section.path), section.label]));
+  it("os subitens fiscais sao as seis secoes da barra interna da area: mesmos nomes, enderecos e ordem", () => {
     const fiscal = gestaoMenuItems.filter((item) => item.section === "Fiscal");
-    expect(fiscal.length).toBeLessThanOrEqual(4);
-    for (const item of fiscal) expect(internal.get(item.href), item.href).toBe(item.label);
+    expect(fiscal.map((item) => `${item.label} -> ${item.href}`))
+      .toEqual(fiscalSections.map((section) => `${section.label} -> ${gestaoPath(section.path)}`));
+    // Quem esta fora da area fiscal acha Produtos e Situação pelo menu.
+    expect(fiscal.map((item) => item.label)).toEqual(expect.arrayContaining(["Produtos", "Situação"]));
   });
 
   it("a entrada da area e a primeira tela do menu", () => {
@@ -91,9 +94,11 @@ describe("subitem ativo", () => {
     ["/gestao/fiscal/emissao", "/gestao/fiscal/emissao"],
     ["/gestao/fiscal/emitidas", "/gestao/fiscal/emitidas"],
     ["/gestao/fiscal/recebidas", "/gestao/fiscal/recebidas"],
-    // Sem subitem proprio: ficam sob "Visão geral".
-    ["/gestao/fiscal/produtos", "/gestao/fiscal"],
-    ["/gestao/fiscal/situacao", "/gestao/fiscal"],
+    // Cada secao fiscal marca o seu proprio item (antes Produtos e Situação marcavam "Visão geral").
+    ["/gestao/fiscal/produtos", "/gestao/fiscal/produtos"],
+    ["/gestao/fiscal/situacao", "/gestao/fiscal/situacao"],
+    // Endereco antigo, sem item proprio, continua sob "Visão geral".
+    ["/gestao/fiscal/notas", "/gestao/fiscal"],
   ])("%s marca %s", (pathname, expected) => {
     expect(activeChildHref(pathname, hrefs)).toBe(expected);
   });

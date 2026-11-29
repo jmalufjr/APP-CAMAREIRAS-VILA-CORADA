@@ -81,15 +81,58 @@ export function collectionLines(data: unknown): CollectionLine[] {
   });
 }
 
-/** Resultado do teste de conexão da nota de hospedagem (rota já existente, que responde {transport}). */
+/** true quando o teste da nota de hospedagem foi feito no endereço de produção do portal (o da emissão de verdade). */
+export function lodgingProbeIsProduction(data: unknown): boolean {
+  return isObject(data) && data.environment === "production";
+}
+
+/**
+ * Resultado do teste de conexão da nota de hospedagem (rota já existente, que responde {environment, transport}).
+ * Enquanto a rota testar o ambiente de testes do portal, a frase diz isso com todas as letras: o resultado não
+ * garante o endereço de produção, onde a nota é emitida. Sem a informação do ambiente, vale o caso mais cauteloso.
+ */
 export function lodgingProbeLine(data: unknown): CollectionLine {
   const transport = isObject(data) ? String(data.transport ?? "") : "";
-  const label = "Nota de hospedagem (portal nacional)";
-  if (transport === "transport_verified") return { label, tone: "ok", text: "Conexão funcionando com o certificado instalado." };
+  const production = lodgingProbeIsProduction(data);
+  const label = production ? "Nota de hospedagem (portal nacional)" : "Nota de hospedagem (portal nacional · ambiente de testes)";
+  const place = production ? "O portal" : "O ambiente de testes do portal";
+  if (transport === "transport_verified") return { label, tone: "ok", text: production ? "Conexão funcionando com o certificado instalado."
+    : "O ambiente de testes do portal respondeu e aceitou o certificado instalado. Este teste não alcança o endereço usado na emissão de verdade." };
   if (transport === "credentials_missing") return { label, tone: "bad", text: "O certificado digital não está instalado no servidor." };
   if (transport === "credentials_invalid") return { label, tone: "bad", text: "O certificado instalado não pôde ser usado ou não é da empresa cadastrada." };
-  if (transport === "transport_rejected") return { label, tone: "bad", text: "O portal respondeu, mas recusou o certificado." };
-  return { label, tone: "warn", text: "O portal não respondeu agora. Tente de novo em alguns minutos." };
+  if (transport === "transport_rejected") return { label, tone: "bad", text: `${place} respondeu, mas recusou o certificado.` };
+  return { label, tone: "warn", text: `${place} não respondeu agora. Tente de novo em alguns minutos.` };
+}
+
+export type ActionOutcome = { title: string; tone: "ok" | "bad" | "warn"; lines: CollectionLine[]; note?: string };
+const worstTone = (lines: readonly CollectionLine[]): ActionOutcome["tone"] =>
+  lines.some(line => line.tone === "bad") ? "bad" : lines.some(line => line.tone === "warn") ? "warn" : "ok";
+
+/** O que mostrar depois de "Atualizar agora" (POST /gestao/api/fiscal/coletar), tenha dado certo ou não. */
+export function collectionOutcome(result: { ok: true; data: unknown } | { ok: false; message: string }): ActionOutcome {
+  if (!result.ok) return { title: "A atualização não foi feita", tone: "bad", lines: [], note: result.message };
+  const lines = collectionLines(result.data);
+  const tone = worstTone(lines);
+  return { title: tone === "ok" ? "Atualização concluída" : "Atualização concluída com avisos", tone, lines,
+    note: lines.length ? undefined : "A busca foi feita. Os horários desta página já mostram o resultado." };
+}
+
+/** O que mostrar depois de "Testar conexão": uma linha por serviço e o que o teste alcança. */
+export function probeOutcome(
+  lodging: { ok: true; data: unknown } | { ok: false; message: string },
+  consumption: { ok: true; data: unknown } | { ok: false; message: string },
+): ActionOutcome {
+  const lines: CollectionLine[] = [
+    lodging.ok ? lodgingProbeLine(lodging.data) : { label: "Nota de hospedagem (portal nacional)", tone: "bad", text: lodging.message },
+    consumption.ok ? consumptionProbeLine(consumption.data) : { label: "Nota de consumo (SEFAZ)", tone: "bad", text: consumption.message },
+  ];
+  const tone = worstTone(lines);
+  const testOnly = lodging.ok && !lodgingProbeIsProduction(lodging.data);
+  return {
+    title: tone !== "ok" ? "Teste concluído com avisos" : testOnly ? "Os serviços testados responderam" : "Conexão funcionando", tone, lines,
+    note: `O teste só confere se os serviços respondem. Ele não emite nem altera nenhuma nota.${testOnly
+      ? " Na nota de hospedagem ele confere o ambiente de testes do portal nacional, não o endereço da emissão de verdade." : ""}`,
+  };
 }
 
 /** Resultado da sonda do serviço de nota de consumo (GET /gestao/api/fiscal/nfce/status). */

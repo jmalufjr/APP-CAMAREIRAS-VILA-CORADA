@@ -4,58 +4,62 @@ import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { callFiscalApi } from "../fiscal-client";
 import styles from "../fiscal.module.css";
-import { collectionLines, consumptionProbeLine, lodgingProbeLine, type CollectionLine } from "./health-view";
+import { collectionOutcome, probeOutcome, type ActionOutcome } from "./health-view";
 
-type Outcome = { title: string; tone: "ok" | "bad" | "warn"; lines: CollectionLine[]; note?: string };
+type Running = "collect" | "probe" | null;
 
-/** Os dois botões da Situação: buscar notas novas agora e testar a conexão com os serviços de emissão. */
-export function HealthActions({ canWrite }: { canWrite: boolean }) {
+/**
+ * As duas ações da área: buscar notas novas agora (POST /gestao/api/fiscal/coletar) e testar a conexão com os
+ * serviços de emissão. Uma de cada vez; o mesmo pedido de busca serve à Situação e à Visão geral.
+ */
+function useHealthActions() {
   const router = useRouter();
-  const inFlight = useRef(false);
-  const [running, setRunning] = useState<"collect" | "probe" | null>(null);
+  const inFlightRef = useRef(false);
+  const [running, setRunning] = useState<Running>(null);
   const [refreshing, startRefresh] = useTransition();
-  const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const busy = running !== null || refreshing;
+  const [outcome, setOutcome] = useState<ActionOutcome | null>(null);
 
-  async function collect() {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setRunning("collect");
+  async function run(kind: Exclude<Running, null>, task: () => Promise<{ outcome: ActionOutcome; refresh: boolean }>) {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    setRunning(kind);
     setOutcome(null);
-    const result = await callFiscalApi("/api/fiscal/coletar", { method: "POST", body: {} });
-    if (result.ok) {
-      const lines = collectionLines(result.data);
-      const worst = lines.some(line => line.tone === "bad") ? "bad" : lines.some(line => line.tone === "warn") ? "warn" : "ok";
-      setOutcome({ title: worst === "ok" ? "Atualização concluída" : "Atualização concluída com avisos", tone: worst, lines,
-        note: lines.length ? undefined : "A busca foi feita. Os horários abaixo já mostram o resultado." });
-      startRefresh(() => router.refresh());
-    } else {
-      setOutcome({ title: "A atualização não foi feita", tone: "bad", lines: [], note: result.message });
+    try {
+      const result = await task();
+      setOutcome(result.outcome);
+      if (result.refresh) startRefresh(() => router.refresh());
+    } finally {
+      inFlightRef.current = false;
+      setRunning(null);
     }
-    inFlight.current = false;
-    setRunning(null);
   }
 
-  async function probe() {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setRunning("probe");
-    setOutcome(null);
+  const collect = () => run("collect", async () => {
+    const result = await callFiscalApi("/api/fiscal/coletar", { method: "POST", body: {} });
+    return { outcome: collectionOutcome(result), refresh: result.ok };
+  });
+  const probe = () => run("probe", async () => {
     const [lodging, consumption] = await Promise.all([
       callFiscalApi("/api/fiscal/sefin/preflight"),
       callFiscalApi("/api/fiscal/nfce/status"),
     ]);
-    const lines: CollectionLine[] = [
-      lodging.ok ? lodgingProbeLine(lodging.data) : { label: "Nota de hospedagem (portal nacional)", tone: "bad", text: lodging.message },
-      consumption.ok ? consumptionProbeLine(consumption.data) : { label: "Nota de consumo (SEFAZ)", tone: "bad", text: consumption.message },
-    ];
-    const worst = lines.some(line => line.tone === "bad") ? "bad" : lines.some(line => line.tone === "warn") ? "warn" : "ok";
-    setOutcome({ title: worst === "ok" ? "Conexão funcionando" : "Teste concluído com avisos", tone: worst, lines,
-      note: "O teste só confere se os serviços respondem. Ele não emite nem altera nenhuma nota." });
-    inFlight.current = false;
-    setRunning(null);
-  }
+    return { outcome: probeOutcome(lodging, consumption), refresh: false };
+  });
+  return { collect, probe, running, busy: running !== null || refreshing, outcome };
+}
 
+function OutcomeNotice({ outcome }: { outcome: ActionOutcome }) {
+  return <div className={styles.notice} data-tone={outcome.tone} role={outcome.tone === "bad" ? "alert" : "status"}>
+    <strong>{outcome.title}</strong>
+    {outcome.note ? <p>{outcome.note}</p> : null}
+    {outcome.lines.length ? <ul className={styles.resultList}>{outcome.lines.map(line => <li key={line.label}>
+      <strong>{line.label}</strong><span>{line.text}</span></li>)}</ul> : null}
+  </div>;
+}
+
+/** Os dois botões da Situação: buscar notas novas agora e testar a conexão com os serviços de emissão. */
+export function HealthActions({ canWrite }: { canWrite: boolean }) {
+  const { collect, probe, running, busy, outcome } = useHealthActions();
   return <div className={styles.healthActions}>
     <div className={styles.actions}>
       <button type="button" className={styles.button} disabled={busy || !canWrite} onClick={collect}>
@@ -65,11 +69,17 @@ export function HealthActions({ canWrite }: { canWrite: boolean }) {
     </div>
     {!canWrite ? <p className={styles.feedback} data-tone="warn">Seu acesso permite consultar. Atualizar e testar exigem um administrador.</p> : null}
     {running === "collect" ? <p className={styles.feedback} role="status">A busca pode levar até um minuto. Pode continuar usando o sistema.</p> : null}
-    {outcome ? <div className={styles.notice} data-tone={outcome.tone} role={outcome.tone === "bad" ? "alert" : "status"}>
-      <strong>{outcome.title}</strong>
-      {outcome.note ? <p>{outcome.note}</p> : null}
-      {outcome.lines.length ? <ul className={styles.resultList}>{outcome.lines.map(line => <li key={line.label}>
-        <strong>{line.label}</strong><span>{line.text}</span></li>)}</ul> : null}
-    </div> : null}
+    {outcome ? <OutcomeNotice outcome={outcome} /> : null}
+  </div>;
+}
+
+/** "Atualizar agora" da Visão geral: faz a busca ali mesmo e mostra o resultado, sem mudar de página. */
+export function CollectNow() {
+  const { collect, running, busy, outcome } = useHealthActions();
+  return <div className={styles.collectNow}>
+    <button type="button" className={styles.buttonQuiet} disabled={busy} onClick={collect}>
+      {running === "collect" ? "Buscando notas novas…" : "Atualizar agora"}</button>
+    {running === "collect" ? <p className={styles.feedback} role="status">Pode levar até um minuto.</p> : null}
+    {outcome ? <OutcomeNotice outcome={outcome} /> : null}
   </div>;
 }
