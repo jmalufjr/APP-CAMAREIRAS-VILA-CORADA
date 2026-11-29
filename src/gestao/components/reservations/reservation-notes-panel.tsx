@@ -17,10 +17,10 @@ import {
 } from "@/gestao/components/fiscal/note-state-display";
 import { ReservationInvoicePdf } from "./reservation-invoice-pdf";
 import {
-  CANCEL_REASON_MAX, CANCEL_REASON_MIN, CONSUMPTION_NOTE_CONTENTS, COVERED_BY_LODGING_MESSAGE, LODGING_NOTE_CONTENTS, OFFICIAL_NOTE_LABEL, TEST_NOTE_WARNING, UNREAD_FEEDBACK,
-  accountActionFeedback, accountStateNotes, courtesyLines, cancelReasonError, cleanCancelReason, consumptionAccountActions, consumptionCoveredByLodging, feedbackForState,
+  CANCEL_REASON_MAX, CANCEL_REASON_MIN, COVERED_BY_LODGING_MESSAGE, OFFICIAL_NOTE_LABEL, TEST_NOTE_WARNING, UNREAD_FEEDBACK,
+  accountActionFeedback, accountStateNotes, courtesyLines, cancelReasonError, cleanCancelReason, consumptionAccountActions, consumptionContentsHint, consumptionCoveredByLodging, feedbackForState,
   formatCents, formatDateTime, isOfficialConsumptionNote, isOfficialLodgingNote, isOpenNoteState, isTestEnvironment, issuedAccountWarnings, lodgingActions, lodgingBlocks,
-  lodgingBreakdownLines, lodgingContentsText, lodgingXmlHref, previewBlocks, recipientLabel, sefazAuthorizationText, testOnlyIssue,
+  lodgingBreakdownLines, lodgingContentsText, lodgingXmlHref, notesIntroText, previewBlocks, recipientLabel, sefazAuthorizationText, testOnlyIssue,
   type ConsumptionAccountPanel, type LodgingNotePanel, type NoteFeedback, type ReservationNotesPanelData,
 } from "./reservation-notes-model";
 import ledger from "./reservation-ledger.module.css";
@@ -311,7 +311,7 @@ export function ConsumptionNoteCard({ consumption, lodging, canWrite, busyKey, f
       <NoteStateBadge kind="consumption" state={shown}/>
     </header>
     {test ? <TestWarning/> : null}
-    <p className={styles.hint}>{CONSUMPTION_NOTE_CONTENTS}. Cada conta de consumo paga recebe a sua própria nota.</p>
+    <p className={styles.hint}>{consumptionContentsHint(consumption.nfceProduction)} Cada conta de consumo paga recebe a sua própria nota.</p>
     <NoteBlockList blocks={consumption.blocks}/>
     {waiting && covered ? <p className={styles.notice} role="note">{COVERED_BY_LODGING_MESSAGE}</p> : null}
     {consumption.hasTestNote && !test && shown !== TEST_NOTE_STATE ? <p className={styles.testWarning} role="note"><strong>Há nota de teste para este consumo.</strong> Ela não tem valor fiscal e não conta como nota emitida.</p> : null}
@@ -341,7 +341,7 @@ export function NoteCardPlaceholder({ kind, state, error }: { kind: NoteKind; st
 // Painel
 // ---------------------------------------------------------------------------------------------------------------
 
-export function ReservationNotesPanel({ reference, initial, checkoutPassed, stage, environment, expected, stamp }: {
+export function ReservationNotesPanel({ reference, initial, checkoutPassed, stage, environment, nfceProduction, expected, stamp }: {
   reference: string;
   /** Estágio da estadia (o mesmo dos selos do topo): o cartão mostra o mesmo estado que eles. */
   stage?: string | null;
@@ -351,6 +351,8 @@ export function ReservationNotesPanel({ reference, initial, checkoutPassed, stag
   checkoutPassed: boolean;
   /** Ambiente das notas de consumo lidas pela página (para os selos iniciais). */
   environment?: string | null;
+  /** A nota de consumo está ligada de verdade, pelo que a página já leu: vale para o cabeçalho enquanto o painel busca o resto. */
+  nfceProduction?: boolean | null;
   /** Valor atual da reserva, para avisar quando a nota de hospedagem emitida ficou diferente. */
   expected?: LodgingExpectedAmounts | null;
   /** Muda quando a página é atualizada com valores novos (preço, consumo lançado): o painel relê as notas. */
@@ -452,9 +454,9 @@ export function ReservationNotesPanel({ reference, initial, checkoutPassed, stag
   const startIssue = (target: NonNullable<typeof issuing>) => { if (busyKey === null) setIssuing(target); };
   const initialTest = testNoteContext(initial, environment);
   const initialState = (kind: NoteKind) => initial ? shownNoteState(kind, initial[kind].state, { stage, checkoutPassed, testEnvironment: initialTest.testEnvironment }) : null;
-  // No ambiente de teste o consumo ainda sai na nota de hospedagem: a regra das duas notas só é afirmada fora dele.
-  const intro = data && isTestEnvironment(data.consumption.environment) ? "Uma nota para a hospedagem e outra para o consumo do bar e do frigobar."
-    : `${LODGING_NOTE_CONTENTS}. ${CONSUMPTION_NOTE_CONTENTS}.`;
+  // A regra das duas notas só é afirmada com a nota de consumo ligada de verdade. Desligada ou em teste, o consumo
+  // sai na nota de hospedagem; e antes de os dados chegarem vale o que a página já leu (sem isso, a frase neutra).
+  const intro = notesIntroText(data ? data.consumption.nfceProduction : nfceProduction);
 
   return <section className={`${ledger.section} ${styles.panel}`} id="notas" aria-labelledby="reservation-notes-title" aria-busy={loading && !data}>
     <header className={ledger.heading}>

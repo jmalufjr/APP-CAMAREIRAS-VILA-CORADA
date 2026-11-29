@@ -130,10 +130,13 @@ describe("confirmação da nota de consumo", () => {
     expect(paymentDay(null)).toBeNull();
   });
 
-  it("diz o que entra na nota de consumo e onde saem as diárias e os extras", () => {
-    const html = consumptionConfirm();
+  it("diz o que entra na nota de consumo e onde saem as diárias e os extras, só com a nota de consumo ligada de verdade", () => {
+    const html = consumptionConfirm({ nfceProduction: true });
     expect(html).toContain("Nota de consumo (NFC-e): bar e frigobar do aplicativo. As diárias e os extras lançados na reserva saem na nota de hospedagem.");
     expect(html).not.toMatch(/\bquartos?\b/i);
+    // Desligada, em teste ou sem a informação: a confirmação não afirma a regra (o consumo sai na nota de hospedagem).
+    for (const props of [{}, { nfceProduction: false }, { nfceProduction: null }, { nfceProduction: false, test: true }, { nfceProduction: true, test: true }])
+      expect(consumptionConfirm(props)).not.toContain("bar e frigobar do aplicativo");
   });
 
   it("CPF inválido avisa e não entra na frase", () => {

@@ -168,6 +168,18 @@ describe("cartão da nota de hospedagem", () => {
     expect(html).not.toMatch(/\b(NSU|cStat|DPS|mTLS|quartos?)\b/i);
   });
 
+  it("rascunho gravado com o consumo junto, mas que hoje sai sem o consumo do aplicativo, não diz que leva o consumo da estadia", () => {
+    // O cartão não pode dizer "leva o consumo" enquanto o valor, as linhas e o cartão de consumo mostram que ele fica fora.
+    const html = lodgingCard(lodging({ scope: "total", status: "draft", invoiceId: INVOICE, revision: 2, amountCents: 110000, consumptionOutsideCents: 8450,
+      breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false } }));
+    expect(html).toContain("O consumo do bar e do frigobar do aplicativo (R$ 84,50) fica fora desta nota e sai na nota de consumo");
+    expect(html).not.toContain("+ consumo da estadia");
+    expect(html).toMatch(/<dt>Hospedagem<\/dt><dd>R\$ 950,00<\/dd>.*<dt>Extras<\/dt><dd>R\$ 150,00<\/dd>.*<dt>Valor da nota<\/dt><dd>R\$ 1\.100,00<\/dd>/);
+    // A nota que já saiu com o consumo junto continua dizendo que levou tudo.
+    expect(lodgingCard(lodging({ scope: "total", state: "issued", status: "issued", invoiceId: INVOICE, number: "321", consumptionOutsideCents: 0 })))
+      .toContain("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + consumo da estadia.");
+  });
+
   it("diz quanto de consumo fica fora da nota de hospedagem", () => {
     expect(lodgingCard(lodging({ consumptionOutsideCents: 8450 }))).toContain("O consumo do bar e do frigobar do aplicativo (R$ 84,50) fica fora desta nota e sai na nota de consumo");
     expect(lodgingCard(lodging({ consumptionOutsideCents: 0 }))).not.toContain("fica fora desta nota");
@@ -474,9 +486,17 @@ describe("cartão de consumo da reserva", () => {
     expect(html).toContain("<dt>Ambiente</dt><dd>Produção</dd>");
   });
 
-  it("diz o que entra na nota de consumo: bar e frigobar do aplicativo", () => {
-    const html = consumptionCard(consumption([account()]));
+  it("diz o que entra na nota de consumo (bar e frigobar do aplicativo) só com a nota de consumo ligada de verdade", () => {
+    const html = consumptionCard(consumption([account()], { nfceProduction: true }));
     expect(html).toContain("Nota de consumo (NFC-e): bar e frigobar do aplicativo. Cada conta de consumo paga recebe a sua própria nota.");
+    // Nota de consumo DESLIGADA: o ambiente lido é "produção", mas o consumo sai na nota de hospedagem. A regra não é afirmada.
+    const off = consumptionCard(consumption([account({ state: "included_in_lodging", routeMessage: "Incluído na nota de hospedagem" })], { nfceProduction: false }));
+    expect(off).toContain("Bar e frigobar. Cada conta de consumo paga recebe a sua própria nota.");
+    expect(off).not.toContain("bar e frigobar do aplicativo");
+    expect(off).toContain("Incluído na nota de hospedagem.");
+    // Em teste, ou sem a informação da rota, também não.
+    for (const extra of [{ environment: "homologation" as const, nfceProduction: false }, { nfceProduction: null }, {}])
+      expect(consumptionCard(consumption([account()], extra))).not.toContain("bar e frigobar do aplicativo");
   });
 
   it("avisa quando há mais contas do que o painel mostra", () => {
@@ -528,11 +548,25 @@ describe("peças do painel", () => {
       initial={{ lodging: { state: "issued", number: "321" }, consumption: { state: "pending", count: 1, issuedCount: 0, pendingCount: 1, hasTestNote: false } }}/>));
     for (const text of ['id="notas"', "Hospedagem e consumo", "Nota de hospedagem (NFS-e)", "Nota de consumo (NFC-e)", "Emitida", "Pendente", "Atualizar",
       "cada nota só sai depois que você confirma"]) expect(html).toContain(text);
-    // O cabeçalho já diz o que entra em cada nota, antes mesmo de os cartões carregarem.
-    expect(html).toContain("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. Nota de consumo (NFC-e): bar e frigobar do aplicativo. Nada é emitido sozinho");
+    // Sem saber se a nota de consumo está ligada, o cabeçalho não afirma a regra das duas notas: fica a frase neutra.
+    expect(html).toContain("Uma nota para a hospedagem e outra para o consumo do bar e do frigobar. Nada é emitido sozinho");
+    expect(html).not.toContain("bar e frigobar do aplicativo");
     expect(html).not.toContain(">Emitir nota<");
     // A confirmação só existe depois do clique.
     expect(html).not.toContain("Emitir nota de hospedagem");
+  });
+
+  it("o cabeçalho do painel só afirma a regra das duas notas com a nota de consumo ligada de verdade", () => {
+    const header = (nfceProduction?: boolean | null) => plain(renderToStaticMarkup(<ReservationNotesPanel reference="R1" checkoutPassed nfceProduction={nfceProduction}
+      initial={{ lodging: { state: "pending" }, consumption: { state: "pending", count: 1, issuedCount: 0, pendingCount: 1, hasTestNote: false } }}/>));
+    // Produção ligada (o que a página da reserva já leu): a regra aparece desde o primeiro desenho, sem trocar de texto depois.
+    expect(header(true)).toContain("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. Nota de consumo (NFC-e): bar e frigobar do aplicativo. Nada é emitido sozinho");
+    // Desligada, em teste ou não informada: o consumo sai na nota de hospedagem, e o cabeçalho não diz o contrário.
+    for (const value of [false, null, undefined]) {
+      const html = header(value);
+      expect(html).toContain("Uma nota para a hospedagem e outra para o consumo do bar e do frigobar. Nada é emitido sozinho");
+      expect(html).not.toContain("bar e frigobar do aplicativo");
+    }
   });
 
   it("ENCAIXE COM A ROTA: antes do check-out a rota manda 'não se aplica' e o cartão mostra o mesmo nome do selo do topo", () => {

@@ -27,6 +27,7 @@
  *       blocks?: { code, message, href? }[] },
  *     consumption: {
  *       state?: NoteState, environment?: NfceEnvironment, issuanceReady?: boolean, truncated?: boolean, blocks?: [...],
+ *       nfceProduction?: boolean,               // a nota de consumo está ligada de verdade; sem isso a tela não afirma a regra das duas notas
  *       accounts: Array<{ accountId: string, suiteLabel?: string (ou label), state?: NoteState,
  *         preview?: NfceIssuePreview | null,    // obrigatória para liberar "Emitir nota" (canIssue e bloqueios vêm dela)
  *         previewError?: { code, message } | null,
@@ -178,6 +179,11 @@ export type ReservationNotesPanelData = {
     truncated?: boolean;
     /** Existe nota de consumo de teste (sem valor fiscal) para esta reserva, além do estado real mostrado. */
     hasTestNote?: boolean;
+    /**
+     * A nota de consumo está ligada de verdade (produção): só então o bar e o frigobar do aplicativo saem em nota
+     * própria. false = desligada ou em teste (o consumo sai na nota de hospedagem). null = a rota não informou.
+     */
+    nfceProduction?: boolean | null;
   };
 };
 
@@ -394,6 +400,7 @@ export function normalizeReservationNotesPanel(raw: unknown): ReservationNotesPa
     consumption: {
       state, accounts, blocks: consumptionBlocks, truncated: consumption.truncated === true,
       hasTestNote: consumption.hasTestNote === true || raw.hasTestNote === true,
+      nfceProduction: typeof consumption.nfceProduction === "boolean" ? consumption.nfceProduction : null,
       environment: environment(consumption.environment) ?? environment(raw.environment)
         ?? accounts.map(entry => entry.preview?.environment ?? entry.document?.environment ?? null).find(Boolean) ?? null,
     },
@@ -490,6 +497,17 @@ export function sefazAuthorizationText(document: Pick<NoteDocument, "status" | "
 /** O que entra em cada nota, em uma frase (sem ponto final, para a tela completar). */
 export const LODGING_NOTE_CONTENTS = "Nota de hospedagem (NFS-e): diárias + extras lançados na reserva";
 export const CONSUMPTION_NOTE_CONTENTS = "Nota de consumo (NFC-e): bar e frigobar do aplicativo";
+/*
+ * A regra "bar e frigobar do aplicativo saem na nota de consumo" só é afirmada quando a nota de consumo está ligada
+ * de verdade (nfceProduction === true). Desligada ou em teste, o consumo sai na nota de hospedagem; sem a informação,
+ * a tela não afirma nada: ficam as frases neutras de antes da regra.
+ */
+/** Cabeçalho do painel "Hospedagem e consumo": a regra das duas notas, ou a frase neutra enquanto ela não vale. */
+export const notesIntroText = (nfceProduction: boolean | null | undefined) =>
+  nfceProduction === true ? `${LODGING_NOTE_CONTENTS}. ${CONSUMPTION_NOTE_CONTENTS}.` : "Uma nota para a hospedagem e outra para o consumo do bar e do frigobar.";
+/** Dica do cartão da nota de consumo: o que entra nela, só quando ela está ligada de verdade. */
+export const consumptionContentsHint = (nfceProduction: boolean | null | undefined) =>
+  nfceProduction === true ? `${CONSUMPTION_NOTE_CONTENTS}.` : "Bar e frigobar.";
 
 export type NoteAmountLine = { label: string; value: string; /** A linha do valor da nota (a soma das outras). */ total?: boolean };
 /**
@@ -511,14 +529,18 @@ export function lodgingBreakdownLines(breakdown: LodgingBreakdown | null | undef
  * Frase do cartão da nota de hospedagem: o que entra nela (sempre diárias + extras lançados na reserva), o consumo
  * que também entra quando há, e o consumo do aplicativo que fica de fora e sai na nota de consumo.
  */
-export function lodgingContentsText(lodging: Pick<LodgingNotePanel, "scope" | "includesConsumption" | "consumptionOutsideCents" | "breakdown">): string {
-  // Nota com o consumo junto (modelo de antes da nota de consumo): leva tudo.
-  if (lodging.scope === "total") return `${LODGING_NOTE_CONTENTS} + consumo da estadia.`;
+export function lodgingContentsText(lodging: Pick<LodgingNotePanel, "scope" | "includesConsumption" | "consumptionOutsideCents" | "breakdown"> & Partial<Pick<LodgingNotePanel, "status">>): string {
+  const outsideCents = typeof lodging.consumptionOutsideCents === "number" && lodging.consumptionOutsideCents > 0 ? lodging.consumptionOutsideCents : 0;
+  // Nota que já foi para o portal (emitida, aguardando resposta ou cancelada): o que ela levou não muda mais.
+  const sent = lodging.status === "issued" || lodging.status === "submitting" || lodging.status === "unknown" || lodging.status === "cancelled";
+  // Nota com o consumo junto (modelo de antes da nota de consumo): leva tudo. Rascunho ou recusada gravada nesse
+  // modelo, mas que hoje sairia sem o consumo do aplicativo (o valor e as linhas já mostram isso), segue o caminho de baixo.
+  if (lodging.scope === "total" && (sent || outsideCents === 0)) return `${LODGING_NOTE_CONTENTS} + consumo da estadia.`;
   const inside = lodging.breakdown?.consumptionCents ?? 0;
   const carried = lodging.includesConsumption === true || inside > 0
     ? ` Também entra aqui o consumo da reserva que não tem nota de consumo própria${inside > 0 ? ` (${formatCents(inside)})` : ""}, como o lançado à mão.` : "";
-  const outside = typeof lodging.consumptionOutsideCents === "number" && lodging.consumptionOutsideCents > 0
-    ? ` O consumo do bar e do frigobar do aplicativo (${formatCents(lodging.consumptionOutsideCents)}) fica fora desta nota e sai na nota de consumo, ao lado.` : "";
+  const outside = outsideCents > 0
+    ? ` O consumo do bar e do frigobar do aplicativo (${formatCents(outsideCents)}) fica fora desta nota e sai na nota de consumo, ao lado.` : "";
   return `${LODGING_NOTE_CONTENTS}.${carried}${outside}`;
 }
 
@@ -733,20 +755,27 @@ export function feedbackForState(kind: "lodging" | "consumption", state: NoteSta
   if (state === "cancelled") return { tone: "success", message: `${name} cancelada.` };
   return { tone: "pending", message: "Pedido concluído. Confira a situação da nota." };
 }
+/** A frase com que a rota anuncia uma nota de consumo emitida: "Nota de consumo nº 12 emitida." (o número é opcional). */
+const ISSUE_ANNOUNCEMENT = /^Nota de consumo(?: n[º°o]\.? ?\d+)? emitida\.?$/i;
 /**
  * Retorno de uma ação na nota de consumo: a frase que a rota mandou (já em português simples), com o tom do estado
  * em que a nota ficou. Sem frase da rota, vale a do painel. Nota de teste emitida sempre leva o aviso.
  */
-export function consumptionFeedback(state: NoteState | null, detail: { serverMessage?: string | null; test?: boolean; rejection?: string | null } = {}): NoteFeedback {
+export function consumptionFeedback(state: NoteState | null, detail: { serverMessage?: string | null; test?: boolean; rejection?: string | null;
+  /** O pedido foi recusado (cancelamento que a SEFAZ não aceitou, conta que já tinha nota...): a frase é a da recusa. */ refused?: boolean } = {}): NoteFeedback {
   const base = feedbackForState("consumption", state, detail);
   const serverMessage = text(detail.serverMessage, 300);
   if (!serverMessage) return base;
   // Frase da rota que não fala em teste (servidor antigo) nunca é repetida para nota de teste: vale a do painel.
   const replace = detail.test && (state === "issued" || state === "cancelled") && !/teste/i.test(serverMessage);
   if (replace) return base;
+  // Pedido recusado nunca aparece em verde nem ganha o aviso de nota oficial, mesmo que a nota continue emitida:
+  // o que a pessoa pediu não aconteceu, e a frase é a da recusa.
+  if (detail.refused) return { tone: base.tone === "success" ? "danger" : base.tone, message: serverMessage };
   // Nota de verdade emitida: a frase da rota ("Nota de consumo nº 12 emitida.") ganha o aviso de que ela vale.
-  // Só a frase que anuncia a emissão: um aviso sobre outra ação (cancelamento que não saiu, por exemplo) fica como veio.
-  const official = state === "issued" && !detail.test && /emitida\.?\s*$/i.test(serverMessage);
+  // Só a frase que anuncia a emissão, inteira: um aviso sobre outra ação que também termina em "emitida" (cancelamento
+  // que a SEFAZ não aceitou: "... A nota continua emitida.") fica como veio.
+  const official = state === "issued" && !detail.test && ISSUE_ANNOUNCEMENT.test(serverMessage);
   return { tone: base.tone, message: official ? `${serverMessage.replace(/[.\s]+$/, "")}. ${OFFICIAL_NOTE_LABEL}.` : serverMessage };
 }
 
@@ -765,5 +794,5 @@ export function accountActionFeedback(accountId: string, fresh: ReservationNotes
   // Nota de teste aceita pela SEFAZ: tom de aviso (nunca verde) e frase que não diz "emitida".
   return consumptionFeedback(state === TEST_NOTE_STATE ? "issued" : state, {
     serverMessage: result.ok ? (typeof result.body.message === "string" ? result.body.message : null) : result.message,
-    test: test || state === TEST_NOTE_STATE, rejection: note?.rejectionMessage });
+    test: test || state === TEST_NOTE_STATE, rejection: note?.rejectionMessage, refused: !result.ok });
 }

@@ -6,9 +6,10 @@ import {
   newRequestId, normalizeNoteDocument, normalizeNotePreview, normalizeReservationNotesPanel, panelConsumptionState, parseConsumerCpf, previewBlocks, recipientLabel,
   safeAreaHref, serviceFeeLine, testOnlyIssue, courtesyLines, HAND_ADJUSTED_MESSAGE, UNCERTAIN_MESSAGE,
   CONSUMPTION_NOTE_CONTENTS, LODGING_NOTE_CONTENTS, OFFICIAL_NOTE_LABEL, isOfficialConsumptionNote, isOfficialLodgingNote, lodgingBreakdownLines, lodgingContentsText,
-  sefazAuthorizationText,
+  sefazAuthorizationText, consumptionContentsHint, notesIntroText,
   type ConsumptionAccountPanel, type LodgingNotePanel,
 } from "./reservation-notes-model";
+import { NFCE_ERROR_MESSAGES } from "@/gestao/lib/integrations/fiscal/nfce-errors";
 
 // Valores fictícios: CPF e CNPJ de exemplo com dígitos verificadores válidos, ids sintéticos.
 const CPF = "52998224725";
@@ -70,6 +71,41 @@ describe("o que entra em cada nota", () => {
     expect(plain(carried)).toContain("Também entra aqui o consumo da reserva que não tem nota de consumo própria (R$ 40,00), como o lançado à mão.");
     // Nota antiga, com o consumo junto.
     expect(lodgingContentsText(lodgingPart({ scope: "total", consumptionOutsideCents: 0 }))).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + consumo da estadia.");
+  });
+
+  it("rascunho ou recusada gravada com o consumo junto, mas que hoje sai sem o consumo do aplicativo, não diz que leva o consumo da estadia", () => {
+    // Sobra de antes de a nota de consumo ser ligada: a linha ainda diz "total", mas o valor de hoje já é só de hospedagem.
+    for (const status of ["draft", "rejected", null] as const) {
+      const text = plain(lodgingContentsText(lodgingPart({ scope: "total", status, consumptionOutsideCents: 8450 })));
+      expect(text).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. O consumo do bar e do frigobar do aplicativo (R$ 84,50) fica fora desta nota e sai na nota de consumo, ao lado.");
+      expect(text).not.toContain("+ consumo da estadia");
+    }
+    // Com consumo lançado à mão dentro dela, a frase também diz isso (e continua sem "leva tudo").
+    const carried = plain(lodgingContentsText(lodgingPart({ scope: "total", status: "draft", consumptionOutsideCents: 8450, includesConsumption: true,
+      breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false } })));
+    expect(carried).toContain("Também entra aqui o consumo da reserva que não tem nota de consumo própria (R$ 40,00)");
+    expect(carried).toContain("(R$ 84,50) fica fora desta nota");
+    // Nota que já foi para o portal com o consumo junto continua dizendo que levou tudo, e rascunho sem nada de fora também.
+    for (const status of ["issued", "submitting", "unknown", "cancelled"] as const)
+      expect(lodgingContentsText(lodgingPart({ scope: "total", status, consumptionOutsideCents: 8450 }))).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + consumo da estadia.");
+    for (const outside of [0, null, undefined])
+      expect(lodgingContentsText(lodgingPart({ scope: "total", status: "draft", consumptionOutsideCents: outside }))).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva + consumo da estadia.");
+  });
+
+  it("a regra das duas notas só é afirmada com a nota de consumo ligada de verdade", () => {
+    const read = (consumption: Record<string, unknown>) => normalizeReservationNotesPanel(response({ consumption: { accounts: [], ...consumption } }))!.consumption;
+    expect(read({ environment: "production", nfceProduction: true }).nfceProduction).toBe(true);
+    // Nota de consumo DESLIGADA: o ambiente lido continua "produção", mas a regra não vale (o consumo sai na nota de hospedagem).
+    expect(read({ environment: "production", nfceProduction: false }).nfceProduction).toBe(false);
+    expect(read({ environment: "homologation", nfceProduction: false }).nfceProduction).toBe(false);
+    // Rota que não informou (ou informou outra coisa): a tela não afirma nada.
+    for (const value of [undefined, null, "true", 1]) expect(read({ environment: "production", nfceProduction: value }).nfceProduction).toBeNull();
+    expect(notesIntroText(true)).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. Nota de consumo (NFC-e): bar e frigobar do aplicativo.");
+    expect(consumptionContentsHint(true)).toBe("Nota de consumo (NFC-e): bar e frigobar do aplicativo.");
+    for (const value of [false, null, undefined]) {
+      expect(notesIntroText(value)).toBe("Uma nota para a hospedagem e outra para o consumo do bar e do frigobar.");
+      expect(consumptionContentsHint(value)).toBe("Bar e frigobar.");
+    }
   });
 
   it("mostra Hospedagem, Extras e Valor da nota, e as linhas sempre somam o valor", () => {
@@ -522,11 +558,10 @@ describe("textos da tela", () => {
   it("na nota de consumo, usa a frase da rota com o tom do estado e nunca esquece o aviso de teste", () => {
     expect(consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida." }))
       .toEqual({ tone: "success", message: "Nota de consumo nº 12 emitida. Nota oficial, com validade fiscal." });
-    // A frase que já fala da validade não é repetida; aviso de outra ação numa nota emitida fica como veio.
+    // A frase que já fala da validade não é repetida.
     expect(consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida. Nota oficial, com validade fiscal." }).message)
       .toBe("Nota de consumo nº 12 emitida. Nota oficial, com validade fiscal.");
-    expect(consumptionFeedback("issued", { serverMessage: "A SEFAZ não confirmou o cancelamento. A nota continua valendo." }).message)
-      .toBe("A SEFAZ não confirmou o cancelamento. A nota continua valendo.");
+    expect(consumptionFeedback("issued", { serverMessage: "Nota de consumo emitida." }).message).toBe("Nota de consumo emitida. Nota oficial, com validade fiscal.");
     // Frase de servidor que diz "emitida" nunca é repetida para nota de teste; a frase nova do servidor passa como veio.
     expect(consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida.", test: true }))
       .toEqual({ tone: "pending", message: "Nota de teste registrada no ambiente de teste. Sem valor fiscal." });
@@ -540,6 +575,26 @@ describe("textos da tela", () => {
       consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida.", test: true }).message])
       expect(message).not.toMatch(/oficial|validade fiscal/i);
     expect(consumptionFeedback("cancelled").message).toBe("Nota de consumo cancelada.");
+  });
+
+  it("aviso sobre OUTRA ação numa nota emitida fica como veio: 'oficial' só acompanha a frase que anuncia a emissão", () => {
+    // Frases que o servidor manda de verdade (nfce-errors.ts e nfce-issuance.server.ts) e que também terminam em "emitida".
+    const cancelRefused = "A SEFAZ não aceitou o cancelamento. Motivo: Rejeição: prazo de cancelamento superior ao previsto na legislação (código 501). A nota continua emitida.";
+    const real = [NFCE_ERROR_MESSAGES.CANCEL_REJECTED, cancelRefused, NFCE_ERROR_MESSAGES.ALREADY_ISSUED, "Esta conta já tem a nota de consumo nº 12 emitida.",
+      NFCE_ERROR_MESSAGES.CANCEL_UNCERTAIN, NFCE_ERROR_MESSAGES.NOT_ISSUED, NFCE_ERROR_MESSAGES.ISSUE_BLOCKED];
+    expect(NFCE_ERROR_MESSAGES.CANCEL_REJECTED).toMatch(/emitida\.$/);
+    expect(NFCE_ERROR_MESSAGES.ALREADY_ISSUED).toMatch(/emitida\.$/);
+    for (const serverMessage of real) {
+      // Mesmo sem saber que o pedido foi recusado, a frase não ganha o aviso de nota oficial.
+      expect(consumptionFeedback("issued", { serverMessage }).message).toBe(serverMessage);
+      // Sabendo que foi recusado: a frase da recusa, e nunca em verde.
+      expect(consumptionFeedback("issued", { serverMessage, refused: true })).toEqual({ tone: "danger", message: serverMessage });
+    }
+    // Pedido recusado nunca ganha "oficial", nem que a frase fosse a de emissão.
+    expect(consumptionFeedback("issued", { serverMessage: "Nota de consumo nº 12 emitida.", refused: true }).message).toBe("Nota de consumo nº 12 emitida.");
+    // Recusa numa nota que não está emitida mantém o tom do estado.
+    expect(consumptionFeedback("processing", { serverMessage: NFCE_ERROR_MESSAGES.NFCE_UNCERTAIN, refused: true }).tone).toBe("pending");
+    expect(consumptionFeedback("rejected", { serverMessage: "A SEFAZ recusou a nota: CPF inválido.", refused: true }).tone).toBe("danger");
   });
 });
 
@@ -664,6 +719,25 @@ describe("retorno de uma ação na nota de consumo", () => {
     expect(accountActionFeedback(ACCOUNT, real, classifyFiscalResponse(200, { ok: true, outcome: "issued" }, "falhou")))
       .toEqual({ tone: "success", message: "Nota de consumo emitida. Nota oficial, com validade fiscal." });
     expect(accountActionFeedback(ACCOUNT, real, classifyFiscalResponse(200, { ok: true, outcome: "issued", message: "Nota de consumo nº 12 emitida." }, "falhou")))
+      .toEqual({ tone: "success", message: "Nota de consumo nº 12 emitida. Nota oficial, com validade fiscal." });
+  });
+
+  it("REPRODUZ O ACHADO: cancelamento que a SEFAZ não aceitou não aparece em verde nem como 'Nota oficial'", () => {
+    // Depois da recusa a nota continua emitida: é o que o painel relê e o que a rota manda junto com o erro (409).
+    const fresh = panel({ state: "issued", document: document({ environment: "production" }) });
+    const refusals: [string, string][] = [
+      ["CANCEL_REJECTED", NFCE_ERROR_MESSAGES.CANCEL_REJECTED],
+      ["CANCEL_REJECTED", "A SEFAZ não aceitou o cancelamento. Motivo: Rejeição: prazo de cancelamento superior ao previsto na legislação (código 501). A nota continua emitida."],
+      ["CANCEL_UNCERTAIN", NFCE_ERROR_MESSAGES.CANCEL_UNCERTAIN],
+      ["ALREADY_ISSUED", NFCE_ERROR_MESSAGES.ALREADY_ISSUED],
+    ];
+    for (const [code, message] of refusals) {
+      const feedback = accountActionFeedback(ACCOUNT, fresh, classifyFiscalResponse(409, { ok: false, code, message, document: document({ environment: "production" }) }, "falhou"));
+      expect(feedback).toEqual({ tone: "danger", message });
+      expect(feedback.message).not.toMatch(/oficial|validade fiscal/i);
+    }
+    // A consulta que confirma a nota emitida continua anunciando que ela vale.
+    expect(accountActionFeedback(ACCOUNT, fresh, classifyFiscalResponse(200, { ok: true, outcome: "issued", document: document(), message: "Nota de consumo nº 12 emitida." }, "falhou")))
       .toEqual({ tone: "success", message: "Nota de consumo nº 12 emitida. Nota oficial, com validade fiscal." });
   });
 

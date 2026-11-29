@@ -208,6 +208,12 @@ describe("o que a confirmação mostra", () => {
     expect(plan).toMatchObject({ ready: true, amountCents: 100000, revision: 0, consumptionOutsideCents: 8450, includesConsumption: false, recipient: { name: "Empresa Sintética Ltda" } });
     // Enquanto a nota de consumo de verdade não está ligada, a nota de hospedagem leva o consumo junto.
     expect(lodgingIssuePlan(panel({ scope: "total", amountCents: 108450 }))).toMatchObject({ ready: true, amountCents: 108450, includesConsumption: true });
+    // Rascunho gravado com o consumo junto antes de a nota de consumo ser ligada: a nota de agora sai sem o consumo do
+    // aplicativo, e a confirmação não pode dizer que ela leva o consumo da estadia.
+    expect(lodgingIssuePlan(panel({ scope: "total", amountCents: 100000, consumptionOutsideCents: 8450 })))
+      .toMatchObject({ ready: true, amountCents: 100000, consumptionOutsideCents: 8450, includesConsumption: false, carriesConsumption: false });
+    expect(lodgingIssuePlan(panel({ scope: "total", amountCents: 104000, consumptionOutsideCents: 8450, includesConsumption: true })))
+      .toMatchObject({ ready: true, includesConsumption: false, carriesConsumption: true });
   });
 
   it("hospedagem pronta leva a composição do valor (hospedagem, extras e consumo dentro da nota) para a confirmação", () => {

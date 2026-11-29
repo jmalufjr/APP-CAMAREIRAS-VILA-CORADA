@@ -121,8 +121,9 @@ export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, in
   </>;
 }
 
-export function ConsumptionConfirmContent({ account, amountCents, test, cpfInput, cpf, busy, notice, error, onCpf }: {
+export function ConsumptionConfirmContent({ account, amountCents, test, nfceProduction = null, cpfInput, cpf, busy, notice, error, onCpf }: {
   account: ConsumptionAccountPanel; amountCents: number; test: boolean; cpfInput: string; cpf: ConsumerCpfResult; busy: boolean;
+  /** A nota de consumo está ligada de verdade: só então a confirmação afirma o que sai em cada nota. */ nfceProduction?: boolean | null;
   notice?: string | null; error?: string | null; onCpf: (value: string) => void;
 }) {
   const fieldId = useId();
@@ -133,7 +134,7 @@ export function ConsumptionConfirmContent({ account, amountCents, test, cpfInput
   return <>
     <ChangeNotice message={notice}/>
     <IssueConfirmation amountCents={amountCents} target={cpf.ok ? consumerLabel(cpf.cpf) : "o CPF que você informar abaixo"} test={test}/>
-    <p className={styles.hint}>{CONSUMPTION_NOTE_CONTENTS}. As diárias e os extras lançados na reserva saem na nota de hospedagem.</p>
+    {nfceProduction === true && !test ? <p className={styles.hint}>{CONSUMPTION_NOTE_CONTENTS}. As diárias e os extras lançados na reserva saem na nota de hospedagem.</p> : null}
     {preview ? <p className={styles.hint}>{preview.items.length} {preview.items.length === 1 ? "item" : "itens"} da conta {account.label}
       {paidDay ? `, paga em ${paidDay}${preview.paymentLabel ? ` (${preview.paymentLabel})` : ""}` : ""}.
       {fee ? ` ${fee.label}: ${fee.value}.` : ""} A nota não pode ser editada depois de emitida.</p> : null}
@@ -303,6 +304,7 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
           recipient={shownRecipient} busy={busy} notice={notice} error={error} onRecipient={setRecipient}/> : null}
         {lodgingPlan && !lodgingPlan.ready ? <NotReadyContent message={lodgingPlan.message} blocks={lodgingPlan.blocks}/> : null}
         {consumptionPlan?.ready ? <ConsumptionConfirmContent account={consumptionPlan.account} amountCents={consumptionPlan.amountCents} test={consumptionPlan.test}
+          nfceProduction={data?.consumption.nfceProduction}
           cpfInput={cpfInput} cpf={cpf} busy={busy} notice={notice} error={error} onCpf={setCpfInput}/> : null}
         {consumptionPlan && !consumptionPlan.ready ? (consumptionPlan.choices.length
           ? <AccountChoiceContent message={consumptionPlan.message} choices={consumptionPlan.choices} onChoose={setChosenAccount}/>

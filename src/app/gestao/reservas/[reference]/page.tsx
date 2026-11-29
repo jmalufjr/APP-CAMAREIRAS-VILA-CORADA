@@ -157,7 +157,7 @@ export default async function ReservationDetailPage({ params }: { params: Promis
         </section>
 
         <ReservationMoneyWorkspace reservation={reservation} charges={charges} receivables={currentReceivables} financial={financial} paymentsAvailable={receivableStore.state === "connected"} commissionStore={commissionStore}/>
-        <ReservationNotesPanel reference={reservation.reference} initial={notes ?? null} checkoutPassed={notesContext.checkoutPassed} environment={noteStore.environment}
+        <ReservationNotesPanel reference={reservation.reference} initial={notes ?? null} checkoutPassed={notesContext.checkoutPassed} environment={noteStore.environment} nfceProduction={noteStore.nfceProduction}
           stage={reservationStayStage(reservation.status, reservation.checkInDate, reservation.checkOutDate, asOfDate)}
           expected={notesContext.expected} stamp={notesContext.stamp}/>
       </section>;
@@ -203,7 +203,7 @@ export default async function ReservationDetailPage({ params }: { params: Promis
       </section>
 
       <ReservationMoneyWorkspace reservation={detail} charges={charges} receivables={currentReceivables} financial={financial} paymentsAvailable={receivableStore.state === "connected"} commissionStore={commissionStore}/>
-      <ReservationNotesPanel reference={detail.reference} initial={notes ?? null} checkoutPassed={notesContext.checkoutPassed} environment={noteStore.environment}
+      <ReservationNotesPanel reference={detail.reference} initial={notes ?? null} checkoutPassed={notesContext.checkoutPassed} environment={noteStore.environment} nfceProduction={noteStore.nfceProduction}
         stage={reservationStayStage(detail.status, detail.checkInDate, detail.checkOutDate, asOfDate)}
         expected={notesContext.expected} stamp={notesContext.stamp}/>
     </section>;

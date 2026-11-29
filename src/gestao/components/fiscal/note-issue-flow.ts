@@ -190,9 +190,12 @@ export function lodgingIssuePlan(data: ReservationNotesPanelData, checkoutPassed
   if (blocks.length) return { ready: false, message: "A nota de hospedagem ainda não pode ser emitida.", blocks };
   if (!lodgingActions(lodging, true, false).issue || typeof lodging.amountCents !== "number")
     return { ready: false, message: "Não foi possível calcular o valor desta nota agora. Nada foi enviado; atualize e tente de novo.", blocks: [] };
+  // A nota que vai sair agora leva o consumo todo (modelo "total") só quando nada fica de fora dela. Rascunho ou
+  // recusada gravada nesse modelo antes de a nota de consumo ser ligada sai hoje sem o consumo do aplicativo.
+  const total = lodging.scope === "total" && !((lodging.consumptionOutsideCents ?? 0) > 0);
   return { ready: true, amountCents: lodging.amountCents, revision: lodging.revision, recipient: lodging.recipient,
-    consumptionOutsideCents: lodging.consumptionOutsideCents ?? null, includesConsumption: lodging.scope === "total",
-    carriesConsumption: lodging.scope !== "total" && lodging.includesConsumption === true, breakdown: lodging.breakdown ?? null };
+    consumptionOutsideCents: lodging.consumptionOutsideCents ?? null, includesConsumption: total,
+    carriesConsumption: !total && lodging.includesConsumption === true, breakdown: lodging.breakdown ?? null };
 }
 
 export type ConsumptionIssuePlan =
