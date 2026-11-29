@@ -1,11 +1,14 @@
 import type { InvoiceSummary } from "@/gestao/lib/integrations/fiscal/invoice";
 import type { InvoiceArchiveEntry } from "@/gestao/lib/integrations/fiscal/invoice-archive";
-import { lodgingNoteState, type NfceDocumentSummary, type NoteState } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { lodgingNoteState, type NfceDocumentSummary, type NfceEnvironment, type NoteState } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { dayKey, daysAgoKey, isMonthKey, normalizeText } from "../fiscal-format";
+import { noteStateLabel, type FiscalNoteState } from "../fiscal-note-state";
 
 /**
  * Tabela única de "Notas emitidas": junta as notas de hospedagem (NFS-e) e as de consumo (NFC-e) numa lista só,
  * com os mesmos campos. Só funções puras; quem busca os dados é a página.
+ * Nota de consumo emitida em ambiente de teste não tem valor fiscal: fica numa aba própria ("Notas de teste"),
+ * nunca aparece como "Emitida" e nunca entra nos totais.
  */
 export type IssuedNoteKind = "nfse" | "nfce";
 export const ISSUED_KIND_LABELS: Record<IssuedNoteKind, string> = { nfse: "Hospedagem", nfce: "Consumo" };
@@ -21,13 +24,29 @@ export type IssuedNoteRow = {
   /** Data e hora do registro mostrado (emissão, cancelamento ou última tentativa). */
   date: string;
   reservationReference: string | null;
+  reservationExternalId: string | null;
   amountCents: number;
+  /** Situação real do documento na SEFAZ ou no portal. Para nota de teste, a tela mostra "Teste" (ver issuedRowView). */
   state: NoteState;
   /** Motivo curto da recusa ou do cancelamento, quando houver. */
   detail: string | null;
   /** false para nota antiga da mesma reserva, já substituída por outra. */
   current: boolean;
   accessKey: string | null;
+  /** Nota de consumo emitida no ambiente de teste, sem valor fiscal. */
+  test: boolean;
+  /** Nota de consumo: o consumidor foi identificado com CPF. null na nota de hospedagem. */
+  consumerIdentified: boolean | null;
+  /**
+   * Nota de consumo recusada depois de enviada, cujo número ainda está preso: vale conferir a recusa na SEFAZ,
+   * para o número voltar a ficar livre. false nas demais.
+   */
+  checkPending: boolean;
+  /** Registro do arquivo que guarda esta nota de hospedagem (para ler a quem ela foi emitida). null nas demais. */
+  archiveEventId: number | null;
+  /** Hóspede da reserva e pessoa ou empresa para quem a nota saiu; a página preenche antes de buscar e de mostrar. */
+  guestName?: string | null;
+  recipientName?: string | null;
 };
 
 /** Notas de hospedagem: uma linha por nota emitida ou cancelada, mais as que estão recusadas ou sem resposta. */
@@ -37,45 +56,109 @@ export function lodgingRows(
   references: ReadonlyMap<string, string>,
 ): IssuedNoteRow[] {
   const byId = new Map(invoices.map(invoice => [invoice.id, invoice]));
-  const reference = (invoiceId: string) => {
-    const externalId = byId.get(invoiceId)?.reservation_external_id;
-    return externalId ? references.get(externalId) ?? null : null;
-  };
+  const externalId = (invoiceId: string) => byId.get(invoiceId)?.reservation_external_id ?? null;
+  const reference = (id: string | null) => id ? references.get(id) ?? null : null;
   const archived: IssuedNoteRow[] = entries.map(entry => ({
     key: `nfse:${entry.invoice_id}:${entry.dps_number}`, kind: "nfse", id: entry.invoice_id, number: entry.number, series: null,
-    date: entry.created_at, reservationReference: reference(entry.invoice_id), amountCents: Number(entry.amount_cents),
-    state: entry.status, detail: null, current: entry.current, accessKey: null,
+    date: entry.created_at, reservationReference: reference(externalId(entry.invoice_id)), reservationExternalId: externalId(entry.invoice_id),
+    amountCents: Number(entry.amount_cents), state: entry.status, detail: null, current: entry.current, accessKey: null,
+    test: false, consumerIdentified: null, checkPending: false, archiveEventId: entry.id,
   }));
   const open: IssuedNoteRow[] = invoices
     .filter(invoice => invoice.status === "rejected" || invoice.status === "submitting" || invoice.status === "unknown")
     .map(invoice => ({
       key: `nfse:${invoice.id}:aberta`, kind: "nfse", id: invoice.id, number: null, series: null, date: invoice.updated_at,
-      reservationReference: references.get(invoice.reservation_external_id) ?? null, amountCents: Number(invoice.amount_cents),
-      state: lodgingNoteState(invoice.status), detail: null, current: true, accessKey: null,
+      reservationReference: reference(invoice.reservation_external_id), reservationExternalId: invoice.reservation_external_id,
+      amountCents: Number(invoice.amount_cents), state: lodgingNoteState(invoice.status), detail: null, current: true, accessKey: null,
+      test: false, consumerIdentified: null, checkPending: false, archiveEventId: null,
     }));
   return [...archived, ...open];
 }
 
-/** Notas de consumo: uma linha por tentativa de emissão guardada. */
+/** Notas de consumo: uma linha por tentativa de emissão guardada. O ambiente gravado no documento decide se é teste. */
 export function consumptionRows(documents: readonly NfceDocumentSummary[]): IssuedNoteRow[] {
   return documents.map(document => ({
     key: `nfce:${document.id}`, kind: "nfce", id: document.id, number: String(document.number), series: document.series,
     date: document.cancelledAt ?? document.issuedAt ?? document.createdAt, reservationReference: document.reservationReference || null,
+    reservationExternalId: document.reservationExternalId || null,
     amountCents: document.amountCents, state: document.state,
     detail: document.status === "rejected" ? document.rejectionMessage : document.status === "cancelled" ? document.cancellationReason : null,
     current: true, accessKey: document.accessKey,
+    // Fechado por padrão: só é nota de verdade o que está gravado como produção.
+    test: document.environment !== "production", consumerIdentified: document.consumerIdentified,
+    checkPending: document.status === "rejected" && !!document.transmissionStartedAt && !document.numberReleased,
+    archiveEventId: null,
   }));
 }
 
+/**
+ * O que a linha de uma nota de consumo oferece além de ver e baixar o arquivo.
+ *  - query: perguntar à SEFAZ como a nota está (nunca envia nem reenvia). "answer" = nota enviada sem resposta;
+ *    "rejection" = nota recusada com o número ainda preso; "confirm" = nota emitida (serve para tirar a dúvida
+ *    quando um cancelamento ficou sem resposta).
+ *  - cancel: "allowed" só quando a emissão está ligada no MESMO ambiente em que a nota foi emitida. Em outro
+ *    ambiente ("other_environment") ou com a emissão desligada ("off") não há botão, e a linha diz o motivo.
+ * Fechado por padrão: sem saber o ambiente ligado, não se oferece cancelamento.
+ */
+export type NfceRowActions = { query: "answer" | "rejection" | "confirm" | null; cancel: "allowed" | "other_environment" | "off" | null };
+export function nfceRowActions(
+  row: Pick<IssuedNoteRow, "state" | "test" | "checkPending">,
+  issuing: { enabled: boolean; environment: NfceEnvironment | null },
+): NfceRowActions {
+  const on = issuing.enabled && issuing.environment !== null;
+  const sameEnvironment = on && (issuing.environment === "production") === !row.test;
+  return {
+    query: row.state === "processing" ? "answer" : row.state === "rejected" && row.checkPending ? "rejection"
+      : row.state === "issued" && on ? "confirm" : null,
+    cancel: row.state !== "issued" ? null : !on ? "off" : sameEnvironment ? "allowed" : "other_environment",
+  };
+}
+
+/** Frase da linha quando a nota está emitida mas não pode ser cancelada agora. null = pode, ou não se aplica. */
+export function cancelBlockedText(cancel: NfceRowActions["cancel"], test: boolean): string | null {
+  if (cancel === "off") return "Cancelamento indisponível: a emissão de notas de consumo está desligada.";
+  if (cancel === "other_environment") return test
+    ? "Cancelamento indisponível: esta nota é de teste e o sistema está emitindo de verdade."
+    : "Cancelamento indisponível: o sistema está em ambiente de teste e esta nota tem valor fiscal.";
+  return null;
+}
+
+/**
+ * O que a linha mostra na coluna "Situação". Nota de teste aparece sempre como "Teste" (nunca verde, nunca
+ * "Emitida"); a situação dela na SEFAZ vai escrita por extenso ao lado.
+ */
+export function issuedRowView(row: Pick<IssuedNoteRow, "state" | "test" | "detail">): { state: FiscalNoteState; detail: string | null } {
+  if (!row.test) return { state: row.state, detail: row.detail };
+  const situation = row.state === "issued" ? "Autorizada no ambiente de teste, sem valor fiscal"
+    : row.state === "cancelled" ? "Cancelada no ambiente de teste"
+    : row.state === "rejected" ? "Não foi aceita no ambiente de teste"
+    : row.state === "processing" ? "Enviada ao ambiente de teste, aguardando resposta"
+    : "Nota de teste, sem valor fiscal";
+  return { state: "test", detail: row.detail ? `${situation} · ${row.detail}` : situation };
+}
+
+/** Para quem a nota saiu, em palavras. Nunca mostra CPF nem CNPJ: só o nome ou se houve identificação. */
+export function recipientText(row: Pick<IssuedNoteRow, "kind" | "consumerIdentified" | "recipientName" | "archiveEventId">): string {
+  if (row.kind === "nfce") return row.consumerIdentified ? "Consumidor identificado pelo CPF" : "Consumidor sem identificação";
+  if (row.archiveEventId === null) return "—";
+  return row.recipientName === undefined ? "Nome indisponível agora" : row.recipientName ?? "Sem identificação de quem recebe";
+}
+
 export type IssuedStateFilter = "" | "emitida" | "cancelada" | "rejeitada" | "processando";
+const STATE_FILTER_KEYS: ReadonlyArray<{ key: Exclude<IssuedStateFilter, "">; state: NoteState }> = [
+  { key: "emitida", state: "issued" }, { key: "cancelada", state: "cancelled" },
+  { key: "rejeitada", state: "rejected" }, { key: "processando", state: "processing" },
+];
+/** As opções do filtro usam o mesmo nome que o selo da linha mostra: quem filtra por um nome vê esse nome. */
 export const ISSUED_STATE_FILTERS: ReadonlyArray<{ key: IssuedStateFilter; label: string; state: NoteState | null }> = [
   { key: "", label: "Todas as situações", state: null },
-  { key: "emitida", label: "Emitidas", state: "issued" },
-  { key: "cancelada", label: "Canceladas", state: "cancelled" },
-  { key: "rejeitada", label: "Recusadas", state: "rejected" },
-  { key: "processando", label: "Aguardando resposta", state: "processing" },
+  ...STATE_FILTER_KEYS.map(item => ({ key: item.key, label: noteStateLabel(item.state), state: item.state })),
 ];
-export type IssuedFilters = { kind: IssuedNoteKind | ""; state: IssuedStateFilter; search: string; from: string | null; to: string | null };
+export type IssuedFilters = {
+  kind: IssuedNoteKind | ""; state: IssuedStateFilter; search: string; from: string | null; to: string | null;
+  /** true = aba "Notas de teste" (só notas de consumo do ambiente de teste); false = notas de verdade. */
+  test: boolean;
+};
 
 /**
  * Período pedido na URL: "" = últimos 90 dias, "AAAA-MM" = um mês, "tudo" = sem limite.
@@ -91,40 +174,52 @@ export function issuedPeriod(value: string | undefined, now: Date = new Date()):
   return { key: "", from: daysAgoKey(90, now), to: null };
 }
 
-export function parseIssuedFilters(params: { tipo?: string; estado?: string; q?: string }, period: { from: string | null; to: string | null }): IssuedFilters {
+export function parseIssuedFilters(params: { tipo?: string; estado?: string; q?: string; ambiente?: string }, period: { from: string | null; to: string | null }): IssuedFilters {
+  const test = params.ambiente === "teste";
   return {
-    kind: params.tipo === "nfse" || params.tipo === "nfce" ? params.tipo : "",
+    // Só existe nota de teste de consumo: a aba de teste ignora o filtro de tipo.
+    kind: test ? "nfce" : params.tipo === "nfse" || params.tipo === "nfce" ? params.tipo : "",
     state: ISSUED_STATE_FILTERS.some(item => item.key === params.estado) ? params.estado as IssuedStateFilter : "",
     search: normalizeText(params.q),
     from: period.from,
     to: period.to,
+    test,
   };
+}
+
+/** true quando a busca tem letras: aí ela também procura no nome do hóspede e de quem recebeu a nota. */
+export function searchesNames(search: string): boolean {
+  return /[a-z]/.test(search);
 }
 
 export function filterIssuedNotes(rows: readonly IssuedNoteRow[], filters: IssuedFilters): IssuedNoteRow[] {
   const state = ISSUED_STATE_FILTERS.find(item => item.key === filters.state)?.state ?? null;
   const digits = filters.search.replace(/\D/g, "");
   return rows.filter(row => {
+    if (row.test !== filters.test) return false;
     if (filters.kind && row.kind !== filters.kind) return false;
     if (state && row.state !== state) return false;
     const day = dayKey(row.date);
     if (filters.from && day < filters.from) return false;
     if (filters.to && day > filters.to) return false;
     if (!filters.search) return true;
-    return normalizeText(row.reservationReference).includes(filters.search)
+    return normalizeText(`${row.reservationReference ?? ""} ${row.guestName ?? ""} ${row.recipientName ?? ""}`).includes(filters.search)
       || (digits.length > 0 && ((row.number ?? "").includes(digits) || (digits.length >= 4 && (row.accessKey ?? "").includes(digits))));
   }).sort((a, b) => b.date.localeCompare(a.date) || a.key.localeCompare(b.key));
 }
 
-export type IssuedTotals = Record<IssuedNoteKind, { issued: number; issuedCents: number; cancelled: number; attention: number }>;
+export type IssuedTotals = Record<IssuedNoteKind, { issued: number; issuedCents: number; cancelled: number; attention: number }>
+  & { /** Notas de teste na seleção: contadas à parte, fora de qualquer total. */ test: number };
 
-/** Totais por tipo: emitidas válidas (quantidade e valor), canceladas e as que pedem atenção. */
+/** Totais por tipo: emitidas válidas (quantidade e valor), canceladas e as que pedem atenção. Teste nunca soma. */
 export function issuedTotals(rows: readonly IssuedNoteRow[]): IssuedTotals {
   const totals: IssuedTotals = {
     nfse: { issued: 0, issuedCents: 0, cancelled: 0, attention: 0 },
     nfce: { issued: 0, issuedCents: 0, cancelled: 0, attention: 0 },
+    test: 0,
   };
   for (const row of rows) {
+    if (row.test) { totals.test += 1; continue; }
     const bucket = totals[row.kind];
     if (row.state === "issued") { bucket.issued += 1; bucket.issuedCents += row.amountCents; }
     else if (row.state === "cancelled") bucket.cancelled += 1;

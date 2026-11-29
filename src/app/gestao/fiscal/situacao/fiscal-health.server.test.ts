@@ -6,7 +6,7 @@ vi.mock("@/gestao/lib/integrations/fiscal/notes-read.server", () => ({ getDfeSou
 import { OTHER_SYNTHETIC_CNPJ, SYNTHETIC_CNPJ, syntheticCertificate } from "@/gestao/lib/integrations/fiscal/certificate.test-fixture";
 import type { DfeSourceStatus } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { fiscalConfigurationHealth, readCertificate } from "./fiscal-health.server";
-import { collectionLines, consumptionProbeLine, describeSource, latestCollection, lodgingProbeLine } from "./health-view";
+import { collectionLines, collectionOutcome, consumptionProbeLine, describeSource, latestCollection, lodgingProbeLine, probeOutcome } from "./health-view";
 
 const KEY = Buffer.alloc(32, 7).toString("base64");
 let certificate: { base64: string; passphrase: string };
@@ -146,5 +146,37 @@ describe("resultado dos botões da Situação", () => {
     expect(consumptionProbeLine({ ok: true, status: { environment: "production", state: "unreachable", message: "Este servidor não reconheceu o certificado de segurança da SEFAZ." } }).text)
       .toBe("A SEFAZ não respondeu agora. Tente de novo em alguns minutos. Motivo: Este servidor não reconheceu o certificado de segurança da SEFAZ.");
     expect(consumptionProbeLine({ ok: true, status: { state: "unconfigured", message: "O certificado digital da empresa está fora da validade." } }).text).toContain("Motivo: O certificado digital");
+  });
+
+  it("o teste da nota de hospedagem diz que conferiu o ambiente de testes do portal, não o da emissão de verdade", () => {
+    // É o que a rota responde hoje: ela testa o endereço de testes do portal nacional.
+    const restricted = lodgingProbeLine({ environment: "restricted", transport: "transport_verified", issuanceEnabled: false });
+    expect(restricted.label).toBe("Nota de hospedagem (portal nacional · ambiente de testes)");
+    expect(restricted.text).toContain("ambiente de testes do portal");
+    expect(restricted.text).toContain("não alcança o endereço usado na emissão de verdade");
+    expect(restricted.text).not.toBe("Conexão funcionando com o certificado instalado.");
+    // Sem a informação do ambiente vale o caso mais cauteloso.
+    expect(lodgingProbeLine({ transport: "transport_verified" }).label).toContain("ambiente de testes");
+    expect(lodgingProbeLine({ environment: "restricted", transport: "transport_rejected" }).text).toBe("O ambiente de testes do portal respondeu, mas recusou o certificado.");
+    // Só quando a rota disser que testou produção a frase afirma que a conexão funciona.
+    expect(lodgingProbeLine({ environment: "production", transport: "transport_verified" }))
+      .toEqual({ label: "Nota de hospedagem (portal nacional)", tone: "ok", text: "Conexão funcionando com o certificado instalado." });
+
+    const outcome = probeOutcome({ ok: true, data: { environment: "restricted", transport: "transport_verified" } }, { ok: true, data: { state: "online", environment: "production" } });
+    expect(outcome.title).toBe("Os serviços testados responderam");
+    expect(outcome.title).not.toBe("Conexão funcionando");
+    expect(outcome.note).toContain("ambiente de testes do portal nacional, não o endereço da emissão de verdade");
+    expect(probeOutcome({ ok: true, data: { environment: "production", transport: "transport_verified" } }, { ok: true, data: { state: "online" } }).title).toBe("Conexão funcionando");
+    const failed = probeOutcome({ ok: false, message: "Seu acesso não permite esta ação. Ela exige um administrador." }, { ok: true, data: { state: "offline" } });
+    expect(failed).toMatchObject({ title: "Teste concluído com avisos", tone: "bad" });
+    expect(failed.lines[0]).toEqual({ label: "Nota de hospedagem (portal nacional)", tone: "bad", text: "Seu acesso não permite esta ação. Ela exige um administrador." });
+  });
+
+  it("Atualizar agora: o mesmo resultado na Situação e na Visão geral", () => {
+    expect(collectionOutcome({ ok: true, data: { ok: true, sources: [{ source: "nfe", status: "ok", documents: 2 }, { source: "cte", status: "empty" }] } }))
+      .toMatchObject({ title: "Atualização concluída", tone: "ok", lines: [{ text: "Atualizado · 2 documentos novos" }, { text: "Sem notas novas" }] });
+    expect(collectionOutcome({ ok: true, data: { ok: true, sources: [{ source: "nfe", status: "blocked" }] } })).toMatchObject({ title: "Atualização concluída com avisos", tone: "warn" });
+    expect(collectionOutcome({ ok: true, data: { ok: true } })).toMatchObject({ tone: "ok", lines: [], note: "A busca foi feita. Os horários desta página já mostram o resultado." });
+    expect(collectionOutcome({ ok: false, message: "A busca já estava em andamento." })).toEqual({ title: "A atualização não foi feita", tone: "bad", lines: [], note: "A busca já estava em andamento." });
   });
 });

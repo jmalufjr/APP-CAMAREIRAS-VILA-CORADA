@@ -104,7 +104,7 @@ async function DfeTab({ source, search }: { source: DfeSource; search: Search })
               : <span className={styles.seal} data-kind="other">—</span>}</td>
             <td data-label=""><div className={styles.actions}>
               {source === "nfe" && document.hasFullXml ? <DocumentPreview path={`/api/fiscal/recebidas/${document.id}/pdf`} title={supplier}
-                origin={`Nota de compra${document.number ? ` nº ${document.number}` : ""}`} fileName={`nota-compra-${document.number ?? document.id}.pdf`} /> : null}
+                origin={`Nota de compra${document.number ? ` nº ${document.number}` : ""}`} fileName={`nota-compra-${document.number ?? document.id}.pdf`} xmlAvailable /> : null}
               <a className={styles.buttonQuiet} href={gestaoPath(`/api/fiscal/recebidas/${document.id}/xml`)} download>Baixar XML</a>
             </div></td>
           </tr>;
@@ -132,7 +132,7 @@ async function ServiceTab({ search }: { search: Search }) {
     <Filters tab="nfse" search={search} months={recentMonths(24)} />
     <Totals month={totalsMonth} totals={totals} noun="Notas de serviço" />
     {result.state === "unavailable" ? <EmptyState title="Não foi possível consultar agora">
-      {result.reason === "configuration" ? "A conexão com o banco ainda não está configurada neste ambiente." : "As notas guardadas não puderam ser lidas. Isso não significa que elas não existam; atualize a página em instantes."}
+      {result.reason === "configuration" ? "Esta consulta ainda não foi ligada neste endereço do sistema. Avise quem cuida do sistema." : "As notas guardadas não puderam ser lidas. Isso não significa que elas não existam; atualize a página em instantes."}
     </EmptyState> : <>
       {result.truncated ? <div className={styles.panelBody}><Notice tone="warn" title="Muitas notas neste filtro">A busca olhou as 300 notas mais recentes. Escolha um mês para ver as demais.</Notice></div> : null}
       {result.notes.length ? <div className={styles.tableWrap}><table className={styles.table}>
@@ -147,8 +147,10 @@ async function ServiceTab({ search }: { search: Search }) {
             <td data-label="Situação"><Pill tone={note.cancelled ? "bad" : "ok"}>{note.cancelled ? "Cancelada" : "Válida"}</Pill></td>
             <td data-label="Conteúdo"><span className={styles.seal} data-kind={note.readable ? "full" : "other"}>{note.readable ? "Completa" : "Indisponível"}</span></td>
             <td data-label=""><div className={styles.actions}>
-              <DocumentPreview path={`/api/fiscal/adn/${encodeURIComponent(note.nsu)}/pdf`} title={supplier}
+              {/* Nota que não pôde ser aberta não tem PDF para mostrar: sem botão que só levaria a um erro. */}
+              {note.readable ? <DocumentPreview path={`/api/fiscal/adn/${encodeURIComponent(note.nsu)}/pdf`} title={supplier}
                 origin={`Nota de serviço${note.number ? ` nº ${note.number}` : ""}`} fileName={`nota-servico-${note.number ?? note.nsu}.pdf`} />
+                : <small>O arquivo desta nota não pôde ser aberto agora.</small>}
             </div></td>
           </tr>;
         })}</tbody>
@@ -168,7 +170,7 @@ async function ArchiveTab({ search }: { search: Search }) {
   const month = parseMonth(search.mes);
   const result = await listHistoricalArchive({ model, role, period: month, search: search.q, page: pageParam(search.pagina) });
   if (result.state === "unavailable") return <EmptyState title="Arquivo indisponível agora">
-    {result.reason === "configuration" ? "A conexão com o banco ainda não está configurada neste ambiente." : "Os documentos guardados não puderam ser lidos. Atualize a página em instantes."}
+    {result.reason === "configuration" ? "Esta consulta ainda não foi ligada neste endereço do sistema. Avise quem cuida do sistema." : "Os documentos guardados não puderam ser lidos. Atualize a página em instantes."}
   </EmptyState>;
   const months = result.coverage.map(row => row.period).sort().reverse();
   const periods = buildSiegPeriodCoverage(result.coverage, monthKey()).filter(period => period.status !== "not_collected" || period.period <= (months[0] ?? ""));
@@ -190,7 +192,7 @@ async function ArchiveTab({ search }: { search: Search }) {
           <td data-label="Valor" className={styles.numeric}><strong>{money(entry.note_amount_cents, "Não informado")}</strong></td>
           <td data-label="Conteúdo"><span className={styles.seal} data-kind="full">Completa</span></td>
           <td data-label=""><div className={styles.actions}>
-            {entry.pdf_available ? <DocumentPreview path={`/api/fiscal/sieg/${entry.id}/pdf`} title={supplier} origin="Arquivo histórico" fileName={`documento-fiscal-${entry.access_key_suffix}.pdf`} /> : null}
+            {entry.pdf_available ? <DocumentPreview path={`/api/fiscal/sieg/${entry.id}/pdf`} title={supplier} origin="Arquivo histórico" fileName={`documento-fiscal-${entry.access_key_suffix}.pdf`} xmlAvailable /> : null}
             <a className={styles.buttonQuiet} href={gestaoPath(`/api/fiscal/sieg/${entry.id}/xml`)} download>Baixar XML</a>
           </div></td>
         </tr>;

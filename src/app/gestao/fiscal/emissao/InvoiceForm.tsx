@@ -2,57 +2,101 @@
 import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { InvoiceState, Recipient } from "@/gestao/lib/integrations/fiscal/invoice";
-import styles from "./issuance.module.css";
 import { gestaoPath } from "@/gestao/lib/base-path";
-type Props = { invoiceId?:string; reference: string; revision: number; status: InvoiceState | null; recipient: Recipient; changed: boolean; eligible: boolean; configured: boolean; canWrite: boolean };
+import { money } from "../fiscal-format";
+import { invoiceFailure, invoiceRequestBody, type InvoiceAction } from "./invoice-request";
+import styles from "./issuance.module.css";
+
+type Props = {
+  invoiceId?: string; reference: string; revision: number; status: InvoiceState | null; recipient: Recipient;
+  changed: boolean; eligible: boolean; configured: boolean; canWrite: boolean;
+  /** Valor da nota mostrado nesta tela (centavos). É o que vai junto na autorização, para o servidor conferir. */
+  amountCents: number | null;
+};
+
+/** Preparação e autorização da nota de hospedagem de uma reserva, na tela própria da área fiscal. */
 export function InvoiceForm(props: Props) {
-  const router = useRouter(); const [recipient,setRecipient] = useState(props.recipient);
-  const [authorized,setAuthorized] = useState(false); const [notIssuedElsewhere,setNotIssuedElsewhere] = useState(false);
-  const [sending,setBusy] = useState(false); const [refreshing,startRefresh]=useTransition(); const busy=sending||refreshing;
-  const inFlight=useRef(false);const [feedback,setFeedback]=useState(""); const [error,setError] = useState("");
-  const dirty = JSON.stringify(recipient)!==JSON.stringify(props.recipient);
-  const editable = !props.status || ["draft","rejected","cancelled"].includes(props.status);
-  async function action(action: "prepare"|"authorize"|"check") {
-    if (busy||inFlight.current) return;
-    inFlight.current=true;setBusy(true);setError("");setFeedback("");
+  const router = useRouter();
+  const [recipient, setRecipient] = useState(props.recipient);
+  const [authorized, setAuthorized] = useState(false);
+  const [notIssuedElsewhere, setNotIssuedElsewhere] = useState(false);
+  const [sending, setBusy] = useState(false);
+  const [refreshing, startRefresh] = useTransition();
+  const busy = sending || refreshing;
+  const inFlight = useRef(false);
+  const [feedback, setFeedback] = useState("");
+  const [error, setError] = useState("");
+  const dirty = JSON.stringify(recipient) !== JSON.stringify(props.recipient);
+  const editable = !props.status || ["draft", "rejected", "cancelled"].includes(props.status);
+  const amountKnown = typeof props.amountCents === "number" && props.amountCents > 0;
+
+  async function action(action: InvoiceAction) {
+    if (busy || inFlight.current) return;
+    const body = invoiceRequestBody({ action, invoiceId: props.invoiceId, reference: props.reference, revision: props.revision,
+      recipient, authorized, notIssuedElsewhere, amountCents: props.amountCents });
+    if (!body) { setError("O valor desta nota não pôde ser conferido agora. Atualize a página antes de autorizar."); return; }
+    inFlight.current = true; setBusy(true); setError(""); setFeedback("");
     try {
-      const response = await fetch(gestaoPath("/api/fiscal/issuance"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,invoiceId:props.invoiceId,reference:props.reference,revision:props.revision,recipient,authorized,notIssuedElsewhere})});
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Não foi possível concluir.");
-      if(action==="check")setFeedback(result.status==="cancelled"?"Cancelamento confirmado. A nova preparação está liberada, sem emissão automática.":result.status==="issued"?"Emissão confirmada no portal nacional.":"Consulta concluída: o portal nacional não mostra cancelamento desta nota. Nada foi alterado.");
-      if(action!=="check"||result.status!=="no_cancellation")startRefresh(()=>router.refresh());
-      setAuthorized(false);setNotIssuedElsewhere(false);
-    } catch(error) { setError(error instanceof Error ? error.message : "Falha de comunicação. Atualize a página e confira a situação antes de continuar."); }
-    finally {inFlight.current=false;setBusy(false);}
+      const response = await fetch(gestaoPath("/api/fiscal/issuance"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result?.ok === false) {
+        const failure = invoiceFailure(result);
+        setError(failure.message);
+        // Valor mudou: nada foi emitido. As confirmações são desmarcadas e a tela recarrega com o valor novo.
+        if (failure.amountChanged) { setAuthorized(false); setNotIssuedElsewhere(false); startRefresh(() => router.refresh()); }
+        return;
+      }
+      if (action === "check") setFeedback(result.status === "cancelled" ? "Cancelamento confirmado. A nova preparação está liberada, sem emissão automática."
+        : result.status === "issued" ? "Emissão confirmada no portal nacional."
+        : "Consulta concluída: o portal nacional não mostra cancelamento desta nota. Nada foi alterado.");
+      if (action !== "check" || result.status !== "no_cancellation") startRefresh(() => router.refresh());
+      setAuthorized(false); setNotIssuedElsewhere(false);
+    } catch {
+      setError("Falha de comunicação. Atualize a página e confira a situação antes de continuar.");
+    } finally {
+      inFlight.current = false; setBusy(false);
+    }
   }
-  if (props.status==="issued") return <div className={styles.form} aria-busy={busy}>
-    <div className={styles.approval}><strong>Cancelou esta nota no portal?</strong><p className={styles.hint}>Consulte o cancelamento para liberar uma nova preparação. Esta ação só consulta o portal nacional: não cancela nem emite notas.</p>
-      <div><button className={styles.secondary} type="button" disabled={busy||!props.canWrite} onClick={()=>action("check")}>{busy?"Consultando cancelamento…":"Verificar cancelamento no portal"}</button></div>
-      {!props.canWrite&&<p className={styles.hint}>A atualização exige acesso de administrador.</p>}
-      {feedback&&<p role="status" className={styles.success}>{feedback}</p>}{error&&<p role="alert" className={styles.error}>{error}</p>}
-    </div><p className={styles.hint}>Enquanto não houver cancelamento confirmado, outra emissão fica bloqueada para evitar duplicidade.</p></div>;
+
+  if (props.status === "issued") return <div className={styles.form} aria-busy={busy}>
+    <div className={styles.approval}><strong>Cancelou esta nota no portal?</strong>
+      <p className={styles.hint}>Consulte o cancelamento para liberar uma nova preparação. Esta ação só consulta o portal nacional: não cancela nem emite notas.</p>
+      <div><button className={styles.secondary} type="button" disabled={busy || !props.canWrite} onClick={() => action("check")}>{busy ? "Consultando cancelamento…" : "Verificar cancelamento no portal"}</button></div>
+      {!props.canWrite && <p className={styles.hint}>A consulta exige acesso de administrador.</p>}
+      {feedback && <p role="status" className={styles.success}>{feedback}</p>}{error && <p role="alert" className={styles.error}>{error}</p>}
+    </div>
+    <p className={styles.hint}>Enquanto não houver cancelamento confirmado, outra emissão fica bloqueada para evitar duplicidade.</p>
+  </div>;
+
   return <div className={styles.form} aria-busy={busy}>
-    {props.status==="cancelled"&&<p className={styles.notice}>Cancelamento confirmado no portal nacional. A nota anterior permanece no histórico. Salvar uma nova preparação reserva um novo número de envio; nenhuma emissão será automática.</p>}
-    {editable && <><div><strong>Tomador da nota <small>(opcional)</small></strong><p className={styles.hint}>Para identificar o tomador, preencha CPF ou CNPJ e nome. Sem identificação, deixe todos os campos vazios.</p></div>
+    {props.status === "cancelled" && <p className={styles.notice}>Cancelamento confirmado no portal nacional. A nota anterior permanece no histórico. Salvar uma nova preparação reserva um novo número de envio; nenhuma emissão será automática.</p>}
+    {editable && <>
+      <div><strong>Quem recebe a nota <small>(opcional)</small></strong>
+        <p className={styles.hint}>Para a nota sair no nome de uma pessoa ou empresa, preencha CPF ou CNPJ e nome. Para sair sem identificação, deixe todos os campos vazios.</p></div>
       <div className={styles.fields}>
-        <label>CPF ou CNPJ<input autoComplete="off" inputMode="numeric" maxLength={18} disabled={!props.canWrite||busy} value={recipient.document} onChange={e=>setRecipient({...recipient,document:e.target.value})}/></label>
-        <label>Nome ou razão social<input autoComplete="off" maxLength={150} disabled={!props.canWrite||busy} value={recipient.name} onChange={e=>setRecipient({...recipient,name:e.target.value})}/></label>
-        <label>E-mail (opcional)<input type="email" autoComplete="off" maxLength={80} disabled={!props.canWrite||busy} value={recipient.email} onChange={e=>setRecipient({...recipient,email:e.target.value})}/></label>
+        <label>CPF ou CNPJ<input autoComplete="off" inputMode="numeric" maxLength={18} disabled={!props.canWrite || busy} value={recipient.document} onChange={e => setRecipient({ ...recipient, document: e.target.value })} /></label>
+        <label>Nome ou razão social<input autoComplete="off" maxLength={150} disabled={!props.canWrite || busy} value={recipient.name} onChange={e => setRecipient({ ...recipient, name: e.target.value })} /></label>
+        <label>E-mail (opcional)<input type="email" autoComplete="off" maxLength={80} disabled={!props.canWrite || busy} value={recipient.email} onChange={e => setRecipient({ ...recipient, email: e.target.value })} /></label>
       </div>
       {props.changed && <p className={styles.notice}>Os dados da reserva mudaram desde a preparação. Revise e salve novamente antes de autorizar.</p>}
-      <div className={styles.actions}><button className={styles.secondary} type="button" disabled={busy||!props.canWrite} onClick={()=>action("prepare")}>{busy ? "Processando…" : props.status==="cancelled"?"Preparar nova nota":"Salvar preparação"}</button><span className={styles.hint}>Salvar não emite a nota.</span></div>
+      <div className={styles.actions}>
+        <button className={styles.secondary} type="button" disabled={busy || !props.canWrite} onClick={() => action("prepare")}>{busy ? "Processando…" : props.status === "cancelled" ? "Preparar nova nota" : "Salvar preparação"}</button>
+        <span className={styles.hint}>Salvar não emite a nota.</span>
+      </div>
     </>}
     {!props.eligible && <p className={styles.notice}>Emissão bloqueada até o check-out. Sem horário informado, a liberação ocorre no dia seguinte.</p>}
-    {!props.configured && <p className={styles.notice}>Emissão ainda não habilitada no servidor. Você pode revisar e preparar os dados.</p>}
-    {props.status==="draft" && <div className={styles.approval}>
-      <strong>Autorizar emissão em produção</strong>
-      <label><input type="checkbox" checked={notIssuedElsewhere} onChange={e=>setNotIssuedElsewhere(e.target.checked)} disabled={busy||!props.canWrite}/>Confirmei que não existe outra nota ativa para esta estadia, no portal ou em outro sistema.</label>
-      <label><input type="checkbox" checked={authorized} onChange={e=>setAuthorized(e.target.checked)} disabled={busy||!props.canWrite}/>Conferi o tomador e o valor da nota e autorizo a emissão desta NFS-e, com validade fiscal.</label>
-      <div><button type="button" className={styles.button} disabled={busy||!props.canWrite||!props.eligible||!props.configured||props.changed||dirty||!authorized||!notIssuedElsewhere} onClick={()=>action("authorize")}>{busy ? "Consultando a emissão…" : "Autorizar e emitir NFS-e"}</button></div>
-      {dirty && <p className={styles.hint}>Salve as alterações do tomador antes de autorizar.</p>}
+    {!props.configured && <p className={styles.notice}>A emissão ainda não foi ligada no servidor. Você pode revisar e preparar os dados.</p>}
+    {props.status === "draft" && <div className={styles.approval}>
+      <strong>Autorizar a emissão{amountKnown ? ` · valor da nota ${money(props.amountCents)}` : ""}</strong>
+      <label><input type="checkbox" checked={notIssuedElsewhere} onChange={e => setNotIssuedElsewhere(e.target.checked)} disabled={busy || !props.canWrite} />Confirmei que não existe outra nota ativa para esta estadia, no portal ou em outro sistema.</label>
+      <label><input type="checkbox" checked={authorized} onChange={e => setAuthorized(e.target.checked)} disabled={busy || !props.canWrite} />Conferi quem recebe a nota e o valor{amountKnown ? ` de ${money(props.amountCents)}` : ""}, e autorizo a emissão desta nota de hospedagem, com valor fiscal.</label>
+      <div><button type="button" className={styles.button} disabled={busy || !props.canWrite || !props.eligible || !props.configured || props.changed || dirty || !authorized || !notIssuedElsewhere || !amountKnown} onClick={() => action("authorize")}>{busy ? "Consultando a emissão…" : "Autorizar e emitir a nota"}</button></div>
+      {dirty && <p className={styles.hint}>Salve as alterações de quem recebe a nota antes de autorizar.</p>}
+      {!amountKnown && <p className={styles.hint}>O valor desta nota não pôde ser conferido agora. Atualize a página antes de autorizar.</p>}
+      <p className={styles.hint}>Se o valor da reserva mudar entre a conferência e o envio, a nota não é emitida e esta tela pede a confirmação de novo com o valor atualizado.</p>
     </div>}
-    {(props.status==="unknown"||props.status==="submitting") && <div className={styles.approval}><p className={styles.hint}>O envio já foi iniciado. Consulte o resultado sem reenviar a nota.</p><button type="button" className={styles.secondary} disabled={busy||!props.canWrite} onClick={()=>action("check")}>{busy?"Consultando resultado…":"Consultar resultado da emissão"}</button></div>}
-    {props.status==="rejected" && <p className={styles.notice}>O portal nacional recusou a nota e confirmou que ela não foi emitida. Revise os dados e salve a preparação para autorizar uma nova tentativa.</p>}
+    {(props.status === "unknown" || props.status === "submitting") && <div className={styles.approval}><p className={styles.hint}>O envio já foi iniciado. Consulte o resultado sem reenviar a nota.</p><button type="button" className={styles.secondary} disabled={busy || !props.canWrite} onClick={() => action("check")}>{busy ? "Consultando resultado…" : "Consultar resultado da emissão"}</button></div>}
+    {props.status === "rejected" && <p className={styles.notice}>O portal nacional não aceitou a nota e confirmou que ela não foi emitida. Revise os dados e salve a preparação para autorizar uma nova tentativa.</p>}
     {!props.canWrite && <p className={styles.notice}>Seu acesso permite consultar. A autorização de emissão exige um administrador.</p>}
     {error && <p className={styles.error} role="alert">{error}</p>}
     {feedback && <p className={styles.success} role="status">{feedback}</p>}
