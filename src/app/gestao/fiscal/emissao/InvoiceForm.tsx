@@ -19,20 +19,20 @@ export function InvoiceForm(props: Props) {
       const response = await fetch(gestaoPath("/api/fiscal/issuance"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,invoiceId:props.invoiceId,reference:props.reference,revision:props.revision,recipient,authorized,notIssuedElsewhere})});
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Não foi possível concluir.");
-      if(action==="check")setFeedback(result.status==="cancelled"?"Cancelamento confirmado. A nova preparação está liberada, sem emissão automática.":result.status==="issued"?"Emissão confirmada na SEFIN.":"Consulta concluída: a SEFIN não informou cancelamento simples desta nota. Nenhuma alteração foi feita.");
+      if(action==="check")setFeedback(result.status==="cancelled"?"Cancelamento confirmado. A nova preparação está liberada, sem emissão automática.":result.status==="issued"?"Emissão confirmada no portal nacional.":"Consulta concluída: o portal nacional não mostra cancelamento desta nota. Nada foi alterado.");
       if(action!=="check"||result.status!=="no_cancellation")startRefresh(()=>router.refresh());
       setAuthorized(false);setNotIssuedElsewhere(false);
     } catch(error) { setError(error instanceof Error ? error.message : "Falha de comunicação. Atualize a página e confira a situação antes de continuar."); }
     finally {inFlight.current=false;setBusy(false);}
   }
   if (props.status==="issued") return <div className={styles.form} aria-busy={busy}>
-    <div className={styles.approval}><strong>Cancelou esta nota no portal?</strong><p className={styles.hint}>Consulte o cancelamento para liberar uma nova preparação. Esta ação só consulta a SEFIN: não cancela nem emite notas.</p>
+    <div className={styles.approval}><strong>Cancelou esta nota no portal?</strong><p className={styles.hint}>Consulte o cancelamento para liberar uma nova preparação. Esta ação só consulta o portal nacional: não cancela nem emite notas.</p>
       <div><button className={styles.secondary} type="button" disabled={busy||!props.canWrite} onClick={()=>action("check")}>{busy?"Consultando cancelamento…":"Verificar cancelamento no portal"}</button></div>
       {!props.canWrite&&<p className={styles.hint}>A atualização exige acesso de administrador.</p>}
       {feedback&&<p role="status" className={styles.success}>{feedback}</p>}{error&&<p role="alert" className={styles.error}>{error}</p>}
     </div><p className={styles.hint}>Enquanto não houver cancelamento confirmado, outra emissão fica bloqueada para evitar duplicidade.</p></div>;
   return <div className={styles.form} aria-busy={busy}>
-    {props.status==="cancelled"&&<p className={styles.notice}>Cancelamento confirmado na SEFIN. A nota anterior permanece no histórico. Salvar uma nova preparação reservará outra DPS; nenhuma emissão será automática.</p>}
+    {props.status==="cancelled"&&<p className={styles.notice}>Cancelamento confirmado no portal nacional. A nota anterior permanece no histórico. Salvar uma nova preparação reserva um novo número de envio; nenhuma emissão será automática.</p>}
     {editable && <><div><strong>Tomador da nota <small>(opcional)</small></strong><p className={styles.hint}>Para identificar o tomador, preencha CPF ou CNPJ e nome. Sem identificação, deixe todos os campos vazios.</p></div>
       <div className={styles.fields}>
         <label>CPF ou CNPJ<input autoComplete="off" inputMode="numeric" maxLength={18} disabled={!props.canWrite||busy} value={recipient.document} onChange={e=>setRecipient({...recipient,document:e.target.value})}/></label>
@@ -52,7 +52,7 @@ export function InvoiceForm(props: Props) {
       {dirty && <p className={styles.hint}>Salve as alterações do tomador antes de autorizar.</p>}
     </div>}
     {(props.status==="unknown"||props.status==="submitting") && <div className={styles.approval}><p className={styles.hint}>O envio já foi iniciado. Consulte o resultado sem reenviar a nota.</p><button type="button" className={styles.secondary} disabled={busy||!props.canWrite} onClick={()=>action("check")}>{busy?"Consultando resultado…":"Consultar resultado da emissão"}</button></div>}
-    {props.status==="rejected" && <p className={styles.notice}>A API rejeitou a nota e confirmou que a DPS não foi emitida. Revise os dados e salve a preparação para autorizar uma nova tentativa.</p>}
+    {props.status==="rejected" && <p className={styles.notice}>O portal nacional recusou a nota e confirmou que ela não foi emitida. Revise os dados e salve a preparação para autorizar uma nova tentativa.</p>}
     {!props.canWrite && <p className={styles.notice}>Seu acesso permite consultar. A autorização de emissão exige um administrador.</p>}
     {error && <p className={styles.error} role="alert">{error}</p>}
     {feedback && <p className={styles.success} role="status">{feedback}</p>}

@@ -4,22 +4,15 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import styles from "./fiscal-layout.module.css";
 import { gestaoPath } from "@/gestao/lib/base-path";
-
-const sections = [
-  { href: gestaoPath("/fiscal/sieg"), label: "Documentos", detail: "NF-e e CT-e · SIEG" },
-  { href: gestaoPath("/fiscal/notas"), label: "NFS-e nacional", detail: "Emitidas e consulta ADN" },
-  { href: gestaoPath("/fiscal/cobertura"), label: "Cobertura", detail: "Fontes e conferência" },
-  { href: gestaoPath("/fiscal/emissao"), label: "Emissão", detail: "NFS-e nacional" },
-  { href: gestaoPath("/fiscal/produtos"), label: "Produtos", detail: "NFC-e · catálogo contábil" },
-] as const;
+import { activeFiscalSection, fiscalSections } from "./fiscal-sections";
 
 export function FiscalSectionNav() {
-  const pathname = usePathname();
-  return <nav className={styles.sectionNav} aria-label="Áreas fiscais">
-    {sections.map((section, index) => <Link href={section.href} key={section.href}
-      className={pathname === section.href ? styles.current : undefined}
-      aria-current={pathname === section.href ? "page" : undefined}>
-      <span className={styles.index}>{String(index + 1).padStart(2, "0")}</span>
+  const active = activeFiscalSection(usePathname() ?? "");
+  return <nav className={styles.sectionNav} aria-label="Seções da área fiscal">
+    {fiscalSections.map((section, index) => <Link href={gestaoPath(section.path)} key={section.key}
+      className={active === section.key ? styles.current : undefined}
+      aria-current={active === section.key ? "page" : undefined}>
+      <span className={styles.index} aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
       <span><strong>{section.label}</strong><small>{section.detail}</small></span>
     </Link>)}
   </nav>;
