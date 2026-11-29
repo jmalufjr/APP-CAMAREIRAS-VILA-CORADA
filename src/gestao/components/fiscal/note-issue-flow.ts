@@ -19,6 +19,7 @@ import {
   type ConsumptionAccountPanel, type FiscalPostResult, type LodgingBreakdown, type NoteBlock, type NoteFeedback, type ReservationNotesPanelData,
 } from "@/gestao/components/reservations/reservation-notes-model";
 import { AWAITING_PAYMENT_STATE, INCLUDED_IN_LODGING_STATE, TEST_NOTE_STATE, noteStateDescription } from "./note-state-display";
+import type { TaxIdLookup } from "./note-recipient";
 
 export type NoteIssueKind = "lodging" | "consumption";
 
@@ -26,6 +27,8 @@ export type IssueTransport = {
   /** Lê as notas da reserva agora. Rejeita quando a leitura falha. */
   load: (reference: string) => Promise<ReservationNotesPanelData>;
   post: (path: string, payload: unknown, fallback: string) => Promise<FiscalPostResult>;
+  /** Consulta do CPF ou CNPJ digitado (opcional: sem ela, a pessoa só digita o nome). null = não deu para consultar. */
+  lookup?: (digits: string, reference: string | null, signal: AbortSignal) => Promise<TaxIdLookup | null>;
 };
 
 export type IssueResult =
@@ -84,13 +87,27 @@ export async function issueLodgingNote(transport: IssueTransport, input: {
   return { kind: "done", issued: data?.lodging.state === "issued", feedback: data ? feedbackForState("lodging", data.lodging.state) : UNREAD_FEEDBACK, data };
 }
 
+/**
+ * Quem recebe a nota de consumo: consumerDocument é o CPF (11 números) ou o CNPJ (14) e consumerName, o nome
+ * opcional. O CPF vai também em consumerCpf, o campo que a rota sempre leu. Sem documento, a nota sai sem identificação.
+ */
+export function consumerPayload(document: string | null | undefined, name?: string | null): { consumerDocument?: string; consumerCpf?: string; consumerName?: string } {
+  const digits = typeof document === "string" ? document.replace(/\D/g, "") : "";
+  if (digits.length !== 11 && digits.length !== 14) return {};
+  const clean = typeof name === "string" ? name.replace(/\s+/g, " ").trim().slice(0, 60) : "";
+  return { consumerDocument: digits, ...(digits.length === 11 ? { consumerCpf: digits } : {}), ...(clean ? { consumerName: clean } : {}) };
+}
+
 export async function issueConsumptionNote(transport: IssueTransport, input: {
-  reference: string; accountId: string; consumerCpf: string | null; requestId: string;
+  reference: string; accountId: string; requestId: string;
+  /** CPF ou CNPJ de quem recebe (só números); null = sem identificação. */ consumerDocument?: string | null;
+  /** Nome na nota (opcional; só vale com documento). */ consumerName?: string | null;
+  /** Nome antigo de consumerDocument, quando só existia CPF. */ consumerCpf?: string | null;
   /** O que a pessoa viu na confirmação. */ seen: { amountCents: number; itemsHash: string; accountVersion: number | null };
 }): Promise<IssueResult & { /** O servidor respondeu a este pedido (o identificador do pedido não deve ser reaproveitado). */ answered: boolean }> {
   const { reference, accountId, seen } = input;
   const result = await transport.post(NFCE_ISSUE, {
-    accountId, requestId: input.requestId, ...(input.consumerCpf ? { consumerCpf: input.consumerCpf } : {}),
+    accountId, requestId: input.requestId, ...consumerPayload(input.consumerDocument ?? input.consumerCpf, input.consumerName),
     // Os dois nomes: a rota lê accountVersion/itemsHash; expectedAmountCents/expectedItemsHash são os da regra do valor confirmado.
     ...(typeof seen.accountVersion === "number" ? { accountVersion: seen.accountVersion } : {}), itemsHash: seen.itemsHash,
     expectedAmountCents: seen.amountCents, expectedItemsHash: seen.itemsHash,
@@ -144,11 +161,18 @@ export function afterIssue(kind: NoteIssueKind, result: IssueResult): IssueStep 
 // ---------------------------------------------------------------------------------------------------------------
 
 /**
- * O mesmo pedido (mesma conta, mesmo CPF e mesmo conteúdo) guarda o identificador até o servidor responder:
- * repetir depois de uma falha de rede não emite duas notas. Vale enquanto a aba estiver aberta.
+ * O mesmo pedido (mesma conta, mesma identificação de quem recebe e mesmo conteúdo) guarda o identificador até o
+ * servidor responder: repetir depois de uma falha de rede não emite duas notas. Vale enquanto a aba estiver aberta.
+ * "consumer" é quem recebe: o CPF ou CNPJ (com o nome, quando há — ver consumerKey) ou null.
  */
 const pendingRequests = new Map<string, string>();
-const requestKey = (accountId: string, cpf: string | null, itemsHash: string) => `${accountId}:${cpf ?? ""}:${itemsHash}`;
+const requestKey = (accountId: string, consumer: string | null, itemsHash: string) => `${accountId}:${consumer ?? ""}:${itemsHash}`;
+/** Quem recebe a nota, para o identificador do pedido: mudar o documento ou o nome é outro pedido. */
+export function consumerKey(document: string | null, name?: string | null): string | null {
+  if (!document) return null;
+  const clean = name ? name.replace(/\s+/g, " ").trim() : "";
+  return clean ? `${document}|${clean}` : document;
+}
 export function consumptionRequestId(accountId: string, cpf: string | null, itemsHash: string): string {
   const key = requestKey(accountId, cpf, itemsHash);
   const current = pendingRequests.get(key);

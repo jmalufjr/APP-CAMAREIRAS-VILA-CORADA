@@ -1,61 +1,117 @@
-/* Painel "Notas fiscais" da reserva: dois cartões lado a lado (hospedagem e consumo). Usa os tokens da área. */
+/*
+ * Painel "Notas fiscais" da reserva e confirmação de emissão (a mesma da área fiscal). Usa os tokens da área
+ * (--wine, --gold, --ink, --muted, --paper, --white, --line).
+ *
+ * Os dois cartões têm a MESMA estrutura e a mesma altura no computador; no celular ficam um embaixo do outro.
+ * Os botões são declarados com ":is(.panel,.dialog)" na frente de propósito: a ficha da reserva tem uma regra
+ * geral para "button" dentro da seção, e sem esse reforço ela trocava a cor do texto do botão cheio (texto bordô
+ * sobre fundo bordô).
+ */
 .panel{display:grid;gap:1rem;min-width:0;color:var(--ink);font-family:"Avenir Next",Avenir,"Segoe UI",sans-serif;font-size:.875rem;line-height:1.5}
+
+/* ---- barra do topo ---- */
 .toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.5rem 1rem}
-.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:1rem}
-.card{display:grid;align-content:start;gap:.9rem;min-width:0;padding:clamp(1rem,2vw,1.4rem);border:1px solid var(--line);border-top:3px solid var(--gold);border-radius:14px;background:var(--white)}
-.cardHeader,.accountHeader{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:.5rem .8rem}
+.toolbarStatus{display:inline-flex;align-items:center;gap:.45rem;color:var(--muted);font-size:.8125rem}
+.toolbarStatus i{display:block;width:8px;height:8px;border-radius:50%;background:#42805c}
+.toolbarStatus[data-state="loading"] i{background:#ad7b32;animation:notes-pulse 1.2s ease-in-out infinite}
+.toolbarStatus[data-state="error"] i{background:#ab5148}
+
+/* ---- cartões ---- */
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:1rem}
+.card{display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);border-top:3px solid var(--gold);border-radius:14px;background:var(--white);box-shadow:0 8px 22px rgba(69,21,37,.035)}
+.cardHeader{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:.5rem .8rem;min-height:3.6rem;padding:1.15rem 1.3rem .9rem}
 .eyebrow{margin:0 0 .3rem;color:#9b6653;font:800 .62rem/1.2 ui-monospace,SFMono-Regular,monospace;letter-spacing:.11em;text-transform:uppercase}
 .card h3{margin:0;color:var(--wine);font:400 1.35rem/1.2 Georgia,serif}
-.account{display:grid;gap:.8rem;min-width:0;padding-top:.9rem;border-top:1px solid var(--line)}
-.account h4{margin:0;color:var(--wine);font-family:inherit;font-size:.95rem;font-weight:700;line-height:1.3}
+.cardNotes{display:grid;gap:.6rem;padding:0 1.3rem .9rem}
 
+/* Uma nota: no cartão de hospedagem é o cartão inteiro; no de consumo, uma por conta. A barra de ações fica sempre no pé. */
+.sheet{display:flex;flex:1 1 auto;flex-direction:column;gap:.85rem;min-width:0;padding:0 1.3rem 1.2rem}
+.sheet+.sheet{flex:0 0 auto;padding-top:1.1rem;border-top:1px solid var(--line)}
+.sheetHeader{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem .8rem;min-height:1.5rem}
+.sheetHeader h4{margin:0;color:var(--ink);font-family:inherit;font-size:.8125rem;font-weight:700;line-height:1.3}
+.sheetHeader small{margin-right:auto;color:var(--muted);font-size:.75rem;line-height:1.3}
+
+/* ---- selo de situação ---- */
 .badge{display:inline-flex;align-items:center;gap:.4rem;flex:none;min-height:28px;padding:.2rem .65rem;border:1px solid #e6e0d9;border-radius:999px;background:#faf8f5;color:#493c40;font-size:.75rem;font-weight:700;white-space:nowrap}
 .badge i{display:block;width:7px;height:7px;border-radius:50%;background:#a89e98}
+.badge[data-size="large"]{min-height:36px;gap:.5rem;padding:.3rem .95rem;font-size:.875rem}
+.badge[data-size="large"] i{width:9px;height:9px}
 .badge[data-tone="success"]{border-color:#a5c3aa;background:#ecf5ee;color:#285c3e}.badge[data-tone="success"] i{background:#42805c}
 .badge[data-tone="pending"]{border-color:#d8c6ae;background:#fff5e5;color:#77531e}.badge[data-tone="pending"] i{background:#ad7b32}
 .badge[data-tone="danger"]{border-color:#e7c9c2;background:#fff1ed;color:#842f28}.badge[data-tone="danger"] i{background:#ab5148}
 /* Nota de teste: nunca verde; contorno tracejado para não se confundir com nota emitida de verdade. */
 .badge[data-test]{border-style:dashed;border-color:#c9b46a;background:#fff9d9;color:#5c4a0d}.badge[data-test] i{background:#b8860b}
 
-.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr));margin:0;border:1px solid var(--line);border-radius:10px;background:var(--white);overflow:hidden}
-.facts div{min-width:0;padding:.7rem .85rem;box-shadow:1px 0 0 var(--line),0 1px 0 var(--line)}
-.facts dt{margin-bottom:.25rem;color:var(--muted);font-size:.72rem}
-.facts dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+/* ---- valor em destaque ---- */
+.amountBlock{display:grid;gap:.2rem;padding:.9rem 1rem;border-radius:12px;background:var(--paper)}
+.amountBlock span{color:var(--muted);font-size:.72rem;font-weight:700}
+.amountBlock strong{color:var(--wine);font:400 clamp(1.6rem,2.6vw,2rem)/1.1 Georgia,serif;font-variant-numeric:tabular-nums;letter-spacing:-.01em;overflow-wrap:anywhere}
+.amountBlock small{color:var(--muted);font-size:.75rem}
 
+/* ---- detalhamento em linhas ---- */
+.amounts{display:grid;gap:.35rem;margin:0;padding:.75rem 1rem;border:1px solid var(--line);border-radius:10px;font-variant-numeric:tabular-nums}
+.amounts div{display:flex;align-items:baseline;justify-content:space-between;gap:1rem}
+.amounts dt{color:var(--muted)}.amounts dd{margin:0;font-weight:700;white-space:nowrap}
+.amounts div[data-total]{margin-top:.2rem;padding-top:.5rem;border-top:1px solid var(--line);color:var(--wine)}
+.amounts div[data-total] dt{color:inherit;font-weight:700}.amounts div[data-total] dd{font-weight:800}
+
+/* ---- quem recebe a nota ---- */
+.recipient{display:grid;gap:.15rem;min-width:0}
+.recipient span{color:var(--muted);font-size:.72rem;font-weight:700}
+.recipient strong{font-size:.9375rem;font-weight:700;line-height:1.35;overflow-wrap:anywhere}
+.recipient small{color:var(--muted);font-size:.75rem}
+
+/* ---- identificação da nota emitida ---- */
+.identity{display:grid;gap:.55rem;padding:.75rem .9rem;border:1px solid var(--line);border-radius:10px}
+.identity[data-official]{border-color:#a5c3aa;background:#f3f9f4}
+/* Nota de verdade emitida: verde, com a marca de conferido. Nunca usado em nota de teste. */
+.official{display:flex;align-items:center;gap:.45rem;margin:0;color:#285c3e;font-size:.8125rem;font-weight:700;line-height:1.4}
+.official i{flex:none;display:block;width:.45rem;height:.8rem;margin:0 .2rem .15rem .15rem;border:solid #42805c;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.identityTitle{margin:0;color:#842f28;font-size:.75rem;font-weight:700}
+.idFacts{display:flex;flex-wrap:wrap;gap:.45rem 1.4rem;margin:0}
+.idFacts div{min-width:0}
+.idFacts dt{color:var(--muted);font-size:.7rem}
+.idFacts dd{margin:0;font-size:.8125rem;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+
+/* ---- textos e avisos ---- */
 .hint{margin:0;color:var(--muted);font-size:.8125rem;line-height:1.55}
-.empty{margin:0;padding:.9rem 1rem;border:1px dashed var(--line);border-radius:10px;color:var(--muted);font-size:.8125rem}
+.caption{margin:0;color:var(--muted);font-size:.75rem;line-height:1.5}
 .notice{margin:0;padding:.75rem .9rem;border:1px solid #d8c6ae;border-radius:8px;background:#fff5e5;color:#77531e;font-size:.8125rem;line-height:1.55}
 .testWarning{margin:0;padding:.75rem .9rem;border:1px solid #c9b46a;border-left:4px solid #b8860b;border-radius:8px;background:#fff9d9;color:#5c4a0d;font-size:.8125rem;line-height:1.55}
-/* Nota de verdade emitida: verde, com a marca de conferido. Nunca usado em nota de teste. */
-.official{display:flex;align-items:center;gap:.45rem;margin:0;padding:.55rem .8rem;border:1px solid #a5c3aa;border-left:4px solid #42805c;border-radius:8px;background:#ecf5ee;color:#285c3e;font-size:.8125rem;font-weight:700;line-height:1.4}
-.official i{flex:none;display:block;width:.45rem;height:.8rem;margin:0 .2rem .15rem .15rem;border:solid #42805c;border-width:0 2px 2px 0;transform:rotate(45deg)}
-.amounts{display:grid;gap:.3rem;margin:0;padding:.7rem .85rem;border:1px solid var(--line);border-radius:10px;font-variant-numeric:tabular-nums}
-.amounts div{display:flex;align-items:baseline;justify-content:space-between;gap:1rem}
-.amounts dt{color:var(--muted)}.amounts dd{margin:0;font-weight:700}
-.amounts div[data-total]{margin-top:.2rem;padding-top:.45rem;border-top:1px solid var(--line);color:var(--wine)}
-.amounts div[data-total] dt{color:inherit;font-weight:700}.amounts div[data-total] dd{font-weight:800}
 .inlineError{margin:0;color:#9a302c;font-size:.8125rem;line-height:1.5}
 .feedback{margin:0;padding:.7rem .9rem;border-radius:8px;border:1px solid #a5c3aa;background:#ecf5ee;color:#285c3e;font-size:.8125rem;font-weight:600;line-height:1.5}
 .feedback[data-tone="pending"]{border-color:#d8c6ae;background:#fff5e5;color:#77531e}
 .feedback[data-tone="danger"]{border-color:#e7c9c2;background:#fff1ed;color:#842f28}
+.awaiting{display:grid;justify-items:start;gap:.65rem;padding:.85rem .95rem;border:1px solid #d8c6ae;border-left:4px solid #ad7b32;border-radius:10px;background:#fff5e5;color:#77531e;font-size:.8125rem;line-height:1.5}
+.awaiting p{margin:0}
+.emptyState{display:grid;flex:1 1 auto;align-content:center;justify-items:center;gap:.3rem;min-height:9rem;padding:1.4rem 1rem;border:1px dashed var(--line);border-radius:12px;background:var(--paper);color:var(--muted);text-align:center}
+.emptyState strong{color:var(--ink);font-size:.9375rem}
+.emptyState p{margin:0;max-width:26rem;font-size:.8125rem;line-height:1.5}
+.emptyState[data-tone="warn"]{border-color:#d8c6ae;background:#fff5e5;color:#77531e}.emptyState[data-tone="warn"] strong{color:#5f4216}
 
 .blocks{display:grid;gap:.5rem;margin:0;padding:0;list-style:none}
 .blocks li{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.35rem .8rem;padding:.65rem .85rem;border:1px solid #e7c9c2;border-left:3px solid #ab5148;border-radius:8px;background:#fff8f6;color:#6f2a24;font-size:.8125rem;line-height:1.5}
 .blocks a{display:inline-flex;align-items:center;gap:.3rem;min-height:32px;color:var(--wine);font-weight:700;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 
+/* ---- áreas que abrem e fecham ---- */
 .optional,.details{min-width:0}
-.optional>summary,.details>summary{display:flex;align-items:center;gap:.4rem;min-height:44px;color:var(--wine);font-weight:700;cursor:pointer}
-.optional>summary small,.fields small,.cpfField small{color:var(--muted);font-weight:400}
-.details>summary{min-height:36px;color:var(--muted);font-size:.8125rem;font-weight:600}
-.fields{display:grid;grid-template-columns:1fr 1.4fr;gap:.7rem;margin:.6rem 0}
-.fields label:last-child{grid-column:1/-1}
-.fields label,.reason{display:grid;gap:.35rem;font-size:.8rem;font-weight:600}
-.cpfField label{display:block;font-size:.8rem;font-weight:600}
-.panel input,.dialog input,.dialog textarea{box-sizing:border-box;width:100%;min-width:0;min-height:44px;padding:.6rem .75rem;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font:inherit;font-size:1rem}
-.dialog textarea{min-height:5.5rem;resize:vertical}
-.panel input[aria-invalid="true"],.dialog input[aria-invalid="true"],.dialog textarea[aria-invalid="true"]{border-color:#ab5148}
-.cpfField{display:grid;gap:.35rem;max-width:22rem}
+.optional>summary,.details>summary{display:flex;align-items:center;gap:.4rem;min-height:40px;color:var(--wine);font-size:.8125rem;font-weight:700;cursor:pointer}
+.optional>summary small{color:var(--muted);font-weight:400}
+.optional>summary,.details>summary{list-style:none}
+.optional>summary::-webkit-details-marker,.details>summary::-webkit-details-marker{display:none}
+/* Setinha que mostra se a área está aberta. */
+.optional>summary::before,.details>summary::before{content:"";flex:none;width:.4rem;height:.4rem;margin:0 .25rem 0 .1rem;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);transition:transform .15s ease}
+.optional[open]>summary::before,.details[open]>summary::before{transform:rotate(45deg)}
+.details>summary{min-height:36px;color:var(--muted);font-weight:600}
+.detailsBody{display:grid;gap:.65rem;padding:.2rem 0 .3rem}
+.detailsActions{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}
+.technical{display:grid;gap:.45rem;margin:.3rem 0 0}
+.technical div{display:grid;grid-template-columns:9rem minmax(0,1fr);gap:.6rem;font-size:.78rem}
+.technical dt{color:var(--muted)}.technical dd{margin:0;overflow-wrap:anywhere}
+.code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.74rem}
+.textLink{color:var(--wine);font-weight:700;text-decoration:underline;text-underline-offset:3px}
 
+/* ---- tabela de itens ---- */
 .tableWrap{display:grid;gap:.6rem;min-width:0;overflow-x:auto}
 .items{width:100%;border-collapse:collapse;font-size:.8125rem;font-variant-numeric:tabular-nums}
 .items caption{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -69,30 +125,52 @@
 .items tfoot tr[data-muted] th,.items tfoot tr[data-muted] td{color:var(--muted);font-weight:400}
 .items tfoot tr[data-total] th,.items tfoot tr[data-total] td{border-bottom:0;color:var(--wine);font-size:.9rem;font-weight:800}
 
-.actions,.dialogActions{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem}
-.button,.secondary,.ghost,.danger,.dangerQuiet{display:inline-flex;align-items:center;justify-content:center;gap:.4rem;box-sizing:border-box;min-height:44px;padding:.6rem 1rem;border:1px solid var(--wine);border-radius:8px;font-family:inherit;font-size:.875rem;font-weight:600;line-height:1.3;text-decoration:none;cursor:pointer;transition:background .15s ease}
-.button{background:var(--wine);color:#fff}.button:hover:not(:disabled){background:var(--wine2)}
-.secondary{background:var(--white);color:var(--wine)}.secondary:hover:not(:disabled){background:var(--paper)}
-.ghost{min-height:40px;padding:.45rem .8rem;border-color:var(--line);background:transparent;color:var(--wine)}.ghost:hover:not(:disabled){background:var(--paper)}
-.danger{border-color:#9a302c;background:#9a302c;color:#fff}.danger:hover:not(:disabled){background:#7f2622}
-.dangerQuiet{border-color:#d9aaa3;background:var(--white);color:#9a302c}.dangerQuiet:hover:not(:disabled){background:#fff1ed}
-.button:disabled,.secondary:disabled,.ghost:disabled,.danger:disabled,.dangerQuiet:disabled{opacity:.5;cursor:not-allowed}
+/* ---- barra de ações (rodapé de cada nota) ---- */
+.barHint{margin:auto 0 -.35rem;color:var(--muted);font-size:.75rem;line-height:1.45}
+.actionBar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.6rem;min-height:44px;margin-top:auto;padding-top:.9rem;border-top:1px solid var(--line)}
+.barHint+.actionBar{margin-top:0}
+.barMain{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;min-width:0}
+.barMain .inlineError{flex:1 1 100%}
+.barEnd{display:flex;margin-left:auto}
+.barNote{margin:0;color:var(--muted);font-size:.8125rem}
+
+/* ---- botões ---- */
+:is(.panel,.dialog) :is(.button,.secondary,.ghost,.danger,.dangerQuiet){display:inline-flex;align-items:center;justify-content:center;gap:.45rem;box-sizing:border-box;min-height:44px;padding:.6rem 1rem;border:1px solid var(--wine);border-radius:8px;font-family:inherit;font-size:.875rem;font-weight:700;line-height:1.3;opacity:1;text-decoration:none;cursor:pointer;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
+/* Botão principal: fundo cheio e texto claro em todos os estados. */
+:is(.panel,.dialog) .button{border-color:var(--wine);background:var(--wine);color:#fff}
+:is(.panel,.dialog) .button:hover:not(:disabled){border-color:var(--wine2);background:var(--wine2);color:#fff}
+:is(.panel,.dialog) .secondary{border-color:#cdbfb3;background:var(--white);color:var(--wine)}
+:is(.panel,.dialog) .secondary:hover:not(:disabled){border-color:var(--wine);background:var(--paper);color:var(--wine)}
+:is(.panel,.dialog) .ghost{min-height:40px;padding:.45rem .8rem;border-color:var(--line);background:transparent;color:var(--wine);font-size:.8125rem}
+:is(.panel,.dialog) .ghost:hover:not(:disabled){border-color:#cdbfb3;background:var(--paper);color:var(--wine)}
+:is(.panel,.dialog) .danger{border-color:#9a302c;background:#9a302c;color:#fff}
+:is(.panel,.dialog) .danger:hover:not(:disabled){border-color:#7f2622;background:#7f2622;color:#fff}
+/* Cancelar nota: discreto, contorno vermelho suave. */
+:is(.panel,.dialog) .dangerQuiet{border-color:#e3beb8;background:transparent;color:#9a302c;font-weight:600}
+:is(.panel,.dialog) .dangerQuiet:hover:not(:disabled){border-color:#c98980;background:#fff1ed;color:#842f28}
+/* Desabilitado: sem transparência (o texto continua legível). */
+:is(.panel,.dialog) :is(.button,.secondary,.ghost,.danger,.dangerQuiet):disabled{border-color:#d8cfc7;background:#e9e2dc;color:#5f5652;opacity:1;cursor:not-allowed}
+:is(.panel,.dialog) :is(.secondary,.ghost,.dangerQuiet):disabled{background:#f3eee9}
+/* Enviando: continua com a cor do botão, para a pessoa ver que o clique valeu. */
+:is(.panel,.dialog) .button[aria-busy="true"]:disabled{border-color:var(--wine);background:var(--wine);color:#fff;cursor:progress}
+:is(.panel,.dialog) .danger[aria-busy="true"]:disabled{border-color:#9a302c;background:#9a302c;color:#fff;cursor:progress}
+:is(.panel,.dialog) :is(.button,.danger)[aria-busy="true"]::before{content:"";flex:none;width:.9rem;height:.9rem;border:2px solid #ffffff73;border-top-color:#fff;border-radius:50%;animation:notes-spin .8s linear infinite}
+:is(.panel,.dialog) :is(.button,.secondary,.ghost,.danger,.dangerQuiet) svg{flex:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .panel :is(button,a,input,summary):focus-visible,.dialog :is(button,a,input,summary,textarea):focus-visible{outline:2px solid var(--wine);outline-offset:3px}
 
-.textLink{color:var(--wine);font-weight:700;text-decoration:underline;text-underline-offset:3px}
-.cancelBox{display:grid;justify-items:start;gap:.5rem;padding:.85rem .95rem;border:1px solid var(--line);border-left:3px solid var(--gold);border-radius:8px}
-.technical{display:grid;gap:.45rem;margin:.3rem 0 0}
-.technical div{display:grid;grid-template-columns:9rem minmax(0,1fr);gap:.6rem;font-size:.78rem}
-.technical dt{color:var(--muted)}.technical dd{margin:0;overflow-wrap:anywhere}
-.code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.74rem}
-
-.loadError{display:grid;gap:.7rem;padding:.9rem 1rem;border:1px solid #e7c9c2;border-radius:10px;background:#fff8f6;color:#6f2a24}
+/* ---- erro ao carregar e carregando ---- */
+.loadError{display:grid;gap:.7rem;padding:.95rem 1.1rem;border:1px solid #e7c9c2;border-left:4px solid #ab5148;border-radius:10px;background:#fff8f6;color:#6f2a24}
 .loadError p{margin:0}
-.skeleton{display:grid;gap:.6rem}
-.skeleton span{display:block;height:2.6rem;border-radius:8px;background:linear-gradient(90deg,var(--paper) 20%,#ece5da 50%,var(--paper) 80%);background-size:200% 100%;animation:notes-load 1.5s linear infinite}
-.skeleton span:last-child{width:55%}
+.loadErrorActions{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem}
+.skeleton{display:flex;flex:1 1 auto;flex-direction:column;gap:.7rem}
+.skeleton span{display:block;height:2.4rem;border-radius:8px;background:linear-gradient(90deg,var(--paper) 20%,#ece5da 50%,var(--paper) 80%);background-size:200% 100%;animation:notes-load 1.5s linear infinite}
+.skeleton span[data-shape="amount"]{height:4.6rem;border-radius:12px}
+.skeleton span[data-shape="bar"]{width:9rem;height:2.75rem;margin-top:auto}
 @keyframes notes-load{to{background-position:-200% 0}}
+@keyframes notes-spin{to{transform:rotate(360deg)}}
+@keyframes notes-pulse{50%{opacity:.35}}
 
+/* ---- janelas de confirmação ---- */
 .dialog{box-sizing:border-box;width:min(34rem,calc(100vw - 32px));max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);margin:auto;padding:1.4rem;border:1px solid var(--line);border-top:3px solid var(--gold);border-radius:16px;background:var(--white);color:var(--ink);box-shadow:0 24px 90px #1d132640;overflow:auto;font-family:"Avenir Next",Avenir,"Segoe UI",sans-serif;font-size:.875rem;line-height:1.5}
 .dialog::backdrop{background:#1b1528a3}
 .dialog h3{margin:0 0 .8rem;color:var(--wine);font:400 1.4rem/1.2 Georgia,serif}
@@ -100,18 +178,53 @@
 .choices{display:grid;gap:.5rem;margin:0;padding:0;list-style:none}
 .choices button{width:100%;justify-content:flex-start;text-align:left}
 .confirmSentence{margin:0;color:var(--ink);font-size:1rem;font-weight:600;line-height:1.5}
-.dialogActions{justify-content:flex-end;margin-top:1.2rem}
+.dialogActions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:.6rem;margin-top:1.2rem}
+.reason{display:grid;gap:.35rem;font-size:.8rem;font-weight:600}
+.panel input,.dialog input,.dialog textarea{box-sizing:border-box;width:100%;min-width:0;min-height:44px;padding:.6rem .75rem;border:1px solid #cdbfb3;border-radius:8px;background:#fff;color:var(--ink);font:inherit;font-size:1rem}
+.dialog textarea{min-height:5.5rem;resize:vertical}
+.dialog input::placeholder,.dialog textarea::placeholder{color:#8d837e}
+.dialog input:disabled,.dialog textarea:disabled{background:#f3eee9;color:#5f5652}
+.panel input[aria-invalid="true"],.dialog input[aria-invalid="true"],.dialog textarea[aria-invalid="true"]{border-color:#ab5148;background:#fffaf9}
 :global(body):has(.dialog[open]){overflow:hidden}
 
-@media(max-width:900px){.cards{grid-template-columns:1fr}}
+/* ---- quem recebe a nota (campo de CPF ou CNPJ e o resultado da consulta) ---- */
+.recipientBox{display:grid;gap:.75rem;padding:.95rem 1rem;border:1px solid var(--line);border-radius:12px;background:var(--paper)}
+.recipientTitle{margin:0;color:var(--wine);font-size:.8125rem;font-weight:700}
+.field{display:grid;gap:.35rem;min-width:0}
+.field label{font-size:.8rem;font-weight:600}
+.field label small{color:var(--muted);font-weight:400}
+.lookupCard{display:grid;justify-items:start;gap:.35rem;padding:.75rem .9rem;border:1px solid var(--line);border-left:4px solid #a89e98;border-radius:10px;background:var(--white);font-size:.8125rem;line-height:1.45}
+.lookupCard strong{color:var(--ink);font-size:.9375rem;line-height:1.3;overflow-wrap:anywhere}
+.lookupCard dl{display:grid;gap:.15rem;margin:0}
+.lookupCard dl div{display:flex;flex-wrap:wrap;gap:.2rem .4rem}
+.lookupCard dt{color:var(--muted)}.lookupCard dt::after{content:":"}
+.lookupCard dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.lookupCard p{margin:0;color:var(--muted)}
+.lookupCard[data-tone="ok"]{border-color:#a5c3aa;border-left-color:#42805c}
+.lookupCard[data-tone="warn"]{border-color:#d9b95f;border-left-color:#b8860b;background:#fff9e3}
+.lookupCard[data-tone="warn"] p{color:#5c4a0d;font-weight:600}
+.lookupCard[data-tone="loading"] p{display:flex;align-items:center;gap:.5rem}
+.lookupCard[data-tone="loading"] p::before{content:"";width:.85rem;height:.85rem;border:2px solid var(--line);border-top-color:var(--wine);border-radius:50%;animation:notes-spin .8s linear infinite}
+.lookupStatus{display:inline-flex;align-items:center;gap:.4rem;padding:.15rem .6rem;border:1px solid #a5c3aa;border-radius:999px;background:#ecf5ee;color:#285c3e;font-size:.75rem;font-weight:700}
+.lookupStatus i{display:block;width:7px;height:7px;border-radius:50%;background:#42805c}
+.lookupStatus[data-ok="false"]{border-color:#d9b95f;background:#fff0c2;color:#5c4a0d}.lookupStatus[data-ok="false"] i{background:#b8860b}
+
+@media(max-width:900px){.cards{grid-template-columns:1fr}.emptyState{min-height:6rem}}
 @media(max-width:600px){
-  .card{padding:1rem;border-radius:12px}
-  .fields{grid-template-columns:1fr}
-  .actions>:is(button,a),.cancelBox>button{width:100%}
-  .cpfField{max-width:none}
+  .cardHeader{padding:1rem 1rem .8rem}.cardNotes{padding:0 1rem .8rem}.sheet{padding:0 1rem 1rem}
+  .card{border-radius:12px}
+  .actionBar{align-items:stretch}
+  .barMain{flex:1 1 100%}
+  .barMain>:is(button,a){flex:1 1 9rem}
+  .barEnd{flex:1 1 100%;margin-left:0}.barEnd>button{flex:1 1 auto}
+  .awaiting{justify-items:stretch}
+  .loadErrorActions>:is(button,a),.detailsActions>button{flex:1 1 100%}
   .dialog{width:calc(100vw - 16px);max-width:calc(100vw - 16px);padding:1.1rem}
   .dialogActions{flex-direction:column-reverse;align-items:stretch}
   .technical div{grid-template-columns:1fr;gap:.1rem}
   .items th,.items td{padding:.4rem .35rem}
 }
-@media(prefers-reduced-motion:reduce){.skeleton span{animation:none}.button,.secondary,.ghost,.danger,.dangerQuiet{transition:none}}
+@media(prefers-reduced-motion:reduce){
+  .skeleton span,.toolbarStatus i,.lookupCard[data-tone="loading"] p::before,:is(.panel,.dialog) :is(.button,.danger)[aria-busy="true"]::before{animation:none}
+  :is(.panel,.dialog) :is(.button,.secondary,.ghost,.danger,.dangerQuiet),.optional>summary::before,.details>summary::before{transition:none}
+}

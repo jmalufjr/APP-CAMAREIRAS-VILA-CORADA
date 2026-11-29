@@ -6,7 +6,7 @@ import {
   newRequestId, normalizeNoteDocument, normalizeNotePreview, normalizeReservationNotesPanel, panelConsumptionState, parseConsumerCpf, previewBlocks, recipientLabel,
   safeAreaHref, serviceFeeLine, testOnlyIssue, courtesyLines, HAND_ADJUSTED_MESSAGE, UNCERTAIN_MESSAGE,
   CONSUMPTION_NOTE_CONTENTS, LODGING_NOTE_CONTENTS, OFFICIAL_NOTE_LABEL, isOfficialConsumptionNote, isOfficialLodgingNote, lodgingBreakdownLines, lodgingContentsText,
-  sefazAuthorizationText,
+  sefazAuthorizationText, consumptionAmountLines, issuedNoteFacts,
   type ConsumptionAccountPanel, type LodgingNotePanel,
 } from "./reservation-notes-model";
 
@@ -64,7 +64,7 @@ describe("o que entra em cada nota", () => {
     for (const text of [LODGING_NOTE_CONTENTS, CONSUMPTION_NOTE_CONTENTS]) expect(text).not.toMatch(/quarto|scope|homologa/i);
     expect(lodgingContentsText(lodgingPart())).toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva.");
     expect(plain(lodgingContentsText(lodgingPart({ consumptionOutsideCents: 8450 }))))
-      .toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. O consumo do bar e do frigobar do aplicativo (R$ 84,50) fica fora desta nota e sai na nota de consumo, ao lado.");
+      .toBe("Nota de hospedagem (NFS-e): diárias + extras lançados na reserva. O consumo do bar e do frigobar do aplicativo (R$ 84,50) fica fora desta nota e sai na nota de consumo.");
     // Consumo lançado à mão na reserva não tem nota de consumo: entra nesta nota, e a tela diz quanto.
     const carried = lodgingContentsText(lodgingPart({ includesConsumption: true, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false } }));
     expect(plain(carried)).toContain("Também entra aqui o consumo da reserva que não tem nota de consumo própria (R$ 40,00), como o lançado à mão.");
@@ -187,6 +187,13 @@ describe("formato devolvido pela rota de notas da reserva", () => {
       consumptionOutsideCents: 8450, manageHref: "/gestao/fiscal/emissao?reserva=R1" });
     expect(data.lodging.recipient).toEqual({ document: CNPJ, name: "Empresa Sintética Ltda", email: "" });
     expect(normalizeReservationNotesPanel(routeResponse({ canIssue: false }))!.canWrite).toBe(false);
+  });
+
+  it("lê a data e hora da emissão da nota de hospedagem quando a rota informar (solta ou na linha da nota)", () => {
+    expect(normalizeReservationNotesPanel(routeResponse())!.lodging.issuedAt).toBeNull();
+    expect(normalizeReservationNotesPanel(response({ lodging: { state: "issued", issuedAt: "2026-11-20T18:00:00Z" } }))!.lodging.issuedAt).toBe("2026-11-20T18:00:00Z");
+    expect(normalizeReservationNotesPanel(response({ lodging: { state: "issued", invoice: { id: INVOICE, status: "issued", revision: 3, number: "321", amountCents: 150000,
+      scope: "lodging_only", issuedAt: "2026-11-20T18:00:00Z" } } }))!.lodging.issuedAt).toBe("2026-11-20T18:00:00Z");
   });
 
   it("recipient nulo quer dizer sem tomador identificado; sem conferência da reserva, fica como não informado", () => {
@@ -475,6 +482,42 @@ describe("textos da tela", () => {
     expect(plain(issueConfirmationSentence({ amountCents: 150000, target: recipientLabel(null) })))
       .toBe("Você vai emitir uma nota fiscal de verdade de R$ 1.500,00, sem identificação de quem recebe.");
     expect(issueConfirmationSentence({ amountCents: 150000, target: recipientLabel(null) })).not.toMatch(/tomador/i);
+  });
+
+  it("a frase da confirmação aceita quem recebe já pronto: nome com CPF ou CNPJ, ou 'sem identificação'", () => {
+    expect(plain(issueConfirmationSentence({ amountCents: 150000, target: "Empresa Sintética Ltda (CNPJ 11.222.333/0001-81)" })))
+      .toBe("Você vai emitir uma nota fiscal de verdade de R$ 1.500,00 para Empresa Sintética Ltda (CNPJ 11.222.333/0001-81).");
+    expect(plain(issueConfirmationSentence({ amountCents: 8450, target: "sem identificação" })))
+      .toBe("Você vai emitir uma nota fiscal de verdade de R$ 84,50, sem identificação.");
+    expect(plain(issueConfirmationSentence({ amountCents: 8450, target: "sem identificação", test: true })))
+      .toBe("Você vai emitir uma nota de teste de R$ 84,50, sem identificação. Ela não tem valor fiscal.");
+  });
+
+  it("detalhamento do cartão de consumo: itens, taxa de serviço e valor da nota, no mesmo formato da nota de hospedagem", () => {
+    const read = normalizeNotePreview(preview())!;
+    expect(consumptionAmountLines(read).map(line => ({ ...line, value: plain(line.value) }))).toEqual([
+      { label: "Itens (1)", value: "R$ 30,00" }, { label: "Taxa de serviço (fora da nota)", value: "R$ 3,00" }, { label: "Valor da nota", value: "R$ 30,00", total: true }]);
+    // Taxa de serviço somada à nota: os itens mais a taxa fecham o valor.
+    const included = normalizeNotePreview(preview({ serviceFeeMode: "voutro", amountCents: 3300 }))!;
+    expect(consumptionAmountLines(included).map(line => line.label)).toEqual(["Itens (1)", "Taxa de serviço (incluída na nota)", "Valor da nota"]);
+    // Sem taxa de serviço não há linha de taxa.
+    expect(consumptionAmountLines(normalizeNotePreview(preview({ serviceFeeCents: 0 }))!).map(line => line.label)).toEqual(["Itens (1)", "Valor da nota"]);
+    // Com a nota já enviada vale o valor DELA; se a conta mudou depois, os itens de agora não são misturados com a nota.
+    const note = normalizeNoteDocument(document({ amountCents: 2500, serviceFeeCents: 250 }))!;
+    expect(consumptionAmountLines(read, note).map(line => ({ label: line.label, value: plain(line.value) }))).toEqual([
+      { label: "Taxa de serviço (fora da nota)", value: "R$ 2,50" }, { label: "Valor da nota", value: "R$ 25,00" }]);
+    expect(consumptionAmountLines(read, normalizeNoteDocument(document())!).map(line => line.label)).toEqual(["Itens (1)", "Taxa de serviço (fora da nota)", "Valor da nota"]);
+    // Sem prévia nem nota não há o que detalhar; só com a nota, o valor dela.
+    expect(consumptionAmountLines(null)).toEqual([]);
+    expect(consumptionAmountLines(null, note).map(line => line.label)).toEqual(["Taxa de serviço (fora da nota)", "Valor da nota"]);
+  });
+
+  it("identificação da nota emitida: número, data e hora e protocolo, só o que houver", () => {
+    expect(issuedNoteFacts({ prefix: "NFC-e", number: 12, issuedAt: "2026-11-20T18:00:00Z", protocol: "123456789012345" })).toEqual([
+      { label: "Número", value: "NFC-e 12" }, { label: "Emitida em", value: "20/11/2026, 15:00" }, { label: "Protocolo", value: "123456789012345", code: true }]);
+    expect(issuedNoteFacts({ prefix: "NFS-e", number: "321" })).toEqual([{ label: "Número", value: "NFS-e 321" }]);
+    expect(issuedNoteFacts({ prefix: "NFS-e", number: "321", issuedAt: "2026-11-20T18:00:00Z" }).map(fact => fact.label)).toEqual(["Número", "Emitida em"]);
+    expect(issuedNoteFacts({ prefix: "NFS-e", number: null, issuedAt: "data torta", protocol: null })).toEqual([]);
   });
 
   it("identifica quem recebe a nota de hospedagem só com documento e nome", () => {

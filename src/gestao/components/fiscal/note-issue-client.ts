@@ -8,6 +8,7 @@ import {
   type FiscalPostResult, type ReservationNotesPanelData,
 } from "@/gestao/components/reservations/reservation-notes-model";
 import type { IssueTransport } from "./note-issue-flow";
+import { normalizeTaxIdLookup, type TaxIdLookup } from "./note-recipient";
 
 export const NOTES_LOAD_FAILED = "Não foi possível carregar as notas fiscais desta reserva agora.";
 
@@ -35,4 +36,31 @@ export async function postFiscal(path: string, payload: unknown, fallback: strin
   }
 }
 
-export const browserIssueTransport: IssueTransport = { load: reference => loadReservationNotes(reference), post: postFiscal };
+/** A rota espera até 6 s pela base pública; aqui a folga é um pouco maior. Passou disso, a pessoa segue sem os dados. */
+export const TAX_ID_LOOKUP_TIMEOUT_MS = 9000;
+/**
+ * Consulta um CPF ou CNPJ já conferido (só números, 11 ou 14) em GET /gestao/api/fiscal/documento. A reserva vai
+ * junto para a rota sugerir o nome do hóspede quando o número é um CPF. null = não deu para consultar (rota fora do
+ * ar, sem permissão, demora, resposta ilegível): a tela avisa e deixa a pessoa digitar o nome. Nunca lança.
+ */
+export async function lookupTaxId(digits: string, reference: string | null, signal?: AbortSignal): Promise<TaxIdLookup | null> {
+  if (!/^(\d{11}|\d{14})$/.test(digits) || signal?.aborted) return null;
+  const query = new URLSearchParams({ valor: digits });
+  if (reference) query.set("reserva", reference);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, TAX_ID_LOOKUP_TIMEOUT_MS);
+  try {
+    const response = await fetch(gestaoPath(`/api/fiscal/documento?${query.toString()}`), { cache: "no-store", signal: controller.signal, headers: { Accept: "application/json" } });
+    if (!response.ok) return null;
+    return normalizeTaxIdLookup(await response.json().catch(() => null), digits);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}
+
+export const browserIssueTransport: IssueTransport = { load: reference => loadReservationNotes(reference), post: postFiscal, lookup: lookupTaxId };

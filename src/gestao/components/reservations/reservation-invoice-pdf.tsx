@@ -12,10 +12,11 @@ const documents:Record<PdfKind,{name:string;file:string;endpoint:(id:string,numb
 };
 
 /** Botão que abre o PDF da nota num diálogo. kind escolhe a nota de hospedagem (padrão) ou a de consumo. */
-export function ReservationInvoicePdf({id,number,cancelled=false,kind="nfse",label,test=false,quiet=false}:{id:string;number:string|null;cancelled?:boolean;kind?:PdfKind;
+export function ReservationInvoicePdf({id,number,cancelled=false,kind="nfse",label,test=false,quiet=false,triggerClassName}:{id:string;number:string|null;cancelled?:boolean;kind?:PdfKind;
   /** Texto do botão; por padrão "Ver nota fiscal" ou "Ver nota cancelada". */ label?:string;
   /** Nota de teste (homologação): o aviso acompanha o documento. */ test?:boolean;
-  /** Botão com contorno, para ficar ao lado de outras ações. */ quiet?:boolean}) {
+  /** Botão com contorno, para ficar ao lado de outras ações. */ quiet?:boolean;
+  /** Classe do botão quando a tela de origem tem o seu próprio desenho de botão (substitui o desenho padrão). */ triggerClassName?:string}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const trigger=useRef<HTMLButtonElement>(null);
   const controller=useRef<AbortController|null>(null);
@@ -52,7 +53,7 @@ export function ReservationInvoicePdf({id,number,cancelled=false,kind="nfse",lab
   function open(){dialog.current?.showModal();void load();}
   function close(){dialog.current?.close();}
   return <>
-    <button ref={trigger} className={`${styles.trigger} ${quiet?styles.quiet:""}`} type="button" onClick={open}>
+    <button ref={trigger} className={triggerClassName??`${styles.trigger} ${quiet?styles.quiet:""}`} type="button" onClick={open}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg>
       {label??(cancelled?"Ver nota cancelada":"Ver nota fiscal")}
     </button>
