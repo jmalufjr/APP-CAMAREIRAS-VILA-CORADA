@@ -26,7 +26,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ nsu
     const { parseDanfse, renderDanfse } = await import("@/gestao/lib/integrations/fiscal/danfse.server");
     // O acervo traz notas emitidas pela pousada e notas de terceiros: a faixa com a nossa logomarca só nas emitidas.
     const pdf = await renderDanfse(await parseDanfse(source.xml,
-      { key: source.key, cancelled: source.cancelled }), { brandStrip: source.issuedByCompany === true });
+      { key: source.key, cancelled: source.cancelled }));
     return new Response(new Uint8Array(pdf), { headers: {
       ...headers,
       "Content-Type": "application/pdf",
