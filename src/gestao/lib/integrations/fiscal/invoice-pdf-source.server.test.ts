@@ -47,4 +47,12 @@ describe("property-scoped fiscal PDF source",()=>{
     state.event=null;expect(await getInvoicePdfSource(id,identity,"999")).toBeNull();
     state.event={...row("cancelled"),invoice_id:"other"};await expect(getInvoicePdfSource(id,identity,"999")).rejects.toThrow("FISCAL_FORBIDDEN");
   });
+  it("aceita o administrador vindo do sistema principal sem consultar app_users, e não aceita o mesmo nome sem a marca",async()=>{
+    state.row=row();state.user=null as never;
+    const joao={username:"joao:admin@example.test",pageAccess:["reservations","fiscal_documents"],joao:true} as SessionIdentity;
+    expect((await getInvoicePdfSource(id,joao))?.number).toBe("999");
+    expect(state.reads.some(r=>r.table==="app_users")).toBe(false);
+    await expect(getInvoicePdfSource(id,{...joao,joao:undefined})).rejects.toThrow("FISCAL_FORBIDDEN");
+    await expect(getInvoicePdfSource(id,{...joao,pageAccess:["batches"]})).rejects.toThrow("FISCAL_FORBIDDEN");
+  });
 });

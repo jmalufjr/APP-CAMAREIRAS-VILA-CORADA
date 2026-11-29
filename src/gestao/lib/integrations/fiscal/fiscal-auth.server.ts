@@ -6,6 +6,8 @@ import type { SessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 /** A fiscal page grant alone never authorizes an import operation. */
 export async function canStartFiscalSync(identity: SessionIdentity | null): Promise<boolean> {
   if (!identity || identity.readOnly || !identity.pageAccess.includes("fiscal_documents")) return false;
+  // Administrador ativo do sistema principal (marca assinada no cookie pelo proxy da area): nao existe em gestao.app_users.
+  if (identity.joao === true) return true;
   const fallbackUsername = process.env.APP_ACCESS_USERNAME?.trim().toLowerCase();
   if (process.env.APP_ACCESS_ENABLED === "true" && fallbackUsername && identity.username === fallbackUsername) return true;
   if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) return false;

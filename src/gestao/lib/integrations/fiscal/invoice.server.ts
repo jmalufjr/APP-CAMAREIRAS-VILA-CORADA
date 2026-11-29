@@ -188,7 +188,8 @@ export async function getInvoicePdfSource(id:string, identity:SessionIdentity, r
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) return null;
   if (!identity.pageAccess.some(page=>page==="reservations"||page==="fiscal_documents")) throw new Error("FISCAL_FORBIDDEN");
   const {db,property}=await context();
-  const fallback=process.env.APP_ACCESS_ENABLED==="true" && identity.username.toLowerCase()===process.env.APP_ACCESS_USERNAME?.trim().toLowerCase();
+  // identity.joao: administrador ativo do sistema principal (marca assinada pelo proxy da area); nao existe em app_users.
+  const fallback=identity.joao===true || (process.env.APP_ACCESS_ENABLED==="true" && identity.username.toLowerCase()===process.env.APP_ACCESS_USERNAME?.trim().toLowerCase());
   if(!fallback){
     const {data:user,error}=await db.from("app_users").select("role,is_active,page_access").eq("property_id",property).eq("username_normalized",identity.username.toLowerCase()).maybeSingle();
     if(error||!user?.is_active||!["administrator","operator","viewer"].includes(user.role)
