@@ -1,8 +1,9 @@
 import { gestaoPath } from "@/gestao/lib/base-path";
 
 /**
- * As seis seções da área fiscal, na ordem em que aparecem na barra interna. Arquivo sem dependência de servidor:
- * serve para a barra (cliente), para as páginas e para os testes.
+ * As seis seções da área fiscal, na mesma ordem do menu lateral do sistema (que é a única navegação entre elas;
+ * no celular há também o seletor compacto de _ui/section-switcher.tsx). Arquivo sem dependência de servidor:
+ * serve para o seletor (cliente), para as páginas e para os testes.
  */
 export type FiscalSectionKey = "overview" | "issue" | "issued" | "received" | "products" | "health";
 export type FiscalSection = { key: FiscalSectionKey; path: string; label: string; detail: string };
