@@ -47,6 +47,16 @@ function keyParts(key: string) {
   return { model: key.slice(20, 22), series: Number(key.slice(22, 25)), number: Number(key.slice(25, 34)) };
 }
 const personOf = (group: Element | null) => person(text(child(group, "CNPJ")) ?? text(child(group, "CPF")));
+/**
+ * O que vai para as colunas de listagem (fora da cifra): só empresa. CNPJ e razão social ficam legíveis para listar
+ * e buscar por fornecedor; CPF e nome de pessoa física NUNCA são gravados em claro, nem mascarados: continuam
+ * só dentro do XML cifrado, que é aberto na hora quando alguém pede a nota. O banco recusa o que fugir disso.
+ * (A comparação com o CNPJ da pousada, para saber o papel dela na nota, continua usando personOf.)
+ */
+function listedParty(group: Element | null): { document: string | null; name: string | null } {
+  const document = personOf(group);
+  return document?.length === 14 ? { document, name: label(textAt(group, "xNome")) } : { document: null, name: null };
+}
 const schemaName = (schema: string) => (schema.replace(/[^\w.-]/g, "").slice(0, 80)) || "desconhecido";
 const unreadable = (schema: string): DfeDocumentMeta => ({ schema_name: schemaName(schema), kind: "unreadable", access_key: null });
 
@@ -70,9 +80,10 @@ function nfeSummary(document: Document, schema: string, companyCnpj: string): Df
   const root = document.documentElement as Element;
   const key = textAt(root, "chNFe");
   if (!key || !ACCESS_KEY.test(key)) return null;
+  const issuer = listedParty(root);
   return {
     schema_name: schemaName(schema), kind: "summary", access_key: key, ...keyParts(key),
-    issuer_document: personOf(root), issuer_name: label(textAt(root, "xNome")),
+    issuer_document: issuer.document, issuer_name: issuer.name,
     // O resumo só é entregue ao destinatário da nota.
     recipient_document: companyCnpj, recipient_name: null,
     issued_at: instant(textAt(root, "dhEmi")), amount_cents: cents(textAt(root, "vNF")),
@@ -100,8 +111,8 @@ function nfeFull(document: Document, schema: string, companyCnpj: string): DfeDo
     model: /^\d{2}$/.test(textAt(ide, "mod") ?? "") ? textAt(ide, "mod") : parts.model,
     number: integer(textAt(ide, "nNF"), 999999999) ?? parts.number,
     series: integer(textAt(ide, "serie"), 999) ?? parts.series,
-    issuer_document: personOf(issuer), issuer_name: label(textAt(issuer, "xNome")),
-    recipient_document: personOf(recipient), recipient_name: label(textAt(recipient, "xNome")),
+    issuer_document: listedParty(issuer).document, issuer_name: listedParty(issuer).name,
+    recipient_document: listedParty(recipient).document, recipient_name: listedParty(recipient).name,
     issued_at: instant(textAt(ide, "dhEmi") ?? textAt(ide, "dEmi")),
     amount_cents: cents(textAt(info, "total/ICMSTot/vNF")),
     situation: protocolSituation(text(descendant(descendant(document, "protNFe"), "cStat"))),
@@ -118,7 +129,7 @@ function nfeEvent(document: Document, schema: string): DfeDocumentMeta | null {
   const answerStatus = textAt(answer, "cStat");
   return {
     schema_name: schemaName(schema), kind: "event", access_key: key, ...keyParts(key),
-    issuer_document: personOf(info),
+    issuer_document: listedParty(info).document,
     issued_at: instant(textAt(info, "dhEvento") ?? textAt(info, "dhRecbto")),
     event_type: type,
     event_description: label(textAt(info, "xEvento") ?? text(descendant(info, "descEvento")) ?? textAt(answer, "xEvento")),
@@ -171,9 +182,9 @@ function cteFull(document: Document, schema: string, companyCnpj: string): DfeDo
     model: /^\d{2}$/.test(textAt(ide, "mod") ?? "") ? textAt(ide, "mod") : parts.model,
     number: integer(textAt(ide, "nCT"), 999999999) ?? parts.number,
     series: integer(textAt(ide, "serie"), 999) ?? parts.series,
-    issuer_document: personOf(issuer), issuer_name: label(textAt(issuer, "xNome")),
-    recipient_document: personOf(actors["3"]), recipient_name: label(textAt(actors["3"], "xNome")),
-    taker_document: personOf(taker), taker_name: label(textAt(taker, "xNome")),
+    issuer_document: listedParty(issuer).document, issuer_name: listedParty(issuer).name,
+    recipient_document: listedParty(actors["3"]).document, recipient_name: listedParty(actors["3"]).name,
+    taker_document: listedParty(taker).document, taker_name: listedParty(taker).name,
     issued_at: instant(textAt(ide, "dhEmi")),
     amount_cents: cents(textAt(info, "vPrest/vTPrest") ?? textAt(info, "total/vTPrest")),
     situation: protocolSituation(text(descendant(descendant(document, "infProt"), "cStat"))),
@@ -191,7 +202,7 @@ function cteEvent(document: Document, schema: string): DfeDocumentMeta | null {
   const answerStatus = textAt(answer, "cStat");
   return {
     schema_name: schemaName(schema), kind: "event", access_key: key, ...keyParts(key),
-    issuer_document: personOf(info),
+    issuer_document: listedParty(info).document,
     issued_at: instant(textAt(info, "dhEvento")),
     event_type: type,
     event_description: label(text(descendant(info, "descEvento")) ?? textAt(answer, "xEvento")),

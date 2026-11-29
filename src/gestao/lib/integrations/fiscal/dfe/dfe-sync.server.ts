@@ -14,6 +14,11 @@ import { isZeroNsu, type DfeDistributionResponse, type DfeQuery } from "./dfe-me
  *  - uma execução por fonte por vez (trava no banco) e nada de consulta enquanto a SEFAZ pediu para aguardar;
  *  - o NSU nunca volta (quem garante é a função do banco) e cada lote é gravado na hora, junto com o cursor;
  *  - fim de fila, 137 e 656 bloqueiam a fonte por 65 minutos, e o bloqueio é gravado antes de qualquer outra coisa;
+ *  - falha fechada: se o bloqueio não puder ser gravado, ou se a consulta ficou sem resposta clara da SEFAZ, a
+ *    execução termina em erro, a fonte fica parada na memória deste processo até o prazo e o prazo vai de novo na
+ *    hora de soltar a trava. Se nem a trava for solta, quem segura os outros processos é o banco: a execução que
+ *    não terminou passa a valer como última checagem e a fonte só volta 65 minutos depois do início dela;
+ *  - consultas individuais (lacuna e busca por chave) só em uma execução por hora;
  *  - 656 com NSU da SEFAZ maior que o nosso = outro sistema consultou o mesmo CNPJ: seguimos do NSU da SEFAZ e
  *    o trecho pulado vira lacuna, buscada depois um a um (consNSU);
  *  - no máximo 45 s de trabalho por chamada: o que faltar continua na próxima.
@@ -23,6 +28,11 @@ import { isZeroNsu, type DfeDistributionResponse, type DfeQuery } from "./dfe-me
 export const DFE_BUDGET_MS = 45_000;
 /** Consultas individuais (consNSU + consChNFe) por execução: a SEFAZ aceita cerca de 20 por hora. */
 export const DFE_INDIVIDUAL_QUERIES_PER_RUN = 15;
+/**
+ * O limite da SEFAZ é por hora, não por execução: as consultas individuais só rodam quando a última execução
+ * da fonte terminou há pelo menos uma hora. Assim duas execuções seguidas nunca somam mais que o teto acima.
+ */
+export const DFE_INDIVIDUAL_QUERIES_WINDOW_MS = 60 * 60 * 1000;
 export const DFE_KEY_QUERIES_PER_RUN = 10;
 /** A ciência só é aceita até 10 dias depois da emissão da nota. */
 export const DFE_ACKNOWLEDGEMENT_WINDOW_MS = 10 * 24 * 60 * 60 * 1000;
@@ -96,6 +106,41 @@ export type DfeSourceRunResult = {
 export type DfeRunDetail = "time" | "gap" | "wait" | "store" | "network" | "sefaz" | null;
 type Detail = DfeRunDetail;
 
+/**
+ * Erros em que nada chegou a sair para a SEFAZ (certificado do servidor não reconhecido, mensagem recusada antes
+ * do envio). Só nesses casos uma falha não deixa dúvida, e por isso não bloqueia a fonte.
+ */
+const NOT_SENT_CODES = new Set([
+  "DFE_TLS_UNTRUSTED", "DFE_EXTRA_CA_INVALID", "DFE_REQUEST_TOO_LARGE", "DFE_SERVICE_INVALID", "DFE_MESSAGE_INVALID",
+  "DFE_CERTIFICATE_UNCONFIGURED", "DFE_QUERY_INVALID", "DFE_QUERY_UNSUPPORTED", "DFE_ACCESS_KEY_INVALID",
+  "DFE_NSU_INVALID", "DFE_SOURCE_INVALID", "DFE_COMPANY_INVALID",
+]);
+
+/**
+ * Guarda em memória do processo: fonte -> até quando não consultar. É preenchida sempre que o tempo de espera não
+ * foi confirmado pelo banco na gravação normal; enquanto valer, este processo não pede a trava nem consulta o
+ * serviço. Vale também para a NFS-e (fiscal-collection.server.ts). Nunca encurta um prazo já guardado.
+ */
+const unsavedBlocks = new Map<FiscalCollectionSource, number>();
+/** Guarda o prazo em memória. Data ilegível vira o intervalo mínimo inteiro: na dúvida, não consulta. */
+export function rememberDfeMemoryBlock(source: FiscalCollectionSource, until: string, time: number): void {
+  const parsed = Date.parse(until);
+  const deadline = Number.isFinite(parsed) ? parsed : time + DFE_MIN_INTERVAL_MS;
+  if (deadline > (unsavedBlocks.get(source) ?? 0)) unsavedBlocks.set(source, deadline);
+}
+/** Prazo guardado em memória que ainda vale para a fonte, ou null. Prazo vencido é esquecido aqui. */
+export function dfeMemoryBlock(source: FiscalCollectionSource, time: number): string | null {
+  const deadline = unsavedBlocks.get(source);
+  if (deadline === undefined) return null;
+  if (deadline > time) return new Date(deadline).toISOString();
+  unsavedBlocks.delete(source);
+  return null;
+}
+/** Só para testes: esquece os bloqueios guardados em memória. */
+export function resetDfeMemoryBlocks(): void {
+  unsavedBlocks.clear();
+}
+
 function nextNsu(nsu: string): string {
   return dfeNsu(BigInt(nsu) + BigInt(1));
 }
@@ -136,8 +181,11 @@ export function dfeRunMessage(status: DfeSourceRunStatus, detail: Detail, docume
       ? `${arrived}Consulta feita há pouco. A próxima só é liberada depois das ${clock(blockedUntil)}.`
       : `${arrived}É preciso aguardar cerca de uma hora antes da próxima consulta.`;
   }
-  if (detail === "store") return `${arrived}Não foi possível gravar os documentos agora. Nada foi perdido; tente de novo em alguns minutos.`;
-  return `${arrived}Não foi possível buscar as notas agora. Nada foi perdido; tente de novo mais tarde.`;
+  // Falha com espera obrigatória: dizer a hora em vez de sugerir tentar de novo logo.
+  const wait = blockedUntil && Number.isFinite(Date.parse(blockedUntil))
+    ? ` Por segurança, a próxima consulta só é liberada depois das ${clock(blockedUntil)}.` : null;
+  if (detail === "store") return `${arrived}Não foi possível gravar os documentos agora. Nada foi perdido${wait ? `.${wait}` : "; tente de novo em alguns minutos."}`;
+  return `${arrived}Não foi possível buscar as notas agora. Nada foi perdido${wait ? `.${wait}` : "; tente de novo mais tarde."}`;
 }
 
 function result(source: FiscalCollectionSource, status: DfeSourceRunStatus, detail: Detail, values: Partial<DfeSourceRunResult> = {}): DfeSourceRunResult {
@@ -166,6 +214,10 @@ export async function collectDfeSource(options: DfeSyncOptions): Promise<DfeSour
   const iso = (time: number) => new Date(time).toISOString();
   const blockDeadline = () => iso(now() + DFE_MIN_INTERVAL_MS);
 
+  // Bloqueio que não pôde ser gravado numa execução anterior deste processo: nem pede a trava.
+  const unsaved = dfeMemoryBlock(source, now());
+  if (unsaved) return result(source, "blocked", "wait", { statusCode: "WAITING", blockedUntil: unsaved });
+
   let acquired: AcquireFiscalDfeRunResult;
   try {
     acquired = await store.acquire();
@@ -185,30 +237,48 @@ export async function collectDfeSource(options: DfeSyncOptions): Promise<DfeSour
     hasMore: false,
     /** false depois de um 656 ou de falha: nenhuma outra consulta à distribuição nesta execução. */
     open: true, lockLost: false, individual: 0,
+    /** true quando o banco confirmou a gravação do bloqueio junto com um lote. */
+    blockSaved: false,
+    /** true quando a gravação do bloqueio junto com um lote foi tentada e falhou. */
+    blockSaveFailed: false,
   };
+  /**
+   * Decide o bloqueio ANTES de tentar gravá-lo: se a gravação falhar, o prazo continua valendo para a hora de
+   * soltar a trava e para a guarda em memória.
+   */
+  const block = () => (state.blockedUntil ??= blockDeadline());
+  // Execução recente (ou data que não dá para ler): na dúvida, nenhuma consulta individual nesta execução.
+  const lastChecked = acquired.last_checked_at == null ? null : Date.parse(acquired.last_checked_at);
+  const individualAllowed = lastChecked === null || (Number.isFinite(lastChecked) && now() - lastChecked >= DFE_INDIVIDUAL_QUERIES_WINDOW_MS);
   const save = async (changes: DfeCursorChanges, entries: DfeIngestEntry[]) => {
     let inserted = 0;
     const parts = chunks(entries, 100);
-    for (let index = 0; index < parts.length; index += 1) {
-      const saved = await store.ingest(token, state.ult, index === parts.length - 1 ? changes : {}, parts[index]);
-      inserted += saved.inserted;
-      state.ult = dfeNsu(saved.ult_nsu);
+    try {
+      for (let index = 0; index < parts.length; index += 1) {
+        const saved = await store.ingest(token, state.ult, index === parts.length - 1 ? changes : {}, parts[index]);
+        inserted += saved.inserted;
+        state.ult = dfeNsu(saved.ult_nsu);
+      }
+    } catch (caught) {
+      if (changes.blocked_until) state.blockSaveFailed = true;
+      throw caught;
     }
     state.documents += inserted;
     if (entries.length) state.batches += 1;
-    if (changes.blocked_until) state.blockedUntil = changes.blocked_until;
+    if (changes.blocked_until) state.blockSaved = true;
     return inserted;
   };
   const prepare = (response: DfeDistributionResponse) => prepareDfeEntries(source, response.documents, options.companyCnpj, options.archiveKey);
   const overuse = async (changes: DfeCursorChanges = {}) => {
-    await save({ ...changes, blocked_until: blockDeadline() }, []);
-    state.status = "blocked"; state.code = "656"; state.detail = "wait"; state.open = false;
+    state.open = false;
+    await save({ ...changes, blocked_until: block() }, []);
+    state.status = "blocked"; state.code = "656"; state.detail = "wait";
   };
 
   try {
     // 1) Lacunas: o trecho que outro sistema levou, um NSU por consulta, só até metade do tempo.
     let unsavedGapProgress = false;
-    while (state.open && state.gaps.length && state.individual < DFE_INDIVIDUAL_QUERIES_PER_RUN && withinBudget(0.5)) {
+    while (state.open && individualAllowed && state.gaps.length && state.individual < DFE_INDIVIDUAL_QUERIES_PER_RUN && withinBudget(0.5)) {
       const gap = state.gaps[0];
       const response = await options.distribute({ kind: "consNSU", nsu: gap.from }, timeout());
       state.individual += 1;
@@ -230,7 +300,7 @@ export async function collectDfeSource(options: DfeSyncOptions): Promise<DfeSour
     if (unsavedGapProgress) await save({ gaps: state.gaps }, []);
 
     // 2) Notas com ciência registrada que continuam só em resumo: pede a completa pela chave.
-    if (state.open && source === "nfe" && options.acknowledge && acquired.last_checked_at && Number.isFinite(Date.parse(acquired.last_checked_at))) {
+    if (state.open && individualAllowed && source === "nfe" && options.acknowledge && acquired.last_checked_at && Number.isFinite(Date.parse(acquired.last_checked_at))) {
       const limit = Math.min(DFE_KEY_QUERIES_PER_RUN, DFE_INDIVIDUAL_QUERIES_PER_RUN - state.individual);
       let pending: DfePendingNote[] = [];
       if (limit > 0) {
@@ -273,7 +343,7 @@ export async function collectDfeSource(options: DfeSyncOptions): Promise<DfeSour
         await save({
           ult_nsu: response.ultNsu,
           ...(response.maxNsu && !isZeroNsu(response.maxNsu) ? { max_nsu: response.maxNsu } : {}),
-          ...(endOfQueue ? { blocked_until: blockDeadline() } : {}),
+          ...(endOfQueue ? { blocked_until: block() } : {}),
         }, prepare(response));
         if (endOfQueue) {
           state.status = state.documents ? "ok" : "empty"; state.code = "138";
@@ -286,7 +356,7 @@ export async function collectDfeSource(options: DfeSyncOptions): Promise<DfeSour
       if (response.statusCode === "137") {
         const moved = response.ultNsu && !isZeroNsu(response.ultNsu) && response.ultNsu > state.ult;
         await save({
-          blocked_until: blockDeadline(),
+          blocked_until: block(),
           ...(moved ? { ult_nsu: response.ultNsu! } : {}),
           ...(moved && response.maxNsu && !isZeroNsu(response.maxNsu) ? { max_nsu: response.maxNsu } : {}),
         }, []);
@@ -297,9 +367,10 @@ export async function collectDfeSource(options: DfeSyncOptions): Promise<DfeSour
         const fromSefaz = response.ultNsu && !isZeroNsu(response.ultNsu) ? response.ultNsu : null;
         if (fromSefaz && fromSefaz > state.ult && state.gaps.length < MAX_GAPS) {
           const gaps = [...state.gaps, { from: nextNsu(state.ult), to: fromSefaz }];
-          await save({ ult_nsu: fromSefaz, gaps, blocked_until: blockDeadline() }, []);
+          state.open = false;
+          await save({ ult_nsu: fromSefaz, gaps, blocked_until: block() }, []);
           state.gaps = gaps;
-          state.status = "partial"; state.code = "656"; state.detail = "gap"; state.hasMore = true; state.open = false;
+          state.status = "partial"; state.code = "656"; state.detail = "gap"; state.hasMore = true;
         } else await overuse();
         break;
       }
@@ -311,6 +382,9 @@ export async function collectDfeSource(options: DfeSyncOptions): Promise<DfeSour
     state.lockLost = code === "FISCAL_DFE_LOCK_LOST";
     state.status = "failed"; state.code = code; state.open = false;
     state.detail = code.startsWith("FISCAL_") ? "store" : "network";
+    // Falha do banco: o bloqueio que a SEFAZ pediu (se pediu) já está decidido em state.blockedUntil.
+    // Qualquer outra falha que possa ter chegado à SEFAZ deixa dúvida sobre a resposta: na dúvida, não consulta de novo.
+    if (state.detail === "network" && !NOT_SENT_CODES.has(code)) block();
   }
   if (state.gaps.length && state.status !== "failed") state.hasMore = true;
 
@@ -345,6 +419,7 @@ export async function collectDfeSource(options: DfeSyncOptions): Promise<DfeSour
   const message = dfeRunMessage(status, state.detail, state.documents, state.blockedUntil);
   let released = false;
   try {
+    // O prazo vai SEMPRE junto (o banco só aumenta): é a segunda chance de gravar um bloqueio que falhou no lote.
     released = await store.release(token, {
       status, status_code: state.code ?? (status === "failed" ? "DFE_COLLECTION_FAILED" : null), message,
       ...(state.blockedUntil ? { blocked_until: state.blockedUntil } : {}),
@@ -352,6 +427,12 @@ export async function collectDfeSource(options: DfeSyncOptions): Promise<DfeSour
     });
   } catch {
     released = false;
+  }
+  // A gravação do bloqueio junto com o lote falhou: este processo fica sem consultar até o prazo, mesmo que a
+  // segunda tentativa (ao soltar a trava) tenha dado certo. O mesmo vale para o bloqueio que não chegou ao banco
+  // por caminho nenhum. Outro processo depende do banco (ver acquire_fiscal_dfe_run na migration 04).
+  if (state.blockedUntil && (state.blockSaveFailed || (!state.blockSaved && !released))) {
+    rememberDfeMemoryBlock(source, state.blockedUntil, now());
   }
   return result(source, status, state.detail, {
     statusCode: !released && !state.lockLost && status !== "failed" ? "RELEASE_FAILED" : state.code, message,

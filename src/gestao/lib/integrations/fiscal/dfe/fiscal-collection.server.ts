@@ -11,7 +11,9 @@ import { dfeCollectionEnabled, dfeConfiguration, nfeAcknowledgementEnabled } fro
 import { acknowledgementLot, parseAcknowledgementResponse } from "./dfe-manifestation.server";
 import { distributionMessage, parseDistributionResponse } from "./dfe-messages";
 import { createCollectionLock, createDfeRunStore, openDfeDatabase, type DfeDatabase } from "./dfe-store.server";
-import { collectDfeSource, dfeRunMessage, dfeSourceResult, safeDfeErrorCode, type DfeSourceRunResult } from "./dfe-sync.server";
+import {
+  collectDfeSource, dfeMemoryBlock, dfeRunMessage, dfeSourceResult, rememberDfeMemoryBlock, safeDfeErrorCode, type DfeSourceRunResult,
+} from "./dfe-sync.server";
 import { createDfeSoapRequest } from "./dfe-transport.server";
 
 /**
@@ -46,6 +48,9 @@ export function fiscalCollectionSwitches() {
 
 async function collectNfse(db: DfeDatabase | null, options: FiscalCollectionOptions): Promise<DfeSourceRunResult> {
   if (!adnCollectionConfigured()) return dfeSourceResult("nfse", "disabled", null);
+  // Tempo de espera que não pôde ser gravado numa execução anterior deste processo: nem pede a trava.
+  const waiting = dfeMemoryBlock("nfse", Date.now());
+  if (waiting) return dfeSourceResult("nfse", "blocked", "wait", { statusCode: "WAITING", blockedUntil: waiting });
   const lock = db ? createCollectionLock(db, "nfse", options.trigger, options.actor) : null;
   let token: string | null = null;
   if (lock) {
@@ -73,10 +78,20 @@ async function collectNfse(db: DfeDatabase | null, options: FiscalCollectionOpti
     documents = collected.count;
     batches = collected.batches;
     hasMore = !collected.caughtUp;
-    status = collected.state === "empty" ? "empty" : collected.state === "partial" || !collected.caughtUp ? "partial" : "ok";
     code = collected.errorCode ?? null;
-    // Fim da fila: a próxima consulta só depois do intervalo mínimo.
-    if (collected.caughtUp) blockedUntil = new Date(Date.now() + DFE_MIN_INTERVAL_MS).toISOString();
+    if (collected.errorCode) {
+      // Parou por erro depois do primeiro lote (o que chegou já está gravado). Não é "continua em dois minutos":
+      // limite de consultas do portal bloqueia a fonte; qualquer outro erro fica como falha, que o gatilho
+      // automático só repete depois do intervalo mínimo.
+      if (collected.errorCode === "ADN_HTTP_429") {
+        status = "blocked";
+        blockedUntil = new Date(Date.now() + DFE_MIN_INTERVAL_MS).toISOString();
+      } else status = "failed";
+    } else {
+      status = collected.state === "empty" ? "empty" : collected.state === "partial" || !collected.caughtUp ? "partial" : "ok";
+      // Fim da fila: a próxima consulta só depois do intervalo mínimo.
+      if (collected.caughtUp) blockedUntil = new Date(Date.now() + DFE_MIN_INTERVAL_MS).toISOString();
+    }
   } catch (caught) {
     code = safeDfeErrorCode(caught, "FISCAL_COLLECTION_FAILED");
     if (code === "ADN_HTTP_429") {
@@ -86,10 +101,15 @@ async function collectNfse(db: DfeDatabase | null, options: FiscalCollectionOpti
   }
   const detail = status === "partial" ? "time" : status === "blocked" ? "wait" : status === "failed" ? "network" : null;
   const message = dfeRunMessage(status, detail, documents, blockedUntil);
+  let released = false;
   if (lock && token) {
-    await lock.release(token, { status, status_code: code, message, ...(blockedUntil ? { blocked_until: blockedUntil } : {}), documents, batches })
+    released = await lock.release(token, { status, status_code: code, message, ...(blockedUntil ? { blocked_until: blockedUntil } : {}), documents, batches })
       .catch(() => false);
   }
+  // Falha fechada: o tempo de espera que o banco não confirmou fica na memória deste processo. Sem a trava
+  // (migration 04 ainda não aplicada) isso vale só para o limite de consultas do portal; a espera de fim de fila
+  // continua como sempre foi.
+  if (blockedUntil && !released && (token || status === "blocked")) rememberDfeMemoryBlock("nfse", blockedUntil, Date.now());
   return dfeSourceResult("nfse", status, detail, { statusCode: code, message, documents, batches, hasMore, blockedUntil });
 }
 

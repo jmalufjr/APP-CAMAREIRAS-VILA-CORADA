@@ -114,6 +114,60 @@ describe("parser dos documentos da distribuição (CT-e)", () => {
   });
 });
 
+describe("pessoa física: CPF e nome nunca vão para as colunas em claro", () => {
+  // Número e nome inventados, só com o formato de um CPF.
+  const CPF = "12345678901";
+  const PERSON = "PESSOA SINTETICA DA SILVA";
+  const personGroup = `<CPF>${CPF}</CPF><xNome>${PERSON}</xNome>`;
+  const supplierGroup = `<CNPJ>${SUPPLIER}</CNPJ><xNome>FORNECEDOR SINTETICO LTDA</xNome>`;
+  const companyGroup = `<CNPJ>${COMPANY}</CNPJ><xNome>EMPRESA SINTETICA</xNome>`;
+  const leaks = (value: unknown) => JSON.stringify(value).includes(CPF) || JSON.stringify(value).includes("PESSOA SINTETICA");
+
+  it("resumo e nota completa de emitente pessoa física (produtor rural): sem documento e sem nome; o resto da nota fica igual", () => {
+    const summary = parseDfeDocument("nfe", "resNFe_v1.01.xsd", resNFe(NFE_KEY).replace(supplierGroup, personGroup), COMPANY);
+    expect(summary).toMatchObject({ kind: "summary", access_key: NFE_KEY, issuer_document: null, issuer_name: null,
+      recipient_document: COMPANY, amount_cents: 123456, situation: "authorized" });
+    const full = parseDfeDocument("nfe", "procNFe_v4.00.xsd", procNFe(NFE_KEY).replace(`<emit>${supplierGroup}`, `<emit>${personGroup}`), COMPANY);
+    expect(full).toMatchObject({ kind: "full", issuer_document: null, issuer_name: null,
+      recipient_document: COMPANY, recipient_name: "EMPRESA SINTETICA", company_roles: ["recipient"], amount_cents: 4600 });
+    expect(leaks([summary, full])).toBe(false);
+  });
+
+  it("destinatário pessoa física numa nota em que a pousada é a transportadora: só o emitente (empresa) aparece", () => {
+    const full = parseDfeDocument("nfe", "procNFe_v4.00.xsd", procNFe(NFE_KEY, { carrier: COMPANY }).replace(`<dest>${companyGroup}`, `<dest>${personGroup}`), COMPANY);
+    expect(full).toMatchObject({ issuer_document: SUPPLIER, issuer_name: "FORNECEDOR SINTETICO LTDA", recipient_document: null, recipient_name: null,
+      company_roles: ["carrier"] });
+    expect(leaks(full)).toBe(false);
+  });
+
+  it("CT-e com destinatário e tomador pessoa física: os dois ficam de fora; quem é empresa continua", () => {
+    const full = parseDfeDocument("cte", "procCTe_v4.00.xsd",
+      procCTe(CTE_KEY, { taker: "3", sender: COMPANY }).replace(`<dest>${companyGroup}</dest>`, `<dest>${personGroup}</dest>`), COMPANY);
+    expect(full).toMatchObject({ kind: "full", issuer_document: CARRIER, issuer_name: "TRANSPORTE SINTETICO LTDA",
+      recipient_document: null, recipient_name: null, taker_document: null, taker_name: null, company_roles: ["sender"], amount_cents: 8990 });
+    expect(leaks(full)).toBe(false);
+  });
+
+  it("evento registrado por pessoa física: sem o documento do autor", () => {
+    const event = parseDfeDocument("nfe", "resEvento_v1.01.xsd", resEvento(NFE_KEY).replace(`<CNPJ>${SUPPLIER}</CNPJ>`, `<CPF>${CPF}</CPF>`), COMPANY);
+    expect(event).toMatchObject({ kind: "event", access_key: NFE_KEY, issuer_document: null, cancels_document: true });
+    expect(leaks(event)).toBe(false);
+  });
+
+  it("a linha pronta para o banco não leva CPF nem nome; o XML cifrado continua inteiro para quem abrir a nota", () => {
+    const xml = procNFe(NFE_KEY).replace(`<emit>${supplierGroup}`, `<emit>${personGroup}`);
+    const entry = prepareDfeEntry("nfe", { nsu: nsu(77), schema: "procNFe_v4.00.xsd", base64: zip(xml) }, COMPANY, KEY);
+    expect(entry).toMatchObject({ kind: "full", issuer_document: null, issuer_name: null });
+    expect(leaks(entry)).toBe(false);
+    for (const value of [entry.issuer_document, entry.recipient_document, entry.taker_document]) {
+      if (value != null) expect(value).toMatch(/^\d{14}$/);
+    }
+    const opened = decryptAdnOriginal(entry, KEY).toString("utf8");
+    expect(opened).toBe(xml);
+    expect(opened).toContain(CPF);
+  });
+});
+
 describe("docZip e original cifrado", () => {
   it("guarda o gzip original cifrado no mesmo formato do acervo do ADN", () => {
     const xml = procNFe(NFE_KEY);

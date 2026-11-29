@@ -1,8 +1,11 @@
 -- Teste SQL da area Gestao para a migration 04-gestao-notas-fiscais.sql. ESCRITO A MAO (os outros 5 sao gerados).
 -- Prova: privilegios fechados e RLS ligado nas 8 tabelas novas; numeracao da NFC-e (ajuste so para a frente, reserva
--- idempotente, uma nota viva por conta, reaproveitamento de numero liberado); maquina de estados e historico imutavel;
--- vinculo de produtos com revisao e historico; coleta DFe (trava, bloqueio, NSU que nunca volta, completa vence resumo,
--- cancelada nao volta); e a mudanca D4 (scope 'lodging_only' sobrevive ao cancelamento e fica imutavel depois do envio).
+-- idempotente, uma nota viva por conta, reaproveitamento de numero liberado e o limite de 3 recusas transmitidas);
+-- maquina de estados e historico imutavel; vinculo de produtos com revisao e historico; coleta DFe (trava, bloqueio,
+-- NSU que nunca volta, completa vence resumo, cancelada nao volta, CPF e nome de pessoa fisica fora das colunas,
+-- execucao abandonada que bloqueia nfe/cte e nao bloqueia nfse); e a mudanca D4 (o banco aceita 'total' e
+-- 'lodging_only' conforme a aplicacao gravar, sem forcar nenhum; o scope fica imutavel depois do envio e sobrevive
+-- ao cancelamento).
 -- Todos os dados sao sinteticos e tudo e desfeito pelo rollback final. As sequences NAO voltam com o rollback:
 -- por isso a guarda abaixo recusa banco com dados.
 begin;
@@ -33,6 +36,8 @@ declare
   key_a text := '24' || repeat('1', 42);
   key_c text := '24' || repeat('3', 42);
   key_n text := '24' || repeat('7', 42);
+  key_p text := '24' || repeat('8', 42);
+  stale_token uuid;
   lock_result jsonb;
   token uuid;
   ingest jsonb;
@@ -204,6 +209,27 @@ begin
     perform gestao.transition_nfce_document(p, third.id, 4, 'rejected', jsonb_build_object('release_number', true), 'synthetic-actor');
     raise exception 'TEST_DOUBLE_RELEASE_ACCEPTED';
   exception when others then if sqlerrm <> 'NFCE_TRANSITION_INVALID' then raise; end if; end;
+  -- limite de reaproveitamento: o numero 6 ja foi transmitido, recusado e liberado 1 vez; volta mais 2 vezes e,
+  -- na 3a recusa transmitida, sai da fila (senao uma recusa ligada ao numero travaria a serie para sempre)
+  for attempt in 1..2 loop
+    third := gestao.reserve_nfce_document(p, 'homologation', 1, gen_random_uuid(), jsonb_build_object(
+      'account_id', account_c, 'reservation_external_id', 'synthetic-external', 'reservation_reference', 'QA01',
+      'amount_cents', 700, 'service_fee_cents', 0, 'service_fee_mode', 'excluded', 'item_count', 1,
+      'items_hash', repeat('c', 64), 'account_version', 1, 'consumer_identified', false, 'sealed_payload', sealed), 'synthetic-actor');
+    if third.number <> 6 then raise exception 'TEST_RELEASED_NUMBER_NOT_REUSED_AGAIN %', attempt; end if;
+    third := gestao.transition_nfce_document(p, third.id, 1, 'submitting', jsonb_build_object(
+      'access_key', '24' || repeat((3 + attempt)::text, 42), 'sealed_payload', sealed, 'transmission_started', true), 'synthetic-actor');
+    third := gestao.transition_nfce_document(p, third.id, 2, 'rejected', jsonb_build_object(
+      'rejection_code', '206', 'rejection_message', 'Rejeicao sintetica ligada ao numero', 'release_number', true), 'synthetic-actor');
+    if third.number_released_at is null then raise exception 'TEST_RELEASE_WITH_REJECTION_FAILED %', attempt; end if;
+  end loop;
+  third := gestao.reserve_nfce_document(p, 'homologation', 1, gen_random_uuid(), jsonb_build_object(
+    'account_id', account_c, 'reservation_external_id', 'synthetic-external', 'reservation_reference', 'QA01',
+    'amount_cents', 700, 'service_fee_cents', 0, 'service_fee_mode', 'excluded', 'item_count', 1,
+    'items_hash', repeat('c', 64), 'account_version', 1, 'consumer_identified', false, 'sealed_payload', sealed), 'synthetic-actor');
+  if third.number <> 8 or (select last_number from gestao.nfce_numbering where property_id = p and environment = 'homologation' and series = 1) <> 8 then
+    raise exception 'TEST_NUMBER_REUSED_FOREVER';
+  end if;
 
   -- 5. chamador sem ser o service_role e recusado dentro da funcao
   perform set_config('request.jwt.claim.role', 'authenticated', true);
@@ -302,6 +328,26 @@ begin
         'payload_ciphertext', repeat('A', 40), 'payload_iv', repeat('A', 16), 'payload_tag', repeat('A', 24))));
     raise exception 'TEST_NOTE_WITHOUT_KEY_ACCEPTED';
   exception when others then if sqlerrm <> 'FISCAL_ENTRY_INVALID' then raise; end if; end;
+  -- so empresa fica em claro: CPF e nome de pessoa fisica sao descartados na gravacao (o XML cifrado continua
+  -- inteiro) e a tabela recusa CPF e nome sem CNPJ, venha de onde vier
+  perform gestao.ingest_fiscal_dfe_batch(p, 'nfe', token, '000000000000050', '{}'::jsonb, jsonb_build_array(
+    jsonb_build_object('nsu', '000000000000082', 'schema_name', 'procNFe_v4.00.xsd', 'kind', 'full', 'access_key', key_p,
+      'situation', 'authorized', 'issuer_document', '12345678901', 'issuer_name', 'Pessoa Sintetica',
+      'recipient_document', '11222333000181', 'recipient_name', 'Empresa Sintetica', 'taker_name', 'Nome Sem Documento',
+      'payload_sha256', repeat('e', 64), 'payload_ciphertext', repeat('A', 40), 'payload_iv', repeat('A', 16), 'payload_tag', repeat('A', 24))));
+  if not exists(select 1 from gestao.fiscal_dfe_documents where property_id = p and source = 'nfe' and nsu = '000000000000082'
+      and issuer_document is null and issuer_name is null and taker_document is null and taker_name is null
+      and recipient_document = '11222333000181' and recipient_name = 'Empresa Sintetica') then
+    raise exception 'TEST_PERSON_DATA_STORED';
+  end if;
+  begin
+    update gestao.fiscal_dfe_documents set issuer_document = '12345678901' where property_id = p and nsu = '000000000000082';
+    raise exception 'TEST_CPF_ACCEPTED';
+  exception when check_violation then null; end;
+  begin
+    update gestao.fiscal_dfe_documents set taker_name = 'Pessoa Sintetica' where property_id = p and nsu = '000000000000082';
+    raise exception 'TEST_NAME_WITHOUT_CNPJ_ACCEPTED';
+  exception when check_violation then null; end;
   if gestao.release_fiscal_dfe_run(p, 'nfe', gen_random_uuid(), jsonb_build_object('status', 'ok')) then raise exception 'TEST_FOREIGN_RELEASE_ACCEPTED'; end if;
   if not gestao.release_fiscal_dfe_run(p, 'nfe', token, jsonb_build_object('status', 'blocked', 'status_code', '656',
     'message', 'Consumo indevido', 'blocked_until', to_char(now() + interval '65 minutes', 'YYYY-MM-DD"T"HH24:MI:SSOF'), 'documents', 3, 'batches', 3)) then
@@ -318,6 +364,36 @@ begin
     perform gestao.ingest_fiscal_dfe_batch(p, 'nfe', token, '000000000000050', '{}'::jsonb, '[]'::jsonb);
     raise exception 'TEST_INGEST_AFTER_RELEASE';
   exception when others then if sqlerrm <> 'FISCAL_DFE_LOCK_LOST' then raise; end if; end;
+  -- falha fechada: a execucao do CT-e (acima) nunca soltou a trava. Passados os 10 minutos a trava e tomada, mas a
+  -- fonte NAO e consultada: fica bloqueada ate 65 minutos depois do inicio da execucao abandonada
+  select running_token into stale_token from gestao.fiscal_dfe_cursors where property_id = p and source = 'cte';
+  update gestao.fiscal_dfe_cursors set running_since = now() - interval '20 minutes' where property_id = p and source = 'cte';
+  lock_result := gestao.acquire_fiscal_dfe_run(p, 'cte', 'manual', 'synthetic-actor');
+  if (lock_result->>'acquired')::boolean or lock_result->>'reason' <> 'blocked'
+    or (lock_result->>'blocked_until')::timestamptz <> now() + interval '45 minutes'
+    or (select status from gestao.fiscal_dfe_runs where id = stale_token) <> 'abandoned'
+    or not exists(select 1 from gestao.fiscal_dfe_cursors where property_id = p and source = 'cte'
+      and running_token is null and running_since is null and last_status = 'failed' and last_status_code = 'ABANDONED'
+      and last_checked_at = now() - interval '20 minutes' and blocked_until = now() + interval '45 minutes'
+      and last_message like 'A %ltima busca n%o terminou.%') then
+    raise exception 'TEST_ABANDONED_RUN_NOT_BLOCKED';
+  end if;
+  -- vencido o prazo, a fonte volta a rodar normalmente
+  update gestao.fiscal_dfe_cursors set blocked_until = now() - interval '1 minute' where property_id = p and source = 'cte';
+  lock_result := gestao.acquire_fiscal_dfe_run(p, 'cte', 'manual', 'synthetic-actor');
+  if (lock_result->>'acquired')::boolean is not true or (lock_result->>'last_checked_at')::timestamptz <> now() - interval '20 minutes' then
+    raise exception 'TEST_EXPIRED_BLOCK_KEPT';
+  end if;
+  -- a NFS-e (portal nacional) nao tem a regra de 1 hora: a trava parada so e tomada
+  lock_result := gestao.acquire_fiscal_dfe_run(p, 'nfse', 'cron', 'synthetic-actor');
+  stale_token := (lock_result->>'token')::uuid;
+  update gestao.fiscal_dfe_cursors set running_since = now() - interval '20 minutes' where property_id = p and source = 'nfse';
+  lock_result := gestao.acquire_fiscal_dfe_run(p, 'nfse', 'manual', 'synthetic-actor');
+  if (lock_result->>'acquired')::boolean is not true
+    or (select status from gestao.fiscal_dfe_runs where id = stale_token) <> 'abandoned'
+    or (select blocked_until from gestao.fiscal_dfe_cursors where property_id = p and source = 'nfse') is not null then
+    raise exception 'TEST_NFSE_STALE_LOCK_NOT_TAKEN';
+  end if;
 
   -- 8. D4: scope 'lodging_only' fica imutavel depois do envio e sobrevive ao cancelamento
   insert into gestao.reservation_invoices(property_id, reservation_external_id, status, amount_cents, snapshot_hash, sealed_payload, actor, scope)
@@ -340,5 +416,44 @@ begin
   end if;
   update gestao.reservation_invoices set revision = 6, scope = 'total' where id = invoice;
   if (select scope from gestao.reservation_invoices where id = invoice) <> 'total' then raise exception 'TEST_DRAFT_SCOPE_LOCKED'; end if;
+
+  -- 9. o banco nao escolhe o scope: 'total' (consumo dentro da nota) vale do mesmo jeito que 'lodging_only'
+  -- nota nova sem scope informado nasce 'total' (valor padrao do baseline)
+  insert into gestao.reservation_invoices(property_id, reservation_external_id, status, amount_cents, snapshot_hash, sealed_payload, actor)
+    values(p, 'synthetic-total', 'draft', 23456, 'synthetic-hash', 'synthetic-encrypted', 'synthetic-actor')
+    returning id into invoice;
+  if (select scope from gestao.reservation_invoices where id = invoice) <> 'total' then raise exception 'TEST_DEFAULT_SCOPE_CHANGED'; end if;
+  update gestao.reservation_invoices set status = 'submitting', revision = 2 where id = invoice;
+  begin
+    update gestao.reservation_invoices set status = 'unknown', revision = 3, scope = 'lodging_only' where id = invoice;
+    raise exception 'TEST_SUBMITTED_TOTAL_SCOPE_CHANGED';
+  exception when others then if sqlerrm <> 'INVOICE_SUBMITTED_IMMUTABLE' then raise; end if; end;
+  update gestao.reservation_invoices set status = 'issued', revision = 3, number = '322' where id = invoice;
+  -- a nota emitida 'total' continua registrada como 'total' quando e cancelada (o consumo estava dentro dela)
+  begin
+    update gestao.reservation_invoices set status = 'cancelled', revision = 4, scope = 'lodging_only' where id = invoice;
+    raise exception 'TEST_ISSUED_TOTAL_SCOPE_CHANGED';
+  exception when others then if sqlerrm <> 'INVOICE_SUBMITTED_IMMUTABLE' then raise; end if; end;
+  update gestao.reservation_invoices set status = 'cancelled', revision = 4 where id = invoice;
+  -- reaberta sem informar scope: continua 'total' (nada e forcado para nenhum dos dois lados)
+  update gestao.reservation_invoices set status = 'draft', revision = 5, number = null where id = invoice;
+  if (select scope from gestao.reservation_invoices where id = invoice) <> 'total' then raise exception 'TEST_REOPENED_TOTAL_SCOPE_CHANGED'; end if;
+  -- e a aplicacao pode trocar no rascunho, quando a regra de "onde o consumo sai" mudou depois do cancelamento
+  update gestao.reservation_invoices set revision = 6, scope = 'lodging_only' where id = invoice;
+  update gestao.reservation_invoices set status = 'submitting', revision = 7 where id = invoice;
+  if (select scope from gestao.reservation_invoices where id = invoice) <> 'lodging_only' then raise exception 'TEST_DRAFT_SCOPE_NOT_ACCEPTED'; end if;
+  -- reabertura que ja troca o scope no mesmo comando (cancelled -> draft) tambem e aceita
+  insert into gestao.reservation_invoices(property_id, reservation_external_id, status, amount_cents, snapshot_hash, sealed_payload, actor, scope)
+    values(p, 'synthetic-reopen', 'draft', 34567, 'synthetic-hash', 'synthetic-encrypted', 'synthetic-actor', 'total')
+    returning id into invoice;
+  update gestao.reservation_invoices set status = 'submitting', revision = 2 where id = invoice;
+  update gestao.reservation_invoices set status = 'issued', revision = 3, number = '323' where id = invoice;
+  update gestao.reservation_invoices set status = 'cancelled', revision = 4 where id = invoice;
+  update gestao.reservation_invoices set status = 'draft', revision = 5, number = null, scope = 'lodging_only' where id = invoice;
+  if (select scope from gestao.reservation_invoices where id = invoice) <> 'lodging_only' then raise exception 'TEST_REOPEN_SCOPE_NOT_ACCEPTED'; end if;
+  begin
+    update gestao.reservation_invoices set revision = 6, scope = 'consumption_only' where id = invoice;
+    raise exception 'TEST_UNKNOWN_SCOPE_ACCEPTED';
+  exception when check_violation then null; end;
 end $$;
 rollback;

@@ -1,11 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 import { DFE_MIN_INTERVAL_MS, type DfeCursorChanges, type DfeGap, type DfeIngestEntry, type DfeRunOutcome } from "../notes-contract";
 import type { DfeAcknowledgementResult } from "./dfe-manifestation.server";
 import { parseDistributionResponse, type DfeDistributionResponse, type DfeQuery } from "./dfe-messages";
 import {
-  DFE_ACKNOWLEDGEMENT_WINDOW_MS, collectDfeSource, dfeRunMessage, type DfeManifestationPatch, type DfePendingNote, type DfeRunStore, type DfeSyncOptions,
+  DFE_ACKNOWLEDGEMENT_WINDOW_MS, DFE_INDIVIDUAL_QUERIES_WINDOW_MS, collectDfeSource, dfeRunMessage, resetDfeMemoryBlocks,
+  type DfeManifestationPatch, type DfePendingNote, type DfeRunStore, type DfeSyncOptions,
 } from "./dfe-sync.server";
 import { COMPANY, accessKey, distributionSoap, nsu, procNFe, resNFe, type FixtureDocument } from "./dfe.test-fixture";
 
@@ -24,20 +25,24 @@ function fakeStore(initial: { ult?: number; gaps?: DfeGap[]; blockedUntil?: stri
     released: [] as DfeRunOutcome[], manifestations: [] as ({ accessKey: string } & DfeManifestationPatch)[], fullFetches: [] as string[],
     acknowledgementQueries: [] as { issuedSince: string; retryBefore: string; limit: number }[], fullFetchQueries: [] as string[], expired: [] as string[],
     pendingAcknowledgements: initial.pendingAcknowledgements ?? [], pendingFullFetch: initial.pendingFullFetch ?? [],
+    lastCheckedAt: initial.lastCheckedAt ?? null as string | null,
     loseLock: false,
+    /** Banco que para de aceitar gravação: "ingest" (lote) e/ou "release" (soltar a trava). */
+    failIngest: false, failRelease: false,
   };
   const store: DfeRunStore = {
     async acquire() {
       if (db.token) return { acquired: false, reason: "running", running_since: new Date(START).toISOString(), blocked_until: db.blockedUntil, last_checked_at: null };
       if (db.blockedUntil && Date.parse(db.blockedUntil) > START) {
-        return { acquired: false, reason: "blocked", running_since: null, blocked_until: db.blockedUntil, last_checked_at: initial.lastCheckedAt ?? null };
+        return { acquired: false, reason: "blocked", running_since: null, blocked_until: db.blockedUntil, last_checked_at: db.lastCheckedAt };
       }
       db.runs += 1;
       db.token = `run-${db.runs}`;
-      return { acquired: true, token: db.token, ult_nsu: db.ult, max_nsu: db.max, gaps: db.gaps, blocked_until: db.blockedUntil, last_checked_at: initial.lastCheckedAt ?? null };
+      return { acquired: true, token: db.token, ult_nsu: db.ult, max_nsu: db.max, gaps: db.gaps, blocked_until: db.blockedUntil, last_checked_at: db.lastCheckedAt };
     },
     async ingest(token, expectedUltNsu, changes, entries) {
       if (db.loseLock || token !== db.token) throw new Error("FISCAL_DFE_LOCK_LOST");
+      if (db.failIngest) throw new Error("FISCAL_STORE_FAILED");
       if (expectedUltNsu !== db.ult) throw new Error("FISCAL_CURSOR_CONFLICT");
       if (changes.ult_nsu && changes.ult_nsu > db.ult) db.ult = changes.ult_nsu;
       if (changes.max_nsu && changes.max_nsu > db.max) db.max = changes.max_nsu;
@@ -57,9 +62,12 @@ function fakeStore(initial: { ult?: number; gaps?: DfeGap[]; blockedUntil?: stri
       return { ult_nsu: db.ult, max_nsu: db.max, inserted, duplicates: entries.length - inserted };
     },
     async release(token, outcome) {
+      if (db.failRelease) throw new Error("FISCAL_STORE_UNAVAILABLE");
       if (token !== db.token) return false;
       db.token = null;
       db.released.push(outcome);
+      // como no banco: soltar a trava registra a hora da última checagem
+      db.lastCheckedAt = new Date(START).toISOString();
       if (outcome.blocked_until && (!db.blockedUntil || outcome.blocked_until > db.blockedUntil)) db.blockedUntil = outcome.blocked_until;
       return true;
     },
@@ -97,6 +105,8 @@ function fakeSefaz(script: (DfeDistributionResponse | Error)[], clock?: { time: 
 const run = (store: DfeRunStore, distribute: DfeSyncOptions["distribute"], extra: Partial<DfeSyncOptions> = {}) =>
   collectDfeSource({ source: "nfe", companyCnpj: COMPANY, archiveKey: ARCHIVE_KEY, store, distribute, now: () => START, ...extra });
 const blockedAt = new Date(START + DFE_MIN_INTERVAL_MS).toISOString();
+
+beforeEach(() => resetDfeMemoryBlocks());
 
 describe("laço da distribuição", () => {
   it("138 em dois lotes e depois 137: grava cada lote na hora, segue pelo NSU devolvido e bloqueia por 65 minutos", async () => {
@@ -170,8 +180,9 @@ describe("laço da distribuição", () => {
     const result = await run(store, sefaz.distribute);
     expect(sefaz.queries).toHaveLength(1);
     expect(db.ult).toBe(nsu(100));
-    expect(result).toMatchObject({ status: "failed", statusCode: "DFE_NO_PROGRESS" });
-    expect(db.blockedUntil).toBeNull();
+    // resposta que não dá para confiar: na dúvida, a fonte espera os 65 minutos antes de consultar de novo
+    expect(result).toMatchObject({ status: "failed", statusCode: "DFE_NO_PROGRESS", blockedUntil: blockedAt });
+    expect(db.blockedUntil).toBe(blockedAt);
   });
 
   it("orçamento de tempo: para de consultar depois de 45 s, sem bloqueio, e avisa que há mais", async () => {
@@ -196,18 +207,138 @@ describe("laço da distribuição", () => {
     await expect(run(store, fakeSefaz([]).distribute, { budgetMs: 46_000 })).rejects.toThrow("DFE_BUDGET_INVALID");
   });
 
-  it("outro cStat ou falha de rede: situação de falha, sem bloqueio, trava solta e nenhum texto cru na mensagem", async () => {
+  it("recusa clara da SEFAZ (outro cStat): situação de falha, sem bloqueio e trava solta", async () => {
     const rejected = fakeStore({ ult: 5 });
-    expect(await run(rejected.store, fakeSefaz([answer("593", 0, 0)]).distribute)).toMatchObject({ status: "failed", statusCode: "593", blockedUntil: null });
+    const result = await run(rejected.store, fakeSefaz([answer("593", 0, 0)]).distribute);
+    expect(result).toMatchObject({ status: "failed", statusCode: "593", blockedUntil: null,
+      message: "Não foi possível buscar as notas agora. Nada foi perdido; tente de novo mais tarde." });
+    expect(rejected.db.released[0]).not.toHaveProperty("blocked_until");
+    expect(rejected.db.token).toBeNull();
+  });
+
+  it("consulta sem resposta clara (tempo esgotado, rede, erro desconhecido): na dúvida bloqueia por 65 minutos, sem texto cru na mensagem", async () => {
     const offline = fakeStore({ ult: 5 });
     const result = await run(offline.store, fakeSefaz([new Error("DFE_TIMEOUT")]).distribute);
-    expect(result).toMatchObject({ status: "failed", statusCode: "DFE_TIMEOUT", message: "Não foi possível buscar as notas agora. Nada foi perdido; tente de novo mais tarde." });
-    const leaking = fakeStore({ ult: 5 });
-    const hidden = await run(leaking.store, fakeSefaz([new Error("certificado /secreto/arquivo.pfx recusado")]).distribute);
-    expect(hidden.statusCode).toBe("DFE_COLLECTION_FAILED");
-    expect(JSON.stringify([hidden, leaking.db.released])).not.toContain("secreto");
+    expect(result).toMatchObject({ status: "failed", statusCode: "DFE_TIMEOUT", blockedUntil: blockedAt,
+      message: "Não foi possível buscar as notas agora. Nada foi perdido. Por segurança, a próxima consulta só é liberada depois das 11:05." });
+    expect(offline.db.released[0]).toMatchObject({ status: "failed", status_code: "DFE_TIMEOUT", blocked_until: blockedAt });
+    expect(offline.db.blockedUntil).toBe(blockedAt);
     expect(offline.db.token).toBeNull();
     expect(offline.db.ult).toBe(nsu(5));
+    // a tentativa seguinte (botão ou agendador) não chega à SEFAZ
+    const again = fakeSefaz([answer("137")]);
+    expect(await run(offline.store, again.distribute)).toMatchObject({ status: "blocked", statusCode: "WAITING", blockedUntil: blockedAt });
+    expect(again.queries).toHaveLength(0);
+
+    const leaking = fakeStore({ ult: 5 });
+    const hidden = await run(leaking.store, fakeSefaz([new Error("certificado /secreto/arquivo.pfx recusado")]).distribute);
+    expect(hidden).toMatchObject({ status: "failed", statusCode: "DFE_COLLECTION_FAILED", blockedUntil: blockedAt });
+    expect(JSON.stringify([hidden, leaking.db.released])).not.toContain("secreto");
+  });
+
+  it("falha em que nada saiu para a SEFAZ (certificado do servidor não reconhecido): sem bloqueio, dá para corrigir e tentar de novo", async () => {
+    for (const code of ["DFE_TLS_UNTRUSTED", "DFE_EXTRA_CA_INVALID", "DFE_MESSAGE_INVALID"]) {
+      const { db, store } = fakeStore({ ult: 5 });
+      const result = await run(store, fakeSefaz([new Error(code)]).distribute);
+      expect(result).toMatchObject({ status: "failed", statusCode: code, blockedUntil: null });
+      expect(db.blockedUntil).toBeNull();
+      const retry = fakeSefaz([answer("137", 5, 5)]);
+      expect(await run(store, retry.distribute)).toMatchObject({ status: "empty" });
+      expect(retry.queries).toHaveLength(1);
+    }
+  });
+});
+
+describe("falha fechada: o bloqueio de 65 minutos não se perde quando a gravação falha", () => {
+  const cases: [string, DfeDistributionResponse][] = [
+    ["137 (nada novo)", answer("137", 100, 100)],
+    ["fim de fila no 138", answer("138", 112, 112, [summary(111), summary(112)])],
+    ["656 (consultas demais)", answer("656", 0, 0)],
+    ["656 com NSU maior (lacuna)", answer("656", 180, 0)],
+  ];
+
+  it.each(cases)("%s com o banco recusando o lote: termina em erro, para na memória e o prazo é gravado ao soltar a trava", async (_name, response) => {
+    const { db, store } = fakeStore({ ult: 100 });
+    db.failIngest = true;
+    const sefaz = fakeSefaz([response]);
+    const result = await run(store, sefaz.distribute);
+    expect(result).toMatchObject({ status: "failed", statusCode: "FISCAL_STORE_FAILED", blockedUntil: blockedAt,
+      message: "Não foi possível gravar os documentos agora. Nada foi perdido. Por segurança, a próxima consulta só é liberada depois das 11:05." });
+    expect(db.ingests).toHaveLength(0);
+    expect(db.released).toEqual([expect.objectContaining({ status: "failed", status_code: "FISCAL_STORE_FAILED", blocked_until: blockedAt })]);
+    expect(db.blockedUntil).toBe(blockedAt);
+    // "Atualizar agora" ou o agendador logo em seguida, neste processo: a guarda em memória responde antes de
+    // pedir a trava (mesmo com a segunda gravação tendo dado certo) e a SEFAZ não é consultada
+    db.failIngest = false;
+    const acquire = vi.spyOn(store, "acquire");
+    const again = fakeSefaz([answer("137")]);
+    expect(await run(store, again.distribute)).toMatchObject({ status: "blocked", statusCode: "WAITING", blockedUntil: blockedAt });
+    expect(acquire).not.toHaveBeenCalled();
+    // em outro processo (sem a memória), quem responde bloqueado é o banco
+    resetDfeMemoryBlocks();
+    expect(await run(store, again.distribute)).toMatchObject({ status: "blocked", statusCode: "WAITING", blockedUntil: blockedAt });
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(again.queries).toHaveLength(0);
+    expect(sefaz.queries).toHaveLength(1);
+  });
+
+  it("nem o lote nem a trava gravam: a fonte fica parada na memória do processo até o prazo, sem pedir a trava", async () => {
+    const { db, store } = fakeStore({ ult: 100 });
+    db.failIngest = true;
+    db.failRelease = true;
+    const result = await run(store, fakeSefaz([answer("137", 100, 100)]).distribute);
+    expect(result).toMatchObject({ status: "failed", statusCode: "FISCAL_STORE_FAILED", blockedUntil: blockedAt });
+    expect(db.blockedUntil).toBeNull();
+
+    // banco de volta e sem nenhum bloqueio gravado: mesmo assim este processo não consulta
+    const fresh = fakeStore({ ult: 100 });
+    const acquire = vi.spyOn(fresh.store, "acquire");
+    const again = fakeSefaz([answer("137", 100, 100)]);
+    expect(await run(fresh.store, again.distribute)).toMatchObject({ status: "blocked", statusCode: "WAITING", blockedUntil: blockedAt,
+      message: "Consulta feita há pouco. A próxima só é liberada depois das 11:05." });
+    expect(await run(fresh.store, again.distribute, { now: () => START + DFE_MIN_INTERVAL_MS - 1 })).toMatchObject({ status: "blocked" });
+    expect(acquire).not.toHaveBeenCalled();
+    expect(again.queries).toHaveLength(0);
+    // a guarda é por fonte: o CT-e segue normalmente
+    const cte = fakeStore();
+    const cteSefaz = fakeSefaz([parseDistributionResponse(distributionSoap("cte", { status: "137" }))]);
+    expect(await run(cte.store, cteSefaz.distribute, { source: "cte" })).toMatchObject({ source: "cte", status: "empty" });
+    // vencido o prazo, volta a consultar
+    const later = START + DFE_MIN_INTERVAL_MS + 1;
+    expect(await run(fresh.store, again.distribute, { now: () => later })).toMatchObject({ status: "empty", statusCode: "137" });
+    expect(again.queries).toHaveLength(1);
+  });
+
+  it("bloqueio gravado no lote mas a trava não solta: nada de guarda em memória, o banco já tem o prazo", async () => {
+    const { db, store } = fakeStore({ ult: 100 });
+    db.failRelease = true;
+    const result = await run(store, fakeSefaz([answer("137", 100, 100)]).distribute);
+    expect(result).toMatchObject({ status: "empty", statusCode: "RELEASE_FAILED", blockedUntil: blockedAt });
+    expect(db.blockedUntil).toBe(blockedAt);
+    // outra instância (outro banco de mentira, sem bloqueio) não é afetada por memória nenhuma
+    const other = fakeStore({ ult: 100 });
+    const sefaz = fakeSefaz([answer("137", 100, 100)]);
+    await run(other.store, sefaz.distribute);
+    expect(sefaz.queries).toHaveLength(1);
+  });
+
+  it("consulta sem resposta e trava que não solta: também fica parada na memória", async () => {
+    const { db, store } = fakeStore({ ult: 100 });
+    db.failRelease = true;
+    expect(await run(store, fakeSefaz([new Error("DFE_NETWORK")]).distribute)).toMatchObject({ status: "failed", statusCode: "DFE_NETWORK", blockedUntil: blockedAt });
+    const again = fakeSefaz([answer("137")]);
+    expect(await run(fakeStore({ ult: 100 }).store, again.distribute)).toMatchObject({ status: "blocked" });
+    expect(again.queries).toHaveLength(0);
+  });
+
+  it("lote do meio da fila que o banco recusa: erro sem bloqueio (a SEFAZ avisou que ainda há mais)", async () => {
+    const { db, store } = fakeStore({ ult: 100 });
+    db.failIngest = true;
+    const result = await run(store, fakeSefaz([answer("138", 150, 500, [summary(150)])]).distribute);
+    expect(result).toMatchObject({ status: "failed", statusCode: "FISCAL_STORE_FAILED", blockedUntil: null,
+      message: "Não foi possível gravar os documentos agora. Nada foi perdido; tente de novo em alguns minutos." });
+    expect(db.released[0]).not.toHaveProperty("blocked_until");
+    expect(db.blockedUntil).toBeNull();
   });
 });
 
@@ -302,6 +433,34 @@ describe("lacunas", () => {
     const { db, store } = fakeStore({ ult: 200, gaps: [{ from: nsu(101), to: nsu(103) }] });
     await run(store, fakeSefaz([answer("999"), answer("137", 200, 200)]).distribute);
     expect(db.gaps).toEqual([{ from: nsu(101), to: nsu(103) }]);
+  });
+
+  it("o teto de consultas individuais é por hora: duas execuções seguidas não somam mais de 15", async () => {
+    const { db, store } = fakeStore({ ult: 500, gaps: [{ from: nsu(1), to: nsu(400) }] });
+    // execução A: 15 consultas individuais e, depois, a distribuição recusada (sem bloqueio)
+    const first = fakeSefaz([...Array.from({ length: 15 }, () => answer("137")), answer("593")]);
+    expect(await run(store, first.distribute)).toMatchObject({ status: "failed", statusCode: "593", blockedUntil: null });
+    expect(first.queries.filter(query => query.kind === "consNSU")).toHaveLength(15);
+    expect(db.gaps).toEqual([{ from: nsu(16), to: nsu(400) }]);
+    // execução B logo em seguida ("Atualizar agora"): vai direto para a distribuição, sem consulta individual
+    const second = fakeSefaz([answer("138", 550, 900, [summary(550)]), answer("593")]);
+    const result = await run(store, second.distribute);
+    expect(second.queries.map(query => query.kind)).toEqual(["distNSU", "distNSU"]);
+    expect(db.gaps).toEqual([{ from: nsu(16), to: nsu(400) }]);
+    expect(result.documents).toBe(1);
+    expect(DFE_INDIVIDUAL_QUERIES_WINDOW_MS).toBe(60 * 60_000);
+  });
+
+  it("consultas individuais só quando a última execução terminou há pelo menos uma hora (data ilegível = não consulta)", async () => {
+    const ago = (minutes: number) => new Date(START - minutes * 60_000).toISOString();
+    for (const [lastCheckedAt, expected] of [[ago(59), 0], [ago(60), 1], [ago(600), 1], ["ontem", 0]] as const) {
+      const { store } = fakeStore({ ult: 200, gaps: [{ from: nsu(101), to: nsu(101) }], lastCheckedAt });
+      const sefaz = fakeSefaz([answer("137"), answer("137", 200, 200)]);
+      const result = await run(store, sefaz.distribute);
+      expect(sefaz.queries.filter(query => query.kind === "consNSU")).toHaveLength(expected);
+      // lacuna que ficou para depois continua avisada
+      expect(result.hasMore).toBe(expected === 0);
+    }
   });
 });
 
@@ -400,6 +559,15 @@ describe("ciência da operação e busca por chave", () => {
     expect(overuse.db.blockedUntil).toBe(blockedAt);
     expect(result).toMatchObject({ status: "blocked", statusCode: "656" });
   });
+
+  it("a busca por chave entra no mesmo teto por hora das consultas individuais", async () => {
+    const { db, store } = fakeStore({ ult: 300, lastCheckedAt: new Date(START - 30 * 60_000).toISOString(), pendingFullFetch: [{ accessKey: KEY_A, attempts: 1 }] });
+    const sefaz = fakeSefaz([answer("137", 300, 300)]);
+    await run(store, sefaz.distribute, { acknowledge: async () => acknowledged({}) });
+    expect(sefaz.queries.map(query => query.kind)).toEqual(["distNSU"]);
+    expect(db.fullFetchQueries).toHaveLength(0);
+    expect(db.fullFetches).toHaveLength(0);
+  });
 });
 
 describe("mensagens para a tela", () => {
@@ -408,7 +576,9 @@ describe("mensagens para a tela", () => {
       dfeRunMessage("ok", null, 1, null), dfeRunMessage("empty", null, 0, null), dfeRunMessage("partial", "time", 0, null),
       dfeRunMessage("partial", "gap", 2, null), dfeRunMessage("blocked", "wait", 0, null), dfeRunMessage("failed", "store", 0, null),
       dfeRunMessage("failed", "network", 0, null), dfeRunMessage("running", null, 0, null), dfeRunMessage("disabled", null, 0, null),
+      dfeRunMessage("failed", "network", 2, blockedAt), dfeRunMessage("failed", "store", 0, blockedAt), dfeRunMessage("blocked", "wait", 0, blockedAt),
     ];
+    expect(messages[9]).toBe("2 documentos novos. Não foi possível buscar as notas agora. Nada foi perdido. Por segurança, a próxima consulta só é liberada depois das 11:05.");
     expect(messages[0]).toBe("1 documento novo.");
     for (const message of messages) {
       expect(message).not.toMatch(/NSU|cStat|mTLS|SOAP|DFe|lote|\d{3}\b/);
