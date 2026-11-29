@@ -66,11 +66,16 @@ $guarda$;
 -- =====================================================================================================================
 
 -- Um contador por (propriedade, ambiente, serie). So muda por funcao.
+-- retired_numbers: numeros que uma PESSOA decidiu pular (ficam sem nota; a regularizar com a contabilidade).
+-- retry_grants: tentativas a mais que uma PESSOA liberou para um numero recusado varias vezes ({"numero": quantidade}).
+-- As duas colunas so mudam por gestao.review_nfce_number.
 create table gestao.nfce_numbering (
   property_id uuid not null,
   environment text not null,
   series integer not null,
   last_number bigint not null default 0,
+  retired_numbers bigint[] not null default '{}',
+  retry_grants jsonb not null default '{}',
   revision bigint not null default 0,
   updated_by text not null,
   created_at timestamp with time zone not null default now(),
@@ -80,6 +85,7 @@ create table gestao.nfce_numbering (
   constraint nfce_numbering_environment_check check (environment in ('homologation', 'production')),
   constraint nfce_numbering_series_check check (series between 0 and 999),
   constraint nfce_numbering_last_number_check check (last_number between 0 and 999999999),
+  constraint nfce_numbering_retry_grants_check check (jsonb_typeof(retry_grants) = 'object'),
   constraint nfce_numbering_revision_check check (revision >= 0),
   constraint nfce_numbering_updated_by_check check (length(updated_by) between 1 and 120)
 );
@@ -256,6 +262,11 @@ begin
     or (old.status = 'issued' and new.status in ('issued', 'cancelled'))
     or (old.status = 'rejected' and new.status = 'rejected'
       and old.number_released_at is null and new.number_released_at is not null)
+    -- nota ja cancelada: so o conteudo cifrado pode ser completado (documento de guarda do cancelamento)
+    or (old.status = 'cancelled' and new.status = 'cancelled'
+      and new.cancelled_at is not distinct from old.cancelled_at
+      and new.cancellation_protocol is not distinct from old.cancellation_protocol
+      and new.cancellation_reason is not distinct from old.cancellation_reason)
   ) then
     raise exception 'NFCE_TRANSITION_INVALID';
   end if;
@@ -319,11 +330,15 @@ end $$;
 -- Reserva o proximo numero e grava o documento 'submitting' na MESMA transacao, antes de qualquer envio.
 -- Idempotente por request_key: a mesma chamada repetida devolve a mesma linha, sem gastar outro numero.
 -- Um numero liberado (rejeicao com ausencia confirmada na SEFAZ) e reaproveitado antes de avancar o contador.
--- Limite: um numero que ja foi TRANSMITIDO, recusado e liberado 3 vezes sai da fila de reaproveitamento e o contador
--- avanca. Sem isso, uma recusa ligada ao proprio numero (por exemplo, numero inutilizado fora deste sistema) faria
--- toda emissao da serie pegar o mesmo numero e ser recusada de novo, para sempre. O numero aposentado fica sem
--- nota: e uma quebra de sequencia a regularizar com a contabilidade (este sistema nao faz inutilizacao).
--- Numero liberado sem transmissao (nada saiu para a SEFAZ) nao conta para o limite.
+-- Limite: um numero que ja foi TRANSMITIDO, recusado e liberado 3 vezes NAO e reaproveitado de novo nem pulado em
+-- silencio: a reserva falha com NFCE_NUMBER_REVIEW:<numero> e nada e emitido na serie ate uma PESSOA decidir, por
+-- gestao.review_nfce_number, se libera mais tentativas (a recusa era do conteudo e ja foi corrigida) ou se pula o
+-- numero (a recusa e do proprio numero, por exemplo numero inutilizado fora deste sistema). Sem o limite, uma recusa
+-- ligada ao numero faria toda emissao da serie pegar o mesmo numero e ser recusada de novo, para sempre; pulando
+-- sozinho, tres recusas de conteudo na estreia deixariam a serie com um buraco sem ninguem ter decidido isso.
+-- Numero pulado fica sem nota: e uma quebra de sequencia a regularizar com a contabilidade (este sistema nao faz
+-- inutilizacao). Numero liberado sem transmissao (nada saiu para a SEFAZ: sem transmissao iniciada, ou recusa
+-- NOT_SENT gravada quando o servidor nao conseguiu abrir a conexao) nao conta para o limite.
 create function gestao.reserve_nfce_document(target_property uuid, target_environment text, target_series integer,
     request_key uuid, snapshot jsonb, actor_name text) returns gestao.nfce_documents
   language plpgsql security definer
@@ -334,6 +349,9 @@ declare
   existing gestao.nfce_documents;
   created gestao.nfce_documents;
   current_last bigint;
+  retired bigint[];
+  grants jsonb;
+  attempts bigint;
   reusable bigint;
   chosen bigint;
 begin
@@ -361,7 +379,7 @@ begin
   -- a linha do contador serializa todas as reservas da mesma serie
   insert into gestao.nfce_numbering(property_id, environment, series, updated_by)
     values(target_property, target_environment, target_series, btrim(actor_name)) on conflict do nothing;
-  select last_number into current_last from gestao.nfce_numbering
+  select last_number, retired_numbers, retry_grants into current_last, retired, grants from gestao.nfce_numbering
     where property_id = target_property and environment = target_environment and series = target_series for update;
 
   select * into existing from gestao.nfce_documents
@@ -383,14 +401,18 @@ begin
   select min(d.number) into reusable from gestao.nfce_documents d
     where d.property_id = target_property and d.environment = target_environment and d.series = target_series
       and d.number_released_at is not null
+      and not (d.number = any(retired))
       and not exists(select 1 from gestao.nfce_documents u
         where u.property_id = d.property_id and u.environment = d.environment and u.series = d.series
-          and u.number = d.number and u.number_released_at is null)
-      and (select count(*) from gestao.nfce_documents r
-        where r.property_id = d.property_id and r.environment = d.environment and r.series = d.series
-          and r.number = d.number and r.number_released_at is not null
-          and r.transmission_started_at is not null) < 3;
+          and u.number = d.number and u.number_released_at is null);
   if reusable is not null then
+    select count(*) into attempts from gestao.nfce_documents r
+      where r.property_id = target_property and r.environment = target_environment and r.series = target_series
+        and r.number = reusable and r.number_released_at is not null
+        and r.transmission_started_at is not null and r.rejection_code is distinct from 'NOT_SENT';
+    if attempts >= 3 + coalesce((grants->>(reusable::text))::integer, 0) then
+      raise exception 'NFCE_NUMBER_REVIEW:%', reusable;
+    end if;
     chosen := reusable;
   else
     chosen := current_last + 1;
@@ -412,6 +434,56 @@ begin
   return created;
 end $_$;
 
+-- Decisao de PESSOA sobre um numero que a reserva recusou com NFCE_NUMBER_REVIEW (recusado 3 vezes depois de
+-- transmitido). decision = 'retry': libera mais 3 tentativas com o mesmo numero (a recusa era do conteudo e ja foi
+-- corrigida). decision = 'retire': o numero sai da fila e fica sem nota (quebra de sequencia a regularizar com a
+-- contabilidade). So vale para numero liberado, sem nota viva e que ja atingiu o limite: nunca pula numero por engano.
+-- Devolve o total de tentativas que o numero passa a poder ter (0 quando foi pulado).
+create function gestao.review_nfce_number(target_property uuid, target_environment text, target_series integer,
+    target_number bigint, decision text, actor_name text) returns integer
+  language plpgsql security definer
+  set search_path to 'gestao'
+  as $$
+declare
+  retired bigint[];
+  grants jsonb;
+  attempts bigint;
+  allowed integer;
+begin
+  if auth.role() <> 'service_role' then raise exception 'FISCAL_FORBIDDEN'; end if;
+  if target_property is null or target_environment is null or target_environment not in ('homologation', 'production')
+    or target_series is null or target_series not between 0 and 999
+    or target_number is null or target_number not between 1 and 999999999
+    or decision is null or decision not in ('retry', 'retire')
+    or actor_name is null or length(btrim(actor_name)) not between 1 and 120
+    then raise exception 'NFCE_INPUT_INVALID'; end if;
+  select retired_numbers, retry_grants into retired, grants from gestao.nfce_numbering
+    where property_id = target_property and environment = target_environment and series = target_series for update;
+  if not found then raise exception 'NFCE_NOT_FOUND'; end if;
+  select count(*) into attempts from gestao.nfce_documents r
+    where r.property_id = target_property and r.environment = target_environment and r.series = target_series
+      and r.number = target_number and r.number_released_at is not null
+      and r.transmission_started_at is not null and r.rejection_code is distinct from 'NOT_SENT';
+  allowed := 3 + coalesce((grants->>(target_number::text))::integer, 0);
+  if target_number = any(retired) or attempts < allowed
+    or exists(select 1 from gestao.nfce_documents u
+      where u.property_id = target_property and u.environment = target_environment and u.series = target_series
+        and u.number = target_number and u.number_released_at is null) then
+    raise exception 'NFCE_TRANSITION_INVALID';
+  end if;
+  if decision = 'retire' then
+    update gestao.nfce_numbering set retired_numbers = array_append(retired, target_number), revision = revision + 1,
+      updated_by = btrim(actor_name), updated_at = now()
+      where property_id = target_property and environment = target_environment and series = target_series;
+    return 0;
+  end if;
+  allowed := allowed + 3;
+  update gestao.nfce_numbering set retry_grants = grants || jsonb_build_object(target_number::text, allowed - 3),
+    revision = revision + 1, updated_by = btrim(actor_name), updated_at = now()
+    where property_id = target_property and environment = target_environment and series = target_series;
+  return allowed;
+end $$;
+
 -- Unica porta de mudanca de estado da NFC-e. Compare-and-swap pela revisao: so um chamador vence cada passo.
 -- changes (objeto json; chaves desconhecidas sao recusadas):
 --   sealed_payload (texto cifrado), access_key (44 digitos), transmission_started (true),
@@ -424,7 +496,8 @@ end $_$;
 --   rejected:   exige rejection_code e rejection_message. O numero e liberado sozinho quando nada chegou a ser
 --               transmitido; depois de transmitir, so com release_number = true, que a aplicacao so pode mandar
 --               quando a consulta de protocolo confirmou que a nota NAO consta na SEFAZ (cStat 217)
---   cancelled:  exige cancelled_at e sealed_payload
+--   cancelled:  exige cancelled_at e sealed_payload; nota JA cancelada aceita so sealed_payload (para completar o
+--               documento de guarda do cancelamento quando a consulta que registrou o cancelamento veio sem ele)
 create function gestao.transition_nfce_document(target_property uuid, target_document uuid, expected_revision integer,
     next_status text, changes jsonb, actor_name text) returns gestao.nfce_documents
   language plpgsql security definer
@@ -495,6 +568,11 @@ begin
       release := current_row.transmission_started_at is null
         or coalesce((changes->>'release_number')::boolean, false);
     end if;
+  elsif current_row.status = 'cancelled' then
+    if not (changes ? 'sealed_payload') or (changes ? 'cancelled_at') or (changes ? 'cancellation_protocol')
+      or (changes ? 'cancellation_reason') then
+      raise exception 'NFCE_TRANSITION_INVALID';
+    end if;
   else
     if current_row.status <> 'issued' or not (changes ? 'cancelled_at') or not (changes ? 'sealed_payload') then
       raise exception 'NFCE_TRANSITION_INVALID';
@@ -517,9 +595,12 @@ begin
     rejection_message = case when next_status = 'rejected' then coalesce(current_row.rejection_message, changes->>'rejection_message')
       else null end,
     number_released_at = case when release then now() else current_row.number_released_at end,
-    cancelled_at = case when next_status = 'cancelled' then (changes->>'cancelled_at')::timestamptz else null end,
-    cancellation_protocol = case when next_status = 'cancelled' then changes->>'cancellation_protocol' else null end,
-    cancellation_reason = case when next_status = 'cancelled' then changes->>'cancellation_reason' else null end
+    cancelled_at = case when current_row.status = 'cancelled' then current_row.cancelled_at
+      when next_status = 'cancelled' then (changes->>'cancelled_at')::timestamptz else null end,
+    cancellation_protocol = case when current_row.status = 'cancelled' then current_row.cancellation_protocol
+      when next_status = 'cancelled' then changes->>'cancellation_protocol' else null end,
+    cancellation_reason = case when current_row.status = 'cancelled' then current_row.cancellation_reason
+      when next_status = 'cancelled' then changes->>'cancellation_reason' else null end
     where id = current_row.id
     returning * into result_row;
   return result_row;
@@ -1140,6 +1221,7 @@ revoke all on function gestao.record_nfce_document_event() from public, anon, au
 revoke all on function gestao.guard_fiscal_product_map() from public, anon, authenticated, service_role;
 revoke all on function gestao.record_fiscal_product_map_history() from public, anon, authenticated, service_role;
 revoke all on function gestao.configure_nfce_numbering(uuid, text, integer, bigint, text) from public, anon, authenticated;
+revoke all on function gestao.review_nfce_number(uuid, text, integer, bigint, text, text) from public, anon, authenticated;
 revoke all on function gestao.reserve_nfce_document(uuid, text, integer, uuid, jsonb, text) from public, anon, authenticated;
 revoke all on function gestao.transition_nfce_document(uuid, uuid, integer, text, jsonb, text) from public, anon, authenticated;
 revoke all on function gestao.acquire_fiscal_dfe_run(uuid, text, text, text) from public, anon, authenticated;
@@ -1158,6 +1240,7 @@ grant update (manifestation_state, manifestation_code, manifestation_at, manifes
   full_fetch_attempts, full_fetch_at) on table gestao.fiscal_dfe_documents to service_role;
 grant select on table gestao.fiscal_dfe_runs to service_role;
 grant all on function gestao.configure_nfce_numbering(uuid, text, integer, bigint, text) to service_role;
+grant all on function gestao.review_nfce_number(uuid, text, integer, bigint, text, text) to service_role;
 grant all on function gestao.reserve_nfce_document(uuid, text, integer, uuid, jsonb, text) to service_role;
 grant all on function gestao.transition_nfce_document(uuid, uuid, integer, text, jsonb, text) to service_role;
 grant all on function gestao.acquire_fiscal_dfe_run(uuid, text, text, text) to service_role;

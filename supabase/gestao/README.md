@@ -221,18 +221,18 @@ baseline, e as de depois do `04` estão logo abaixo.
 |---|---|---|
 | Tabelas (todas com RLS ligado, 0 políticas) | 38 | 46 |
 | Sequences | 4 | 6 |
-| Constraints (PK, UNIQUE, CHECK e FK) | 307 | 421 |
+| Constraints (PK, UNIQUE, CHECK e FK) | 307 | 422 |
 | Chaves estrangeiras (todas entre tabelas de `gestao`) | 55 | 64 |
 | Índices | 107 | 131 |
-| Funções (`security definer`) | 48 (41) | 59 (52) |
-| Funções que o `service_role` executa | 41 | 47 |
+| Funções (`security definer`) | 48 (41) | 60 (53) |
+| Funções que o `service_role` executa | 41 | 48 |
 | Gatilhos | 19 | 27 |
 
 Tabelas novas:
 
 | Tabela | Para que serve | Acesso do `service_role` |
 |---|---|---|
-| `nfce_numbering` | Último número de NFC-e reservado por propriedade, ambiente e série | só leitura |
+| `nfce_numbering` | Último número de NFC-e reservado por propriedade, ambiente e série, mais as decisões de pessoa sobre número recusado várias vezes (`retired_numbers`, `retry_grants`) | só leitura |
 | `nfce_documents` | Uma linha por tentativa de emissão de NFC-e de uma conta de consumo | só leitura |
 | `nfce_document_events` | Histórico imutável de `nfce_documents`, gravado por gatilho | só leitura |
 | `fiscal_product_map` | Vínculo aprovado por pessoa: produto do bar/frigobar → linha do catálogo contábil | leitura, inserção e alteração |
@@ -250,9 +250,10 @@ e todas recusam com `FISCAL_FORBIDDEN` quem chega com outro papel):
 
 | Função | O que garante |
 |---|---|
-| `reserve_nfce_document(target_property, target_environment, target_series, request_key, snapshot, actor_name)` | Reserva o próximo número e grava o documento `submitting` na mesma transação, antes de qualquer envio. A mesma `request_key` devolve a mesma linha. No máximo uma nota viva por conta e ambiente (`NFCE_ACCOUNT_BUSY`). Reaproveita número liberado antes de avançar o contador, até o número somar 3 recusas depois de transmitido |
+| `reserve_nfce_document(target_property, target_environment, target_series, request_key, snapshot, actor_name)` | Reserva o próximo número e grava o documento `submitting` na mesma transação, antes de qualquer envio. A mesma `request_key` devolve a mesma linha. No máximo uma nota viva por conta e ambiente (`NFCE_ACCOUNT_BUSY`). Reaproveita número liberado antes de avançar o contador. Quando o número soma 3 recusas depois de transmitido, a reserva para com `NFCE_NUMBER_REVIEW:<número>` e nada mais é emitido na série até uma pessoa decidir (função abaixo): nenhum número é pulado em silêncio. Recusa `NOT_SENT` (o servidor não chegou a abrir a conexão) não conta |
 | `transition_nfce_document(target_property, target_document, expected_revision, next_status, changes, actor_name)` | Única porta de mudança de estado. Só vence quem traz a revisão atual (`NFCE_CHANGED`) |
 | `configure_nfce_numbering(target_property, target_environment, target_series, next_number, actor_name)` | Ajusta o próximo número de uma série; só anda para a frente (`NFCE_NUMBERING_BACKWARDS`) |
+| `review_nfce_number(target_property, target_environment, target_series, target_number, decision, actor_name)` | Decisão de pessoa sobre o número que parou a série com `NFCE_NUMBER_REVIEW`. `retry` libera mais 3 tentativas com o mesmo número (a recusa era do conteúdo e já foi corrigida); `retire` tira o número da fila, e ele fica sem nota (quebra de sequência a regularizar com a contabilidade: este sistema não faz inutilização). Só vale para número liberado, sem nota viva e que já atingiu o limite. A tela é Fiscal > Situação |
 | `acquire_fiscal_dfe_run(target_property, target_source, trigger_name, actor_name)` | Uma execução por fonte por vez; respeita `blocked_until`; toma trava parada há mais de 10 minutos. Em `nfe` e `cte`, a execução que nunca soltou a trava bloqueia a fonte até 65 minutos depois do início dela |
 | `release_fiscal_dfe_run(target_property, target_source, run_token, outcome)` | Solta a trava, fecha a execução e grava o resultado; `blocked_until` nunca encurta |
 | `ingest_fiscal_dfe_batch(target_property, target_source, run_token, expected_ult_nsu, cursor_changes, payload)` | Grava o lote e move o cursor na mesma transação; só quem tem a trava grava; `ult_nsu` nunca volta; nota completa nunca volta a resumo; nota cancelada nunca volta a válida; CPF e nome de pessoa física são descartados |
@@ -266,7 +267,7 @@ Estados da NFC-e (o gatilho `nfce_document_guard` vale para qualquer escrita, in
 | `submitting`, `unknown` | `unknown`, `rejected`, `issued` | `issued` exige protocolo e data |
 | `issued` | `issued`, `cancelled` | `issued` → `issued` só troca o conteúdo cifrado |
 | `rejected` | `rejected` | só para liberar o número, uma vez |
-| `cancelled` | — | final |
+| `cancelled` | `cancelled` | só troca o conteúdo cifrado (completa o documento de guarda do cancelamento); data, protocolo e motivo não mudam |
 
 O número de uma nota rejeitada só volta a ficar livre em dois casos: nada chegou a ser transmitido (o banco libera
 sozinho), ou a aplicação informa `release_number` depois de a consulta de protocolo confirmar que a nota não consta
@@ -324,9 +325,9 @@ baseline (senão aborta com `GESTAO_04_FUNCAO_INESPERADA`).
 
    | Arquivo | SHA-256 (conteúdo com LF) |
    |---|---|
-   | `04-gestao-notas-fiscais.sql` | `8a2bc7cb7619715b8d232f2af8b37dce35207dd3b76288162674fcfb41de2b8f` |
-   | `04-gestao-notas-fiscais-verificacao.sql` | `866b32cb04eecda3839a6969896db9c8ad1e6768536b0e2e6af60fe694d53eb1` |
-   | `tests/notas-fiscais.sql` | `571e8512f0b173e94f48ebbc764db34c96d3b267222f932e48092ad6bc50b2b2` |
+   | `04-gestao-notas-fiscais.sql` | `5caaff1d5747602f734321c6575dd7252d68fc8c9c7fb74fe177a02cc358f246` |
+   | `04-gestao-notas-fiscais-verificacao.sql` | `f45f0ff591d32ac5499883b0ed7550ec41ea6c36e8ffe384f0d62caae939cba5` |
+   | `tests/notas-fiscais.sql` | `7dc2e6710c38ceca749d3b1afc5a93053844600d315e24c7388a598cc92274e5` |
 
 2. Aplicar o `04-gestao-notas-fiscais.sql` **como está**: ele já abre e fecha a própria transação (`begin; ... commit;`).
    A migration entra **antes** do código que a usa: enquanto ela não está aplicada, as telas novas mostram a nota de
@@ -358,9 +359,25 @@ no md5 dos comentários (linha 35). Isso é esperado: a conferência válida pas
 `authenticated` e `PUBLIC`; dono; `search_path`; chaves estrangeiras só dentro de `gestao`) já com os totais novos.
 Não rodar `01` e `02` de novo, e não usar o `99` (ele apagaria os dados da área).
 
+### Antes da primeira nota de consumo de verdade
+
+O banco não liga nada sozinho: a nota de consumo de verdade depende de variáveis do servidor, e duas delas são
+decisões da contabilidade que o sistema se recusa a adivinhar. Com `FISCAL_NFCE_ENVIRONMENT=production`, a emissão fica
+parada (e a tela Fiscal > Situação diz o que falta) enquanto não existirem:
+
+| Variável | O que é |
+|---|---|
+| `FISCAL_NFCE_START_DATE` | Dia (`AAAA-MM-DD`) em que a nota de consumo começa a valer. Conta paga antes desse dia não ganha nota de consumo: continua saindo na nota de hospedagem. Depois da primeira nota de verdade, não mudar |
+| `FISCAL_NFCE_SERVICE_FEE_MODE` | Como a taxa de serviço do bar sai na nota: `excluded` (fora da nota) ou `voutro` (dentro, em outras despesas). Sem padrão em produção |
+
+Além disso, a primeira nota de verdade só sai se já existir, guardada neste banco, uma nota de teste aceita pela SEFAZ
+com a mesma versão de QR Code (`FISCAL_NFCE_QR_VERSION`): emite-se antes com `FISCAL_NFCE_ENVIRONMENT=homologation`.
+Se a SEFAZ recusar três vezes o mesmo número, a série para e a decisão (tentar de novo ou pular o número) é tomada em
+Fiscal > Situação, por `review_nfce_number`.
+
 ### Desfazer o 04
 
-Não há arquivo de desfazer. Enquanto as tabelas novas estiverem vazias, desfazer é apagar as 8 tabelas, as 11
+Não há arquivo de desfazer. Enquanto as tabelas novas estiverem vazias, desfazer é apagar as 8 tabelas, as 12
 funções novas e recriar `audit_reservation_invoice` com o corpo do `01`, numa transação, com as mesmas guardas.
 Depois da primeira nota de consumo emitida, **não se desfaz**: `nfce_documents` passa a ser o registro fiscal das
 notas autorizadas e do número já usado na SEFAZ. Para tirar a função do ar, desliga-se a chave de ambiente da
@@ -371,7 +388,7 @@ emissão; o banco fica como está.
 `tests/notas-fiscais.sql` segue as mesmas regras dos outros testes (seção "Testes"): só em banco de ensaio local, com
 `gestao` sem dados, `psql -v ON_ERROR_STOP=1`, e termina em `rollback`. Ele consome as sequences novas e o contador
 da DPS. Prova privilégios e RLS, numeração (ajuste só para a frente, reserva idempotente, uma nota viva por conta,
-reaproveitamento de número liberado e o limite de 3 recusas transmitidas), a máquina de estados e o histórico
+reaproveitamento de número liberado, o limite de 3 recusas transmitidas que para a série e a decisão de pessoa de tentar de novo ou pular o número), a máquina de estados e o histórico
 imutável, o vínculo de produtos, a coleta (trava, bloqueio, NSU que nunca volta, completa vence resumo, cancelada não
 volta, CPF e nome de pessoa física fora das colunas, execução abandonada que bloqueia `nfe`/`cte` e não bloqueia
 `nfse`) e a mudança D4 (nota nova sem `scope` nasce `'total'`; `'total'` e `'lodging_only'` são aceitos em nota nova,

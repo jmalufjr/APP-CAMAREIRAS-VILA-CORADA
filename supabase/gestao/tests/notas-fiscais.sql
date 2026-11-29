@@ -1,6 +1,7 @@
 -- Teste SQL da area Gestao para a migration 04-gestao-notas-fiscais.sql. ESCRITO A MAO (os outros 5 sao gerados).
 -- Prova: privilegios fechados e RLS ligado nas 8 tabelas novas; numeracao da NFC-e (ajuste so para a frente, reserva
--- idempotente, uma nota viva por conta, reaproveitamento de numero liberado e o limite de 3 recusas transmitidas);
+-- idempotente, uma nota viva por conta, reaproveitamento de numero liberado e o limite de 3 recusas transmitidas,
+-- que para a serie ate uma pessoa decidir: tentar de novo com o mesmo numero ou pular o numero);
 -- maquina de estados e historico imutavel; vinculo de produtos com revisao e historico; coleta DFe (trava, bloqueio,
 -- NSU que nunca volta, completa vence resumo, cancelada nao volta, CPF e nome de pessoa fisica fora das colunas,
 -- execucao abandonada que bloqueia nfe/cte e nao bloqueia nfse); e a mudanca D4 (o banco aceita 'total' e
@@ -178,6 +179,19 @@ begin
     perform gestao.transition_nfce_document(p, doc.id, 7, 'issued', jsonb_build_object('sealed_payload', sealed), 'synthetic-actor');
     raise exception 'TEST_CANCELLED_REVIVED';
   exception when others then if sqlerrm <> 'NFCE_TRANSITION_INVALID' then raise; end if; end;
+  -- nota ja cancelada: so o conteudo cifrado pode ser completado (documento de guarda do cancelamento que chegou depois)
+  doc := gestao.transition_nfce_document(p, doc.id, 7, 'cancelled', jsonb_build_object('sealed_payload', sealed), 'synthetic-actor');
+  if doc.status <> 'cancelled' or doc.revision <> 8 or doc.cancelled_at is null or doc.cancellation_protocol <> repeat('2', 15)
+    or doc.cancellation_reason <> 'Cancelamento sintetico de teste' then raise exception 'TEST_CANCEL_PAYLOAD_COMPLETION_FAILED'; end if;
+  begin
+    perform gestao.transition_nfce_document(p, doc.id, 8, 'cancelled', jsonb_build_object(
+      'sealed_payload', sealed, 'cancellation_reason', 'Outro motivo sintetico de teste'), 'synthetic-actor');
+    raise exception 'TEST_CANCEL_REASON_CHANGED';
+  exception when others then if sqlerrm <> 'NFCE_TRANSITION_INVALID' then raise; end if; end;
+  begin
+    update gestao.nfce_documents set cancellation_reason = 'Outro motivo sintetico de teste', revision = revision + 1 where id = doc.id;
+    raise exception 'TEST_CANCEL_REASON_CHANGED_DIRECTLY';
+  exception when others then if sqlerrm <> 'NFCE_TRANSITION_INVALID' then raise; end if; end;
 
   -- 4. numero liberado: sozinho quando nada foi transmitido; depois de transmitir, so com ausencia confirmada
   other := gestao.reserve_nfce_document(p, 'homologation', 1, gen_random_uuid(), jsonb_build_object(
@@ -209,8 +223,8 @@ begin
     perform gestao.transition_nfce_document(p, third.id, 4, 'rejected', jsonb_build_object('release_number', true), 'synthetic-actor');
     raise exception 'TEST_DOUBLE_RELEASE_ACCEPTED';
   exception when others then if sqlerrm <> 'NFCE_TRANSITION_INVALID' then raise; end if; end;
-  -- limite de reaproveitamento: o numero 6 ja foi transmitido, recusado e liberado 1 vez; volta mais 2 vezes e,
-  -- na 3a recusa transmitida, sai da fila (senao uma recusa ligada ao numero travaria a serie para sempre)
+  -- limite de reaproveitamento: o numero 6 ja foi transmitido, recusado e liberado 1 vez; volta mais 2 vezes. Na 3a
+  -- recusa transmitida a reserva PARA com NFCE_NUMBER_REVIEW:6: nada e pulado em silencio; uma pessoa decide.
   for attempt in 1..2 loop
     third := gestao.reserve_nfce_document(p, 'homologation', 1, gen_random_uuid(), jsonb_build_object(
       'account_id', account_c, 'reservation_external_id', 'synthetic-external', 'reservation_reference', 'QA01',
@@ -223,13 +237,68 @@ begin
       'rejection_code', '206', 'rejection_message', 'Rejeicao sintetica ligada ao numero', 'release_number', true), 'synthetic-actor');
     if third.number_released_at is null then raise exception 'TEST_RELEASE_WITH_REJECTION_FAILED %', attempt; end if;
   end loop;
-  third := gestao.reserve_nfce_document(p, 'homologation', 1, gen_random_uuid(), jsonb_build_object(
-    'account_id', account_c, 'reservation_external_id', 'synthetic-external', 'reservation_reference', 'QA01',
-    'amount_cents', 700, 'service_fee_cents', 0, 'service_fee_mode', 'excluded', 'item_count', 1,
-    'items_hash', repeat('c', 64), 'account_version', 1, 'consumer_identified', false, 'sealed_payload', sealed), 'synthetic-actor');
-  if third.number <> 8 or (select last_number from gestao.nfce_numbering where property_id = p and environment = 'homologation' and series = 1) <> 8 then
-    raise exception 'TEST_NUMBER_REUSED_FOREVER';
+  begin
+    perform gestao.reserve_nfce_document(p, 'homologation', 1, gen_random_uuid(), jsonb_build_object(
+      'account_id', account_c, 'reservation_external_id', 'synthetic-external', 'reservation_reference', 'QA01',
+      'amount_cents', 700, 'service_fee_cents', 0, 'service_fee_mode', 'excluded', 'item_count', 1,
+      'items_hash', repeat('c', 64), 'account_version', 1, 'consumer_identified', false, 'sealed_payload', sealed), 'synthetic-actor');
+    raise exception 'TEST_NUMBER_SKIPPED_OR_REUSED_WITHOUT_REVIEW';
+  exception when others then if sqlerrm <> 'NFCE_NUMBER_REVIEW:6' then raise; end if; end;
+  if (select last_number from gestao.nfce_numbering where property_id = p and environment = 'homologation' and series = 1) <> 7 then
+    raise exception 'TEST_COUNTER_MOVED_DURING_REVIEW';
   end if;
+  -- a decisao so vale para o numero que esta em revisao
+  begin
+    perform gestao.review_nfce_number(p, 'homologation', 1, 7, 'retire', 'synthetic-actor');
+    raise exception 'TEST_REVIEW_OF_NUMBER_NOT_IN_REVIEW';
+  exception when others then if sqlerrm <> 'NFCE_TRANSITION_INVALID' then raise; end if; end;
+  begin
+    perform gestao.review_nfce_number(p, 'homologation', 1, 6, 'outra', 'synthetic-actor');
+    raise exception 'TEST_REVIEW_DECISION_ACCEPTED';
+  exception when others then if sqlerrm <> 'NFCE_INPUT_INVALID' then raise; end if; end;
+  -- 'retry': mais 3 tentativas com o MESMO numero (a recusa era do conteudo e ja foi corrigida)
+  if gestao.review_nfce_number(p, 'homologation', 1, 6, 'retry', 'synthetic-actor') <> 6 then raise exception 'TEST_RETRY_GRANT_FAILED'; end if;
+  third := gestao.reserve_nfce_document(p, 'homologation', 1, gen_random_uuid(), jsonb_build_object(
+      'account_id', account_c, 'reservation_external_id', 'synthetic-external', 'reservation_reference', 'QA01',
+      'amount_cents', 700, 'service_fee_cents', 0, 'service_fee_mode', 'excluded', 'item_count', 1,
+      'items_hash', repeat('c', 64), 'account_version', 1, 'consumer_identified', false, 'sealed_payload', sealed), 'synthetic-actor');
+  if third.number <> 6 then raise exception 'TEST_RETRY_NOT_REUSED'; end if;
+  -- falha antes de qualquer envio (o servidor nao abriu a conexao): o numero volta e a tentativa NAO conta para o limite
+  third := gestao.transition_nfce_document(p, third.id, 1, 'submitting', jsonb_build_object(
+    'access_key', '24' || lpad('900', 42, '0'), 'sealed_payload', sealed, 'transmission_started', true), 'synthetic-actor');
+  third := gestao.transition_nfce_document(p, third.id, 2, 'rejected', jsonb_build_object(
+    'rejection_code', 'NOT_SENT', 'rejection_message', 'Nada foi enviado', 'release_number', true), 'synthetic-actor');
+  for attempt in 1..3 loop
+    third := gestao.reserve_nfce_document(p, 'homologation', 1, gen_random_uuid(), jsonb_build_object(
+      'account_id', account_c, 'reservation_external_id', 'synthetic-external', 'reservation_reference', 'QA01',
+      'amount_cents', 700, 'service_fee_cents', 0, 'service_fee_mode', 'excluded', 'item_count', 1,
+      'items_hash', repeat('c', 64), 'account_version', 1, 'consumer_identified', false, 'sealed_payload', sealed), 'synthetic-actor');
+    if third.number <> 6 then raise exception 'TEST_RETRY_ATTEMPT_NOT_REUSED %', attempt; end if;
+    third := gestao.transition_nfce_document(p, third.id, 1, 'submitting', jsonb_build_object(
+      'access_key', '24' || lpad((900 + attempt)::text, 42, '0'), 'sealed_payload', sealed, 'transmission_started', true), 'synthetic-actor');
+    third := gestao.transition_nfce_document(p, third.id, 2, 'rejected', jsonb_build_object(
+      'rejection_code', '878', 'rejection_message', 'Rejeicao sintetica de conteudo', 'release_number', true), 'synthetic-actor');
+  end loop;
+  begin
+    perform gestao.reserve_nfce_document(p, 'homologation', 1, gen_random_uuid(), jsonb_build_object(
+      'account_id', account_c, 'reservation_external_id', 'synthetic-external', 'reservation_reference', 'QA01',
+      'amount_cents', 700, 'service_fee_cents', 0, 'service_fee_mode', 'excluded', 'item_count', 1,
+      'items_hash', repeat('c', 64), 'account_version', 1, 'consumer_identified', false, 'sealed_payload', sealed), 'synthetic-actor');
+    raise exception 'TEST_SECOND_REVIEW_SKIPPED';
+  exception when others then if sqlerrm <> 'NFCE_NUMBER_REVIEW:6' then raise; end if; end;
+  -- 'retire': o numero sai da fila por decisao de pessoa e o contador avanca
+  if gestao.review_nfce_number(p, 'homologation', 1, 6, 'retire', 'synthetic-actor') <> 0 then raise exception 'TEST_RETIRE_FAILED'; end if;
+  third := gestao.reserve_nfce_document(p, 'homologation', 1, gen_random_uuid(), jsonb_build_object(
+      'account_id', account_c, 'reservation_external_id', 'synthetic-external', 'reservation_reference', 'QA01',
+      'amount_cents', 700, 'service_fee_cents', 0, 'service_fee_mode', 'excluded', 'item_count', 1,
+      'items_hash', repeat('c', 64), 'account_version', 1, 'consumer_identified', false, 'sealed_payload', sealed), 'synthetic-actor');
+  if third.number <> 8 or (select last_number from gestao.nfce_numbering where property_id = p and environment = 'homologation' and series = 1) <> 8 then
+    raise exception 'TEST_RETIRED_NUMBER_REUSED';
+  end if;
+  begin
+    perform gestao.review_nfce_number(p, 'homologation', 1, 6, 'retry', 'synthetic-actor');
+    raise exception 'TEST_RETIRED_NUMBER_REVIEWED_AGAIN';
+  exception when others then if sqlerrm <> 'NFCE_TRANSITION_INVALID' then raise; end if; end;
 
   -- 5. chamador sem ser o service_role e recusado dentro da funcao
   perform set_config('request.jwt.claim.role', 'authenticated', true);
@@ -237,6 +306,10 @@ begin
   begin
     perform gestao.configure_nfce_numbering(p, 'homologation', 1, 50, 'synthetic-actor');
     raise exception 'TEST_ROLE_ACCEPTED';
+  exception when others then if sqlerrm <> 'FISCAL_FORBIDDEN' then raise; end if; end;
+  begin
+    perform gestao.review_nfce_number(p, 'homologation', 1, 6, 'retry', 'synthetic-actor');
+    raise exception 'TEST_REVIEW_ROLE_ACCEPTED';
   exception when others then if sqlerrm <> 'FISCAL_FORBIDDEN' then raise; end if; end;
   perform set_config('request.jwt.claim.role', 'service_role', true);
   perform set_config('request.jwt.claims', '{"role":"service_role"}', true);
