@@ -3,8 +3,11 @@ import { after } from "next/server";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import { ReservationMoneyWorkspace } from "@/gestao/components/reservations/reservation-money-workspace";
-import { ReservationInvoicePanel } from "@/gestao/components/reservations/reservation-invoice-panel";
-import { ReservationIndicator } from "@/gestao/components/reservations/reservation-indicators";
+import { ReservationNotesPanel } from "@/gestao/components/reservations/reservation-notes-panel";
+import { ReservationIndicator, ReservationNoteIndicators } from "@/gestao/components/reservations/reservation-indicators";
+import { invoiceCheckoutPassed } from "@/gestao/lib/integrations/fiscal/invoice";
+import { listReservationNotes } from "@/gestao/lib/integrations/fiscal/notes-read.server";
+import type { ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { listStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
 import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server";
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
@@ -27,6 +30,7 @@ import { listReservationCommissions } from "@/gestao/lib/finance/reservation-com
 import { measureServerPage } from "@/gestao/lib/observability/performance-observability.server";
 import { mapReservationReceivables } from "@/gestao/lib/integrations/stays/stays-receivables";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import styles from "./reservation-detail.module.css";
 
 export const dynamic = "force-dynamic";
 
@@ -76,17 +80,19 @@ function SectionHeading({ eyebrow, title, description }: { eyebrow: string; titl
 }
 
 function DetailNavigation() {
-  return <nav className="reservationDetailNav" aria-label="Seções da reserva">
+  return <nav className={`reservationDetailNav ${styles.fourSections}`} aria-label="Seções da reserva">
     <a href="#estadia"><span>01</span><div><b>Estadia</b><small>Hóspedes e acomodação</small></div></a>
     <a href="#valores"><span>02</span><div><b>Valores</b><small>Hospedagem, extras e consumo</small></div></a>
     <a href="#financeiro"><span>03</span><div><b>Financeiro</b><small>Pagamentos e entradas</small></div></a>
+    <a href="#notas"><span>04</span><div><b>Notas fiscais</b><small>Hospedagem e consumo</small></div></a>
   </nav>;
 }
 
 function ReservationHero({
-  title, reference, financial, stayStage, origin, listing, guestCount, checkInDate, checkInTime, checkOutDate, checkOutTime, nights, partial = false,
+  title, reference, financial, stayStage, origin, listing, guestCount, checkInDate, checkInTime, checkOutDate, checkOutTime, nights, notes, partial = false,
 }: {
   title: string; reference: string; financial: ReturnType<typeof reservationFinancialSnapshot>; stayStage: ReservationStayStage; origin: string; listing: string;
+  notes: ReservationNotesSummary | undefined;
   guestCount: number; checkInDate: string; checkInTime: string | null; checkOutDate: string; checkOutTime: string | null;
   nights: number; partial?: boolean;
 }) {
@@ -94,7 +100,7 @@ function ReservationHero({
     ? Math.max(0, Math.min(100, Math.round(financial.summary.receivedCents / financial.summary.expectedCents * 100))) : null;
   return <header className="reservationDetailHero reservationCaseHero">
     <div className="reservationHeroIdentity">
-      <div className="reservationHeroEyebrow"><span>{partial ? "Dados em atualização" : "Dossiê da reserva"}</span><ReservationIndicator kind="stay" label="Estadia" value={reservationStayStageLabels[stayStage]} tone={stayStage==="hosted"?"success":stayStage==="canceled"?"danger":"neutral"}/><ReservationIndicator kind="finance" label="Financeiro" value={financial.status.state==="completed"?"Quitada":"Pendente"} tone={financial.status.state==="completed"?"success":"pending"} title={financial.status.reason}/></div>
+      <div className="reservationHeroEyebrow"><span>{partial ? "Dados em atualização" : "Dossiê da reserva"}</span><ReservationIndicator kind="stay" label="Estadia" value={reservationStayStageLabels[stayStage]} tone={stayStage==="hosted"?"success":stayStage==="canceled"?"danger":"neutral"}/><ReservationIndicator kind="finance" label="Financeiro" value={financial.status.state==="completed"?"Quitada":"Pendente"} tone={financial.status.state==="completed"?"success":"pending"} title={financial.status.reason}/><ReservationNoteIndicators notes={notes} stage={stayStage}/></div>
       <h1>{title}</h1>
       <p>{listing} <i aria-hidden="true">·</i> {guestCount} hóspede{guestCount === 1 ? "" : "s"} <i aria-hidden="true">·</i> {origin}</p>
       <div className="reservationHeroCode"><span>Código da reserva</span><strong>{reference}</strong></div>
@@ -124,19 +130,21 @@ export default async function ReservationDetailPage({ params }: { params: Promis
       const listingName = listing?.internalName ?? "Acomodação não informada pela Stays";
       const nights = reservationNights(reservation.checkInDate, reservation.checkOutDate);
       const adrCents = reservationAdrCents(reservation.grossCents, reservation.checkInDate, reservation.checkOutDate);
-      const [receivableStore, chargeStore, prices, commissionStore] = await Promise.all([
+      const [receivableStore, chargeStore, prices, commissionStore, noteStore] = await Promise.all([
         listReservationReceivables({ reservationExternalId: reservation.externalId, pageSize: 100 }),
         listStayCharges(reservation.externalId),
         listPriceBooks([reservation.externalId]),
         listReservationCommissions([reservation.externalId]),
+        listReservationNotes([reservation.externalId]),
       ]);
+      const notes = noteStore.notes.get(reservation.externalId);
       const charges = chargeStore.state === "connected" ? chargeStore.charges : [];
       const currentReceivables = receivableStore.state === "connected" ? receivableStore.receivables : [];
       const financial = reservationFinancialSnapshot(reservation, charges, currentReceivables, prices, chargeStore.state === "connected");
 
       return <section className="reservationDetailWorkspace reservationCaseFile"><PagePerformanceReporter routeKey="reservation_detail"/>
         <div className="reservationDetailUtility"><BackToReservations/><DetailSync syncedAt={snapshot.syncedAt}/></div>
-        <ReservationHero title="Reserva em atualização" reference={reservation.reference} financial={financial} stayStage={reservationStayStage(reservation.status, reservation.checkInDate, reservation.checkOutDate, asOfDate)} origin={reservationOriginLabel(reservation.originName)} listing={listingName} guestCount={reservation.guestCount} checkInDate={reservation.checkInDate} checkInTime={reservation.checkInTime} checkOutDate={reservation.checkOutDate} checkOutTime={reservation.checkOutTime} nights={nights} partial/>
+        <ReservationHero title="Reserva em atualização" reference={reservation.reference} financial={financial} stayStage={reservationStayStage(reservation.status, reservation.checkInDate, reservation.checkOutDate, asOfDate)} origin={reservationOriginLabel(reservation.originName)} listing={listingName} guestCount={reservation.guestCount} checkInDate={reservation.checkInDate} checkInTime={reservation.checkInTime} checkOutDate={reservation.checkOutDate} checkOutTime={reservation.checkOutTime} nights={nights} notes={notes} partial/>
         <DetailNavigation/>
 
         <section className="reservationCaseSection" id="estadia">
@@ -147,8 +155,8 @@ export default async function ReservationDetailPage({ params }: { params: Promis
           </div>
         </section>
 
-        <ReservationInvoicePanel id={reservation.externalId} reference={reservation.reference} totalCents={financial.summary.totalCents}/>
         <ReservationMoneyWorkspace reservation={reservation} charges={charges} receivables={currentReceivables} financial={financial} paymentsAvailable={receivableStore.state === "connected"} commissionStore={commissionStore}/>
+        <ReservationNotesPanel reference={reservation.reference} initial={notes ?? null} checkoutPassed={invoiceCheckoutPassed(reservation.checkOutDate, reservation.checkOutTime)}/>
       </section>;
     }
 
@@ -162,19 +170,21 @@ export default async function ReservationDetailPage({ params }: { params: Promis
     const receivables = mapReservationReceivables(detail, detail.payments, listings, result.syncedAt.slice(0, 10), primaryGuest);
     const completePaymentRead = detail.paymentsState === "available" && (detail.paymentsRejectedCount ?? 0) === 0 && receivables.conflictCount === 0;
     after(() => synchronizeStaysReservationTransactions(receivables.items, { reconcileStale: completePaymentRead }));
-    const [receivableStore, chargeStore, prices, commissionStore] = await Promise.all([
+    const [receivableStore, chargeStore, prices, commissionStore, noteStore] = await Promise.all([
       listReservationReceivables({ reservationExternalId: detail.externalId, pageSize: 100 }),
       listStayCharges(detail.externalId),
       listPriceBooks([detail.externalId]),
       listReservationCommissions([detail.externalId]),
+      listReservationNotes([detail.externalId]),
     ]);
+    const notes = noteStore.notes.get(detail.externalId);
     const charges = chargeStore.state === "connected" ? chargeStore.charges : [];
     const currentReceivables = receivableStore.state === "connected" ? receivableStore.receivables : [];
     const financial = reservationFinancialSnapshot(detail, charges, currentReceivables, prices, chargeStore.state === "connected");
 
     return <section className="reservationDetailWorkspace reservationCaseFile"><PagePerformanceReporter routeKey="reservation_detail"/>
       <div className="reservationDetailUtility"><BackToReservations/><DetailSync syncedAt={result.syncedAt}/></div>
-      <ReservationHero title={primaryGuest} reference={detail.reference} financial={financial} stayStage={reservationStayStage(detail.status, detail.checkInDate, detail.checkOutDate, asOfDate)} origin={reservationOriginLabel(detail.originName)} listing={listingName} guestCount={detail.guestCount} checkInDate={detail.checkInDate} checkInTime={detail.checkInTime} checkOutDate={detail.checkOutDate} checkOutTime={detail.checkOutTime} nights={nights}/>
+      <ReservationHero title={primaryGuest} reference={detail.reference} financial={financial} stayStage={reservationStayStage(detail.status, detail.checkInDate, detail.checkOutDate, asOfDate)} origin={reservationOriginLabel(detail.originName)} listing={listingName} guestCount={detail.guestCount} checkInDate={detail.checkInDate} checkInTime={detail.checkInTime} checkOutDate={detail.checkOutDate} checkOutTime={detail.checkOutTime} nights={nights} notes={notes}/>
       <DetailNavigation/>
 
       <section className="reservationCaseSection" id="estadia">
@@ -188,8 +198,8 @@ export default async function ReservationDetailPage({ params }: { params: Promis
         </div>
       </section>
 
-      <ReservationInvoicePanel id={detail.externalId} reference={detail.reference} totalCents={financial.summary.totalCents}/>
       <ReservationMoneyWorkspace reservation={detail} charges={charges} receivables={currentReceivables} financial={financial} paymentsAvailable={receivableStore.state === "connected"} commissionStore={commissionStore}/>
+      <ReservationNotesPanel reference={detail.reference} initial={notes ?? null} checkoutPassed={invoiceCheckoutPassed(detail.checkOutDate, detail.checkOutTime)}/>
     </section>;
   });
 }

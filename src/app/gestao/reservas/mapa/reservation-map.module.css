@@ -41,3 +41,31 @@
 @keyframes map-spin{to{transform:rotate(360deg)}}
 @media(max-width:600px){.workspace{--unit-width:142px;--day-width:66px}.hero{padding:18px 16px}.mapScroller{height:clamp(430px,66dvh,680px)}.mapTable thead th{height:57px}.bar{height:32px}.bar span{font-size:.74rem}.sourceLine{gap:8px}}
 @media(prefers-reduced-motion:reduce){.syncBadge[data-state="loading"] i{animation:none}}
+
+/* Notas fiscais no mapa: dois pontinhos por reserva (círculo = hospedagem, quadradinho = consumo), sem texto. */
+.noteDots{display:inline-flex;align-items:center;flex:none;gap:4px;margin-left:auto;font-style:normal}
+.noteDots+small{margin-left:0}
+/* Barra curta (uma ou duas diárias): o código da reserva cede o lugar ao nome e aos pontinhos; ele continua no resumo e no leitor de tela. Sem medição em JS. */
+.bar{container-type:inline-size}
+@container (max-width:150px){.noteDots+small{display:none}}
+.noteDot{display:block;box-sizing:border-box;flex:none;width:8px;height:8px;border-radius:50%;background:#9be7b6;box-shadow:0 0 0 1px #ffffffb3}
+.noteDot[data-kind="consumption"]{border-radius:2px}
+.noteDot[data-state="pending"]{background:#ffd27a}
+.noteDot[data-state="processing"]{border:2px solid #ffd27a;background:transparent}
+.noteDot[data-state="rejected"]{background:#ff9d8c}
+.noteDot[data-state="cancelled"]{border:2px solid #ff9d8c;background:transparent}
+.noteDot[data-state="not_applicable"]{background:#ffffff73;box-shadow:none;transform:scale(.55)}
+.noteDot[data-state="unavailable"]{border:1px dashed #fff;background:transparent;box-shadow:none}
+/* Fora da barra (resumo e legenda) o pontinho fica sobre a mesma cor escura, para a cor bater com o que se vê no mapa. */
+.legendChip{display:inline-flex;align-items:center;justify-content:center;flex:none;width:18px;height:14px;border-radius:3px;background:#4a2a37;font-style:normal}
+.legendChip .noteDot{box-shadow:none}
+.previewNotes{display:grid;gap:6px;margin:0;padding:10px 16px;border-top:1px solid #e9dfd4;list-style:none}
+.previewNotes li{display:flex;align-items:center;gap:8px;min-width:0;color:#241f20}
+.previewNotes li span{min-width:0}
+.previewNotes li[data-tone="danger"] span{color:#8d2f27;font-weight:700}
+.previewNotes li[data-tone="pending"] span{color:#704320;font-weight:700}
+.noteLegend{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;padding:0 0 5px;color:var(--map-muted);font-size:.75rem}
+.noteLegend strong{color:var(--map-wine);font-size:.75rem}
+.noteLegend span{display:inline-flex;align-items:center;gap:7px}
+.noteLegend em{align-self:stretch;width:1px;background:var(--map-line)}
+@media(max-width:600px){.noteDots{gap:3px}.bar .noteDot{width:7px;height:7px}.noteLegend{gap:7px 12px}.noteLegend em{display:none}.noteLegend strong{flex:1 1 100%}}

@@ -18,7 +18,7 @@ import { listReservationCardReadModels } from "@/gestao/lib/finance/manual-reser
 import { listVisibleStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
 import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server";
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
-import { listInvoices } from "@/gestao/lib/integrations/fiscal/invoice.server";
+import { listReservationNotes } from "@/gestao/lib/integrations/fiscal/notes-read.server";
 import { measureServerPage } from "@/gestao/lib/observability/performance-observability.server";
 import { completeReservationGuestNames, normalizeReservationSearch, reservationGuestSearchPlan, reservationMatchesQuery } from "@/gestao/lib/reservations/reservation-guest-search";
 import { gestaoPath } from "@/gestao/lib/base-path";
@@ -119,11 +119,11 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
   const page = Number.isFinite(requestedPage) ? Math.min(Math.max(requestedPage, 1), pageCount) : 1;
   const visible = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const visibleReservationExternalIds = visible.map((reservation) => reservation.externalId);
-  const [cardReadModels, chargeReadModels, priceReadModels, invoiceStore] = await Promise.all([
+  const [cardReadModels, chargeReadModels, priceReadModels, noteStore] = await Promise.all([
     listReservationCardReadModels(visibleReservationExternalIds),
     listVisibleStayCharges(visibleReservationExternalIds),
     listPriceBooks(visibleReservationExternalIds),
-    listInvoices(visibleReservationExternalIds),
+    listReservationNotes(visibleReservationExternalIds),
   ]);
   const storedGuestNames = cardReadModels.guestNames;
   const knownPrimaryGuestNames = new Map(visible.flatMap((reservation) => {
@@ -240,7 +240,7 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
             </div>
             <div className="reservationCardStatus" aria-label="Estado da reserva">
               <ReservationIndicators stage={stayStage} completed={cashStatus.state==="completed"} financialReason={cashStatus.reason} originName={reservation.originName}
-                invoice={invoiceStore.invoices.get(reservation.externalId)} fiscalAvailable={invoiceStore.available} totalCents={amountsAvailable?financial.summary.totalCents:undefined}/>
+                notes={noteStore.notes.get(reservation.externalId)}/>
             </div>
             <ReservationCardFinancialSummary summary={{totalCents:amountsAvailable?financial.summary.totalCents:null,
               receivedCents:financial.chargesAvailable?financial.summary.receivedCents:null,

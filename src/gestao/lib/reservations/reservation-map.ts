@@ -1,4 +1,6 @@
 import type { StaysListingCore, StaysReservationCore } from "@/gestao/lib/integrations/stays/stays-contract";
+import { NOTE_KINDS, NOTE_STATE_DESCRIPTIONS, NOTE_STATE_TONES, noteIndicatorLabel,
+  type NoteKind, type NoteState, type NoteTone } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { reservationOriginLabel } from "./reservation-display";
 
 const DAY_MS = 86_400_000;
@@ -24,7 +26,25 @@ export type MapFinancial = {
   remainingCents: number | null;
   isOta: boolean;
 };
-export type MapReservationWithFinancial = MapReservation & { financial: MapFinancial | null };
+/**
+ * Mínimo fiscal por reserva no mapa: só o estado de cada nota, sem número, valor nem documento.
+ * "unavailable" é o terceiro estado: a leitura falhou e não dá para afirmar que não existe nota.
+ */
+export type MapNotes = { lodging: NoteState; consumption: NoteState };
+/** notes é null em bloqueio e manutenção (não há nota a emitir); ausente em resposta antiga ainda em memória. */
+export type MapReservationWithFinancial = MapReservation & { financial: MapFinancial | null; notes?: MapNotes | null };
+
+/** Resumo de notas de uma reserva para o mapa. Sem leitura (summary ausente), os dois ficam "indisponível". */
+export function mapReservationNotes(summary: { lodging: { state: NoteState }; consumption: { state: NoteState } } | null | undefined): MapNotes {
+  return summary ? { lodging: summary.lodging.state, consumption: summary.consumption.state }
+    : { lodging: "unavailable", consumption: "unavailable" };
+}
+/** Uma linha por extenso para cada nota: tooltip do mapa, title dos pontinhos e leitor de tela. */
+export function mapNoteLines(notes: MapNotes | null | undefined): { kind: NoteKind; state: NoteState; tone: NoteTone; label: string; text: string }[] {
+  if (!notes) return [];
+  return NOTE_KINDS.map(kind => ({ kind, state: notes[kind], tone: NOTE_STATE_TONES[notes[kind]],
+    label: noteIndicatorLabel(kind, notes[kind]), text: NOTE_STATE_DESCRIPTIONS[kind][notes[kind]] }));
+}
 export type MapMetrics = { units: number; occupied: number; unavailable: number; available: number;
   occupancyPercent: number | null; arrivals: number; departures: number; inHouseGuests: number };
 

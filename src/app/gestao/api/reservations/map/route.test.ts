@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 vi.mock("server-only", () => ({}));
-const mock = vi.hoisted(() => ({ allowed: true, snapshot: vi.fn(), financials: vi.fn(), cardModels: vi.fn(), guestNames: vi.fn() }));
+const mock = vi.hoisted(() => ({ allowed: true, snapshot: vi.fn(), financials: vi.fn(), cardModels: vi.fn(), guestNames: vi.fn(), notes: vi.fn() }));
+vi.mock("@/gestao/lib/integrations/fiscal/notes-read.server", () => ({ listReservationNotes: mock.notes }));
 vi.mock("@/gestao/lib/auth/manual-transaction-request-auth.server", () => ({ requestHasDirectorSession: () => mock.allowed }));
 vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server", () => ({ getStaysHospitalitySnapshotForPage: mock.snapshot,
   getVisiblePrimaryGuestNames: mock.guestNames }));
@@ -18,7 +19,10 @@ const request = (start = "2026-10-01", days = "7") =>
 beforeEach(() => {
   clearReservationMapResponseCache();
   mock.allowed = true;
-  mock.snapshot.mockReset(); mock.financials.mockReset(); mock.cardModels.mockReset(); mock.guestNames.mockReset();
+  mock.snapshot.mockReset(); mock.financials.mockReset(); mock.cardModels.mockReset(); mock.guestNames.mockReset(); mock.notes.mockReset();
+  mock.notes.mockImplementation(async (ids: readonly string[]) => ({ available: true, lodgingAvailable: true, consumptionAvailable: true,
+    environment: "production", notes: new Map(ids.map(id => [id, { lodging: { state: "pending" },
+      consumption: { state: "not_applicable", count: 0, issuedCount: 0, pendingCount: 0 } }])) }));
   mock.financials.mockResolvedValue(new Map());
   mock.cardModels.mockResolvedValue({ state: "connected", guestNames: new Map() });
   mock.guestNames.mockResolvedValue(new Map());
@@ -108,5 +112,50 @@ describe("protected reservation map API", () => {
     expect(body.reservations.map((reservation: { primaryGuestName: string }) => reservation.primaryGuestName))
       .toEqual(["Nome Arquivado Sintético", "Nome da Stays Sintético"]);
     expect(mock.guestNames).toHaveBeenCalledWith([expect.objectContaining({ externalId: "r2" })]);
+  });
+
+  const fiscalSnapshot = () => ({ state: "connected", complete: true,
+    window: { from: "2026-01-01", to: "2099-12-31" }, syncedAt: "2026-10-03T10:00:00Z",
+    listings: [{ externalId: "u1", internalName: "Suíte Sintética", status: "active" }],
+    reservations: [
+      { externalId: "r1", reference: "R1", listingId: "u1", primaryGuestName: "Pessoa Sintética",
+        checkInDate: "2026-09-30", checkOutDate: "2026-10-02", status: "booked", guestCount: 2 },
+      { externalId: "b1", reference: "B1", listingId: "u1", primaryGuestName: null,
+        checkInDate: "2026-10-04", checkOutDate: "2026-10-06", status: "blocked", guestCount: 0 },
+    ],
+  });
+
+  it("adds only the state of each note, in one batch for the visible reservations", async () => {
+    mock.snapshot.mockResolvedValue(fiscalSnapshot());
+    mock.notes.mockResolvedValue({ available: true, lodgingAvailable: true, consumptionAvailable: true, environment: "production",
+      notes: new Map([["r1", { lodging: { state: "issued", number: "987654", amountCents: 150000, invoiceId: "PRIVATE_INVOICE" },
+        consumption: { state: "pending", count: 2, issuedCount: 1, pendingCount: 1, amountCents: 7654321 } }]]) });
+    const response = await GET(request());
+    const body = await response.json();
+    expect(response.status).toBe(200);
+    expect(mock.notes).toHaveBeenCalledTimes(1);
+    expect(mock.notes).toHaveBeenCalledWith(["r1"]);
+    const [reservation, block] = body.reservations;
+    expect(reservation.notes).toEqual({ lodging: "issued", consumption: "pending" });
+    expect(block.notes).toBeNull();
+    const text = JSON.stringify(body);
+    for (const leaked of ["987654", "PRIVATE_INVOICE", "150000", "7654321", "issuedCount"]) expect(text).not.toContain(leaked);
+  });
+
+  it("keeps the map when the fiscal read fails and reports a third state instead of 'no note'", async () => {
+    mock.snapshot.mockResolvedValue(fiscalSnapshot());
+    mock.notes.mockRejectedValue(new Error("FISCAL_UNAVAILABLE"));
+    const failed = await GET(request());
+    expect(failed.status).toBe(200);
+    expect((await failed.json()).reservations[0].notes).toEqual({ lodging: "unavailable", consumption: "unavailable" });
+
+    clearReservationMapResponseCache();
+    mock.notes.mockResolvedValue({ available: false, lodgingAvailable: true, consumptionAvailable: false, environment: "production",
+      notes: new Map([["r1", { lodging: { state: "pending" }, consumption: { state: "unavailable", count: 0, issuedCount: 0, pendingCount: 0 } }]]) });
+    expect((await (await GET(request())).json()).reservations[0].notes).toEqual({ lodging: "pending", consumption: "unavailable" });
+
+    clearReservationMapResponseCache();
+    mock.notes.mockResolvedValue({ available: true, lodgingAvailable: true, consumptionAvailable: true, environment: "production", notes: new Map() });
+    expect((await (await GET(request())).json()).reservations[0].notes).toEqual({ lodging: "unavailable", consumption: "unavailable" });
   });
 });
