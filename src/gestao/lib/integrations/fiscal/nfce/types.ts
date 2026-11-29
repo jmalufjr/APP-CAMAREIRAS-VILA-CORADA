@@ -92,8 +92,18 @@ export type NfceBuildInput = {
   cNF?: string;
   items: NfceItemInput[];
   payments: NfcePaymentInput[];
-  /** CPF do consumidor (11 dígitos), quando ele pediu CPF na nota. */
+  /** CPF do consumidor (11 dígitos), quando ele pediu CPF na nota. Continua aceito; o campo novo é consumerDocument. */
   consumerCpf?: string | null;
+  /**
+   * CPF (11 números) ou CNPJ (14 números) do cliente, quando ele pediu o documento na nota. Vira <dest> com <CPF> ou
+   * <CNPJ>. Se vier junto com consumerCpf, os dois têm de ser o mesmo documento.
+   */
+  consumerDocument?: string | null;
+  /**
+   * Nome do cliente (xNome, de 2 a 60 caracteres). Só vale junto com o documento. Em homologação o XML leva o texto
+   * oficial do ambiente de teste no lugar do nome.
+   */
+  consumerName?: string | null;
   qr: NfceQrConfig;
   urlChave: string;
   /** verProc. */
@@ -248,6 +258,10 @@ export type DanfeNfceData = {
   payments: DanfeNfcePayment[];
   changeCents: number;
   consumerCpf: string | null;
+  /** CNPJ do cliente (14 números), quando a nota foi emitida para empresa. Nunca vem junto com consumerCpf. */
+  consumerCnpj?: string | null;
+  /** Nome do cliente impresso na nota (xNome). Em nota de teste o XML traz o texto oficial, que não é nome: fica null. */
+  consumerName?: string | null;
   protocol: string | null;
   authorizedAt: string | null;
   /** Texto do QR Code (conteúdo de <qrCode>). */
@@ -347,8 +361,11 @@ export type NfceSealedItem = {
  */
 export type NfceSealedPayload = {
   version: 1;
-  /** CPF do consumidor, só dígitos; null quando não identificado. */
-  consumer: { cpf: string | null };
+  /**
+   * Documento do cliente, só dígitos: cpf (11) OU cnpj (14), nunca os dois; cpf null e sem cnpj = não identificado.
+   * name é o nome que a pessoa informou para a nota. As notas gravadas antes do CNPJ só têm { cpf }.
+   */
+  consumer: { cpf: string | null; cnpj?: string | null; name?: string | null };
   /** Retrato da conta no instante da emissão. */
   account: { id: string; version: number; paidAt: string | null; paymentMethod: string | null; paidCents: number; suiteLabel?: string | null };
   items: NfceSealedItem[];

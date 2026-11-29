@@ -1152,3 +1152,106 @@ describe("NFC-e cancellation, files and service probe", () => {
       message: "Não foi possível concluir. Atualize a página e confira a situação da nota antes de tentar de novo." });
   });
 });
+
+describe("NFC-e com o cliente identificado: CPF ou CNPJ e nome (tudo opcional)", () => {
+  // CNPJ de exemplo dos manuais do dígito verificador; empresa e hóspede inventados.
+  const CNPJ = "11444777000161";
+  const COMPANY = "EMPRESA SINTETICA DE TESTES LTDA";
+  /** O que o núcleo recebia para montar a nota antes de existir CNPJ e nome: nenhuma chave a mais. */
+  const LEGACY_BUILD_KEYS = ["consumerCpf", "emitter", "environment", "issuedAt", "items", "number", "payments", "qr", "series", "softwareVersion", "urlChave"];
+  const built = () => state.core.buildNfceXml.mock.calls[0][0] as Record<string, unknown>;
+
+  it("CNPJ e razão social: vão para o núcleo, ficam só no conteúdo cifrado e a nota fica marcada como identificada", async () => {
+    const result = await issue(REQUEST_A, { consumerDocument: "11.444.777/0001-61", consumerName: `  EMPRESA SINTETICA\tDE TESTES LTDA ` });
+    expect(result).toMatchObject({ outcome: "issued", document: { status: "issued", number: 1, consumerIdentified: true, amountCents: 7000 } });
+    expect(state.core.buildNfceXml).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ consumerCpf: null, consumerDocument: CNPJ, consumerName: COMPANY,
+      environment: "homologation", number: 1, payments: [{ tPag: "20", amountCents: 7000 }] }));
+    expect(Object.keys(built()).sort()).toEqual([...LEGACY_BUILD_KEYS, "consumerDocument", "consumerName"].sort());
+    expect(sealed().consumer).toEqual({ cpf: null, cnpj: CNPJ, name: COMPANY });
+    // fora do conteúdo cifrado (a linha da nota e o histórico) não há documento nem nome
+    for (const plain of [JSON.stringify(doc()), JSON.stringify(state.events), JSON.stringify(result)]) {
+      expect(plain).not.toContain(CNPJ);
+      expect(plain).not.toContain("EMPRESA SINTETICA DE TESTES");
+    }
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+  });
+
+  it("CPF e nome pelo campo novo: o CPF segue no campo de sempre do núcleo e o nome vai junto", async () => {
+    const result = await issue(REQUEST_A, { consumerDocument: "529.982.247-25", consumerName: "Hóspede Sintético" });
+    expect(result).toMatchObject({ outcome: "issued", document: { consumerIdentified: true } });
+    expect(built()).toMatchObject({ consumerCpf: CPF, consumerName: "Hóspede Sintético" });
+    expect(Object.keys(built()).sort()).toEqual([...LEGACY_BUILD_KEYS, "consumerName"].sort());
+    expect(sealed().consumer).toEqual({ cpf: CPF, name: "Hóspede Sintético" });
+    expect(JSON.stringify(doc())).not.toContain(CPF);
+    expect(JSON.stringify(doc())).not.toContain("Hóspede Sintético");
+  });
+
+  it("nota SEM documento: o núcleo recebe exatamente o pedido de antes e o conteúdo guardado é o de antes", async () => {
+    const result = await issue(REQUEST_A);
+    expect(result).toMatchObject({ outcome: "issued", document: { consumerIdentified: false } });
+    expect(Object.keys(built()).sort()).toEqual(LEGACY_BUILD_KEYS);
+    expect(built().consumerCpf).toBeNull();
+    expect(sealed().consumer).toEqual({ cpf: null });
+    expect(Object.keys(sealed().consumer)).toEqual(["cpf"]);
+    expect(doc().consumer_identified).toBe(false);
+  });
+
+  it("os campos novos vazios ou nulos também são nota sem documento, igual à de antes", async () => {
+    const result = await issue(REQUEST_A, { consumerDocument: "", consumerName: "   ", consumerCpf: null });
+    expect(result).toMatchObject({ outcome: "issued", document: { consumerIdentified: false } });
+    expect(Object.keys(built()).sort()).toEqual(LEGACY_BUILD_KEYS);
+    expect(built().consumerCpf).toBeNull();
+    expect(sealed().consumer).toEqual({ cpf: null });
+  });
+
+  it("só CPF, pelo campo antigo ou pelo novo: o pedido ao núcleo e o conteúdo guardado são os de antes", async () => {
+    await issue(REQUEST_A, { consumerCpf: "529.982.247-25" });
+    expect(Object.keys(built()).sort()).toEqual(LEGACY_BUILD_KEYS);
+    expect(built().consumerCpf).toBe(CPF);
+    expect(sealed().consumer).toEqual({ cpf: CPF });
+    expect(Object.keys(sealed().consumer)).toEqual(["cpf"]);
+  });
+
+  it("documento ou nome que não servem: a frase diz o que corrigir, e nada é reservado nem enviado", async () => {
+    const message = async (extra: Row) => issue(REQUEST_A, extra).then(() => "emitiu", error => nfceErrorMessage(error));
+    const generic = { code: "CONSUMER_INVALID", message: "Confira o CPF ou CNPJ do cliente, ou deixe o campo em branco." };
+    expect(await message({ consumerDocument: "11444777000160" })).toEqual(generic);
+    expect(await message({ consumerDocument: "52998224724" })).toEqual(generic);
+    expect(await message({ consumerDocument: "123" })).toEqual(generic);
+    expect(await message({ consumerDocument: 11444777000161 })).toEqual(generic);
+    // o campo antigo continua só de CPF
+    expect(await message({ consumerCpf: CNPJ })).toEqual(generic);
+    expect(await message({ consumerCpf: CPF, consumerDocument: CNPJ })).toMatchObject({ code: "CONSUMER_INVALID", message: expect.stringContaining("dois documentos diferentes") });
+    expect(await message({ consumerName: "Hóspede Sintético" })).toEqual({ code: "CONSUMER_INVALID",
+      message: "Para colocar o nome na nota, informe também o CPF ou CNPJ do cliente. Ou apague o nome." });
+    expect(await message({ consumerDocument: CPF, consumerName: "J" })).toMatchObject({ code: "CONSUMER_INVALID", message: expect.stringContaining("pelo menos 2 letras") });
+    expect(await message({ consumerDocument: CPF, consumerName: "A".repeat(151) })).toMatchObject({ code: "CONSUMER_INVALID", message: expect.stringContaining("grande demais") });
+    expect(state.docs).toEqual([]);
+    expect(state.core.buildNfceXml).not.toHaveBeenCalled();
+    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+  });
+
+  it("razão social comprida é cortada em 60 letras, que é o que cabe no nome da nota", async () => {
+    const long = "EMPRESA SINTETICA DE HOSPEDAGEM TURISMO EVENTOS E PARTICIPACOES DO NORDESTE LTDA";
+    await issue(REQUEST_A, { consumerDocument: CNPJ, consumerName: long });
+    const name = built().consumerName as string;
+    expect(name).toBe(long.slice(0, 60).trim());
+    expect(name.length).toBeLessThanOrEqual(60);
+    expect(sealed().consumer).toEqual({ cpf: null, cnpj: CNPJ, name });
+  });
+
+  it("o cliente não entra na conferência da prévia: com ou sem ele, o valor e o resumo dos itens são os mesmos", async () => {
+    const preview = await previewNfce(ACCOUNT);
+    const result = await issue(REQUEST_A, { consumerDocument: CNPJ, consumerName: COMPANY, expectedAmountCents: preview.amountCents, expectedItemsHash: preview.itemsHash, requireConfirmation: true });
+    expect(result).toMatchObject({ outcome: "issued", document: { itemsHash: preview.itemsHash, amountCents: preview.amountCents, consumerIdentified: true } });
+  });
+
+  it("o mesmo pedido repetido devolve a mesma nota, sem montar nem enviar de novo", async () => {
+    const first = await issue(REQUEST_A, { consumerDocument: CNPJ, consumerName: COMPANY });
+    const again = await issue(REQUEST_A, { consumerDocument: CNPJ, consumerName: COMPANY });
+    expect(again.document.id).toBe(first.document.id);
+    expect(state.core.buildNfceXml).toHaveBeenCalledTimes(1);
+    expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+    expect(state.docs).toHaveLength(1);
+  });
+});

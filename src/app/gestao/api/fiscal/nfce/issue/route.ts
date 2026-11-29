@@ -12,6 +12,10 @@ export const maxDuration = 120;
  * (obrigatórios; itemsHash e accountVersion continuam aceitos). Se o valor de agora for outro, ou se eles não
  * vierem, nada é enviado e a resposta é 409 { ok:false, code:"AMOUNT_CHANGED", message, amountCents, itemsHash,
  * accountVersion }, para a tela pedir a confirmação com o valor novo.
+ * Cliente na nota (tudo opcional): consumerDocument = CPF (11 números) ou CNPJ (14 números), com ou sem máscara, e
+ * consumerName = nome do cliente, que só vale junto com o documento (na nota cabem 60 letras: o que passar disso é
+ * cortado). consumerCpf (só CPF) continua aceito.
+ * Documento ou nome que não servem: 400 { ok:false, code:"CONSUMER_INVALID", message } e nada é enviado.
  */
 export async function POST(request: NextRequest) {
   const access = await fiscalAdmin(request, { write: true });
@@ -19,7 +23,9 @@ export async function POST(request: NextRequest) {
   const body = await fiscalBody(request);
   const invalid = () => fiscalFailure("INVALID_INPUT", "Pedido inválido. Atualize a página e tente de novo.", 400);
   if (!body || typeof body.accountId !== "string" || typeof body.requestId !== "string") return invalid();
-  if (body.consumerCpf !== undefined && body.consumerCpf !== null && typeof body.consumerCpf !== "string") return invalid();
+  for (const field of ["consumerCpf", "consumerDocument", "consumerName"] as const) {
+    if (body[field] !== undefined && body[field] !== null && typeof body[field] !== "string") return invalid();
+  }
   if (body.accountVersion !== undefined && typeof body.accountVersion !== "number") return invalid();
   if (body.itemsHash !== undefined && typeof body.itemsHash !== "string") return invalid();
   if (body.expectedItemsHash !== undefined && typeof body.expectedItemsHash !== "string") return invalid();
@@ -27,8 +33,10 @@ export async function POST(request: NextRequest) {
   const expectedItemsHash = (body.expectedItemsHash ?? body.itemsHash) as string | undefined;
   try {
     const result = await issueNfce({
-      accountId: body.accountId, requestId: body.requestId, consumerCpf: body.consumerCpf ?? null, actor: access.identity.username,
+      accountId: body.accountId, requestId: body.requestId, consumerCpf: (body.consumerCpf as string | null | undefined) ?? null, actor: access.identity.username,
       requireConfirmation: true,
+      ...(typeof body.consumerDocument === "string" ? { consumerDocument: body.consumerDocument } : {}),
+      ...(typeof body.consumerName === "string" ? { consumerName: body.consumerName } : {}),
       ...(body.accountVersion !== undefined ? { expectedAccountVersion: body.accountVersion } : {}),
       ...(expectedItemsHash !== undefined ? { expectedItemsHash } : {}),
       ...(body.expectedAmountCents !== undefined ? { expectedAmountCents: body.expectedAmountCents } : {}),

@@ -250,3 +250,71 @@ describe("decisão sobre o número recusado 3 vezes (POST numbering)", () => {
     expect(await response.json()).toEqual({ ok: false, code: "NUMBER_REVIEW_CHANGED", message: "Este número não está mais aguardando decisão. Atualize a página." });
   });
 });
+
+describe("cliente na nota de consumo: CPF ou CNPJ e nome", () => {
+  // CNPJ e CPF de exemplo dos manuais do dígito verificador; empresa inventada.
+  const CNPJ = "11444777000161";
+
+  it("emissão: consumerDocument e consumerName seguem para o serviço só quando vêm no pedido", async () => {
+    mocks.issue.mockResolvedValue({ outcome: "issued", document, message: "Nota de consumo nº 1 emitida." });
+    const response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, consumerDocument: "11.444.777/0001-61", consumerName: "EMPRESA SINTETICA LTDA",
+      expectedAmountCents: 7000, expectedItemsHash: "b".repeat(64) }));
+    expect(response.status).toBe(200);
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true,
+      consumerDocument: "11.444.777/0001-61", consumerName: "EMPRESA SINTETICA LTDA", expectedAmountCents: 7000, expectedItemsHash: "b".repeat(64) });
+    // nulos explícitos = sem cliente: o serviço recebe o pedido de sempre
+    mocks.issue.mockClear();
+    await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, consumerDocument: null, consumerName: null, consumerCpf: null }));
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true });
+    // CPF pelo campo novo, com nome
+    mocks.issue.mockClear();
+    await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, consumerDocument: "52998224725", consumerName: "Hóspede Sintético" }));
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true,
+      consumerDocument: "52998224725", consumerName: "Hóspede Sintético" });
+  });
+
+  it("emissão: campo do cliente que não é texto é recusado antes de chegar ao serviço", async () => {
+    for (const body of [{ consumerDocument: 11444777000161 }, { consumerName: ["EMPRESA"] }, { consumerDocument: {} }, { consumerName: 7 }]) {
+      const response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, ...body }));
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+    }
+    expect(mocks.issue).not.toHaveBeenCalled();
+  });
+
+  it("emissão: documento ou nome recusados pelo serviço viram 400 com a frase certa", async () => {
+    mocks.issue.mockRejectedValueOnce(new NfceError("CONSUMER_INVALID"));
+    let response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, consumerDocument: "11444777000160" }));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ ok: false, code: "CONSUMER_INVALID", message: "Confira o CPF ou CNPJ do cliente, ou deixe o campo em branco." });
+    mocks.issue.mockRejectedValueOnce(new NfceError("CONSUMER_INVALID", { text: "Para colocar o nome na nota, informe também o CPF ou CNPJ do cliente. Ou apague o nome." }));
+    response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, consumerName: "Hóspede Sintético" }));
+    expect(await response.json()).toEqual({ ok: false, code: "CONSUMER_INVALID", message: "Para colocar o nome na nota, informe também o CPF ou CNPJ do cliente. Ou apague o nome." });
+  });
+
+  it("prévia: confere o cliente e devolve como ele vai sair na nota, sem mudar a prévia da conta", async () => {
+    mocks.preview.mockResolvedValue({ accountId: ACCOUNT, canIssue: true, itemsHash: "a".repeat(64), amountCents: 7000 });
+    let response = await preview(post("preview", { accountId: ACCOUNT, consumerDocument: "11.444.777/0001-61", consumerName: " EMPRESA  SINTETICA LTDA " }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ ok: true, preview: { accountId: ACCOUNT, canIssue: true, itemsHash: "a".repeat(64), amountCents: 7000 },
+      consumer: { kind: "cnpj", document: CNPJ, formatted: "11.444.777/0001-61", name: "EMPRESA SINTETICA LTDA" } });
+    // o serviço da prévia continua recebendo só a conta
+    expect(mocks.preview).toHaveBeenCalledExactlyOnceWith(ACCOUNT);
+    response = await preview(post("preview", { accountId: ACCOUNT, consumerCpf: "529.982.247-25" }));
+    expect((await response.json()).consumer).toEqual({ kind: "cpf", document: "52998224725", formatted: "529.982.247-25", name: null });
+    // sem cliente (ou com os campos vazios), a resposta é a de sempre, sem o campo
+    for (const extra of [{}, { consumerDocument: "", consumerName: "" }, { consumerDocument: null }]) {
+      expect(await (await preview(post("preview", { accountId: ACCOUNT, ...extra }))).json()).toEqual({ ok: true, preview: { accountId: ACCOUNT, canIssue: true, itemsHash: "a".repeat(64), amountCents: 7000 } });
+    }
+  });
+
+  it("prévia: documento com dígito errado ou nome sem documento param antes de ler a conta", async () => {
+    for (const body of [{ consumerDocument: "11444777000160" }, { consumerDocument: "52998224724" }, { consumerName: "Hóspede Sintético" }, { consumerDocument: 7 }, { consumerCpf: CNPJ }]) {
+      const response = await preview(post("preview", { accountId: ACCOUNT, ...body }));
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ ok: false, code: "CONSUMER_INVALID" });
+    }
+    expect(mocks.preview).not.toHaveBeenCalled();
+  });
+});

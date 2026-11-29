@@ -6,9 +6,9 @@ import { readConsumptionBillVersion, readRawConsumptionBill, type RawConsumption
 import { listConsumptionExclusions, listConsumptionReviews } from "@/gestao/lib/integrations/consumos/consumption-review.server";
 import { clearReservationMapResponseCache } from "@/gestao/lib/reservations/reservation-map-response-cache.server";
 import { lodgingNoteLive, nfceStartDate, pousadaDay, routeConsumptionCharge, routingBillFacts } from "./consumption-note-routing";
-import { validTaxDocument } from "./invoice";
 import { listInvoices } from "./invoice.server";
 import { loadNfceCertificate, nfceIssuanceEnabled, nfceIssuanceEnvironment, nfceIssuanceProblems, readNfceConfiguration } from "./nfce-config.server";
+import { parseNfceConsumer, sealedNfceConsumer } from "./nfce-consumer";
 import { loadNfceCore } from "./nfce-core.server";
 import { NFCE_ERROR_MESSAGES, NfceError } from "./nfce-errors";
 import {
@@ -40,7 +40,7 @@ import { getNfceDocumentPayload, listAcceptedTestQrVersions, listNfceDocuments, 
  *  5. resposta incerta vira "unknown" e NUNCA é reenviada: só sai pela consulta de protocolo;
  *  6. rejeição guarda código e motivo; o número só volta a ficar livre quando a consulta confirma que a nota não consta.
  *
- * Nunca registrar em log XML, CPF, nomes ou itens: este arquivo não escreve log nenhum.
+ * Nunca registrar em log XML, CPF, CNPJ, nomes ou itens: este arquivo não escreve log nenhum.
  */
 
 export { NfceError, nfceErrorMessage, type NfceErrorCode } from "./nfce-errors";
@@ -450,8 +450,12 @@ async function releaseStuckNumbers(db: Db, property: string, environment: NfceEn
 
 export type NfceIssueInput = {
   accountId: string;
-  /** CPF do consumidor, quando ele pediu CPF na nota. */
+  /** CPF do consumidor, quando ele pediu CPF na nota. Campo antigo, ainda aceito; o novo é consumerDocument. */
   consumerCpf?: string | null;
+  /** CPF (11 números) ou CNPJ (14 números) do cliente, com ou sem máscara. Opcional. */
+  consumerDocument?: string | null;
+  /** Nome do cliente para sair na nota (cabem 60 letras; o que passar é cortado). Opcional, e só vale junto com o documento. */
+  consumerName?: string | null;
   /** Identificador do clique (uuid gerado na tela): o mesmo pedido repetido nunca gera duas notas. */
   requestId: string;
   actor: string;
@@ -479,10 +483,8 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
     || (input.expectedItemsHash !== undefined && !/^[0-9a-f]{64}$/.test(input.expectedItemsHash))) throw new NfceError("INVALID_INPUT");
   const accountId = input.accountId.toLowerCase();
   const requestId = input.requestId.toLowerCase();
-  const cpfText = typeof input.consumerCpf === "string" ? input.consumerCpf.replace(/[.\-\s]/g, "") : "";
-  if (input.consumerCpf != null && typeof input.consumerCpf !== "string") throw new NfceError("CONSUMER_INVALID");
-  if (cpfText && (!/^\d{11}$/.test(cpfText) || !validTaxDocument(cpfText))) throw new NfceError("CONSUMER_INVALID");
-  const consumerCpf = cpfText || null;
+  // CPF ou CNPJ e nome do cliente: tudo opcional. Documento com dígito errado ou nome fora do tamanho param aqui.
+  const consumer = parseNfceConsumer({ consumerDocument: input.consumerDocument, consumerCpf: input.consumerCpf, consumerName: input.consumerName });
 
   // Camada 1: chave ligada, configuração completa, cifra e certificado. Sem qualquer um deles, nada é transmitido.
   if (!nfceIssuanceEnabled()) throw new NfceError("ISSUANCE_DISABLED");
@@ -526,7 +528,7 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
   const payments = nfcePaymentInputs(payment, preview.amountCents);
   const identity: NfceSealIdentity = { property_id: property, environment: configuration.environment, account_id: accountId, request_id: requestId };
   const payload: NfceSealedPayload = {
-    version: 1, consumer: { cpf: consumerCpf },
+    version: 1, consumer: sealedNfceConsumer(consumer),
     account: { id: accountId, version: preview.accountVersion, paidAt: preview.paidAt, paymentMethod: preview.payment.method,
       paidCents: preview.paidCents, suiteLabel: preview.suiteLabel },
     items, payments,
@@ -540,7 +542,7 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
       account_id: accountId, reservation_external_id: preview.reservationExternalId, reservation_reference: preview.reservationReference,
       amount_cents: preview.amountCents, service_fee_cents: preview.serviceFeeCents, service_fee_mode: preview.serviceFeeMode,
       item_count: preview.items.length, items_hash: preview.itemsHash, account_version: preview.accountVersion,
-      consumer_identified: consumerCpf !== null, sealed_payload: sealNfcePayload(payload, identity),
+      consumer_identified: consumer !== null, sealed_payload: sealNfcePayload(payload, identity),
     };
     let reserved: NfceDocumentSummary;
     try {
@@ -573,8 +575,10 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
     try {
       core = await loadNfceCore();
       const built = core.buildNfceXml({ environment: configuration.environment, emitter: configuration.emitter, series: reserved.series,
-        number: reserved.number, issuedAt, items: nfceItemInputs(items), payments, consumerCpf, qr: configuration.qr,
-        urlChave: configuration.urlChave, softwareVersion: SOFTWARE_VERSION });
+        number: reserved.number, issuedAt, items: nfceItemInputs(items), payments, consumerCpf: consumer?.kind === "cpf" ? consumer.document : null,
+        // Só quando existem: nota sem documento, ou só com CPF, é montada exatamente como sempre foi.
+        ...(consumer?.kind === "cnpj" ? { consumerDocument: consumer.document } : {}), ...(consumer?.name ? { consumerName: consumer.name } : {}),
+        qr: configuration.qr, urlChave: configuration.urlChave, softwareVersion: SOFTWARE_VERSION });
       accessKey = built.accessKey;
       signedXml = supplemented(core, core.signNfceXml(built.xml, certificate), accessKey, configuration.environment, configuration);
       if (!/^\d{44}$/.test(accessKey) || !signedXml.includes(`NFe${accessKey}`) || !/<Signature[\s>]/.test(signedXml)) throw new Error("NFCE_XML_INVALID");

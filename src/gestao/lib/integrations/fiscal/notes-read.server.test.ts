@@ -81,7 +81,7 @@ vi.mock("@/gestao/lib/integrations/consumos/consumption-raw-lines.server", () =>
 import { sealNfcePayload } from "./nfce/sealed-payload.server";
 import {
   getDfeDocument, getDfeDocumentXml, getDfeSourceStatuses, getNfceDocument, getNfceDocumentPayload, listAcceptedTestQrVersions, listDfeDocuments,
-  listNfceDocumentEvents, listNfceDocuments, listProductMap, listReservationNotes, nfceReadEnvironment,
+  listNfceConsumers, listNfceDocumentEvents, listNfceDocuments, listProductMap, listReservationNotes, nfceReadEnvironment,
 } from "./notes-read.server";
 import { mapNotesDetail } from "@/app/gestao/api/reservations/map/map-notes";
 import { ReservationNoteIndicators } from "@/gestao/components/reservations/reservation-indicators";
@@ -730,5 +730,66 @@ describe("vínculo de produtos", () => {
   it("falha de leitura nunca vira lista vazia confiável", async () => {
     state.failing.add("fiscal_product_map");
     expect(await listProductMap()).toEqual({ available: false, entries: [] });
+  });
+});
+
+describe("cliente das notas de consumo para o cartão (documento mascarado e nome)", () => {
+  // Documentos de exemplo dos manuais do dígito verificador; nomes inventados.
+  const CPF = "11144477735";
+  const CNPJ = "11444777000161";
+  const sealedNote = (consumer: Row | null, overrides: Row = {}) => {
+    const identity = { property_id: PROPERTY, environment: "production" as const, account_id: ACCOUNT_A, request_id: uuid() };
+    const payload = { version: 1 as const, consumer: consumer ?? { cpf: null }, account: { id: ACCOUNT_A, version: 7, paidAt: null, paymentMethod: "pix", paidCents: 1600 },
+      items: [], payments: [{ tPag: "17", amountCents: 1500 }], nfeProcXml: "<nfeProc>synthetic</nfeProc>" };
+    return nfce({ ...identity, consumer_identified: consumer !== null, sealed_payload: sealNfcePayload(payload as never, identity), ...overrides });
+  };
+
+  it("devolve o CPF ou o CNPJ mascarado e o nome, e nunca o documento inteiro", async () => {
+    const company = sealedNote({ cpf: null, cnpj: CNPJ, name: "EMPRESA SINTETICA DE TESTES LTDA" });
+    const person = sealedNote({ cpf: CPF, name: "Hóspede Sintético" });
+    const legacy = sealedNote({ cpf: CPF });
+    const anonymous = sealedNote(null);
+    state.tables.nfce_documents = [company, person, legacy, anonymous];
+    const consumers = await listNfceConsumers([String(company.id), String(person.id).toUpperCase(), String(legacy.id), String(anonymous.id)]);
+    expect(Object.fromEntries(consumers)).toEqual({
+      [String(company.id)]: { kind: "cnpj", documentMasked: "**.444.777/0001-**", name: "EMPRESA SINTETICA DE TESTES LTDA" },
+      [String(person.id)]: { kind: "cpf", documentMasked: "***.444.777-**", name: "Hóspede Sintético" },
+      // nota gravada antes de existir CNPJ e nome: só o CPF
+      [String(legacy.id)]: { kind: "cpf", documentMasked: "***.444.777-**", name: null },
+    });
+    const text = JSON.stringify([...consumers]);
+    expect(text).not.toContain(CPF);
+    expect(text).not.toContain(CNPJ);
+  });
+
+  it("só lê o que foi pedido, da própria pousada, e ignora id fora do formato sem tocar no banco", async () => {
+    const mine = sealedNote({ cpf: CPF, name: "Hóspede Sintético" });
+    const notAsked = sealedNote({ cpf: CPF, name: "Outro Hóspede Sintético" });
+    const foreign = sealedNote({ cpf: CPF, name: "Hóspede de Outra Pousada" }, { property_id: "0d9f1d2c-0000-4000-8000-000000000099" });
+    state.tables.nfce_documents = [mine, notAsked, foreign];
+    expect([...(await listNfceConsumers([String(mine.id), String(foreign.id), String(mine.id)])).keys()]).toEqual([String(mine.id)]);
+    state.reads = [];
+    expect((await listNfceConsumers([])).size).toBe(0);
+    expect((await listNfceConsumers(["1 or 1=1", "", "abc"])).size).toBe(0);
+    expect(state.reads).toHaveLength(0);
+  });
+
+  it("conteúdo que não abre, leitura que falha ou nota sem cliente: fica de fora, sem derrubar nada", async () => {
+    const good = sealedNote({ cpf: null, cnpj: CNPJ });
+    // o conteúdo de uma nota colado em outra conta não abre
+    const tampered: Row = { ...sealedNote({ cpf: CPF, name: "Hóspede Sintético" }), account_id: ACCOUNT_B };
+    const garbage = sealedNote({ cpf: CPF }, { sealed_payload: "sealed" });
+    // marcada como identificada, mas o conteúdo não tem documento válido
+    const empty = sealedNote({ cpf: "123" });
+    state.tables.nfce_documents = [good, tampered, garbage, empty];
+    const consumers = await listNfceConsumers([good, tampered, garbage, empty].map(row => String(row.id)));
+    expect(Object.fromEntries(consumers)).toEqual({ [String(good.id)]: { kind: "cnpj", documentMasked: "**.444.777/0001-**", name: null } });
+    state.failing.add("nfce_documents");
+    expect((await listNfceConsumers([String(good.id)])).size).toBe(0);
+    state.failing.clear();
+    vi.stubEnv("FISCAL_ISSUANCE_KEY_BASE64", "");
+    expect((await listNfceConsumers([String(good.id)])).size).toBe(0);
+    vi.stubEnv("SUPABASE_URL", "");
+    expect((await listNfceConsumers([String(good.id)])).size).toBe(0);
   });
 });

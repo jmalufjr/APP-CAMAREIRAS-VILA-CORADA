@@ -1,6 +1,7 @@
 import {
   isImportedConsumption, lodgingNoteAmount, nfceProductionActive, type ConsumptionRoutingContext, type RoutingCharge,
 } from "./consumption-note-routing";
+import { isValidTaxId } from "./tax-id";
 
 export type InvoiceState = "draft" | "submitting" | "unknown" | "rejected" | "issued" | "cancelled";
 export type InvoiceSummary = { id: string; reservation_external_id: string; status: InvoiceState; revision: number;
@@ -96,16 +97,9 @@ export function parseRecipient(input: unknown): Recipient | null {
     || email.length > 80 || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return null;
   return { document, name, email };
 }
+/** CPF (11 números) ou CNPJ (14 números), sem máscara, com os dígitos verificadores certos. A conta fica em ./tax-id. */
 export function validTaxDocument(value: string) {
-  if (!/^(\d{11}|\d{14})$/.test(value) || /^(\d)\1+$/.test(value)) return false;
-  const digits = [...value].map(Number);
-  const calculate = (length: number) => {
-    const weights = value.length === 11 ? Array.from({length}, (_, i) => length + 1 - i)
-      : Array.from({length}, (_, i) => (length - 1 - i) % 8 + 2);
-    const remainder = digits.slice(0, length).reduce((sum, n, i) => sum + n * weights[i], 0) % 11;
-    return remainder < 2 ? 0 : 11 - remainder;
-  };
-  return calculate(value.length - 2) === digits.at(-2) && calculate(value.length - 1) === digits.at(-1);
+  return typeof value === "string" && /^(\d{11}|\d{14})$/.test(value) && isValidTaxId(value);
 }
 /**
  * totalCents: total da estadia com todo o consumo (confere as notas antigas, de scope "total").

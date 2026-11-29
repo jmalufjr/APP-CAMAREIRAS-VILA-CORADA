@@ -1,18 +1,8 @@
 import "server-only";
+import { isValidCnpj } from "./tax-id";
 
-/** Confere os dois digitos verificadores de um CNPJ com 14 digitos, sem mascara. */
-export function isValidCnpj(value: string): boolean {
-  if (!/^\d{14}$/.test(value) || /^(\d)\1{13}$/.test(value)) return false;
-  const digit = (length: number) => {
-    let sum = 0;
-    for (let index = 0; index < length; index += 1) {
-      sum += Number(value[index]) * (((length - 1 - index) % 8) + 2);
-    }
-    const rest = sum % 11;
-    return rest < 2 ? 0 : 11 - rest;
-  };
-  return digit(12) === Number(value[12]) && digit(13) === Number(value[13]);
-}
+/** Confere os dois digitos verificadores de um CNPJ com 14 digitos, sem mascara. A conta fica em ./tax-id (pura). */
+export { isValidCnpj };
 
 /**
  * CNPJ do emitente. Vem somente da variavel de servidor FISCAL_CNPJ e falha

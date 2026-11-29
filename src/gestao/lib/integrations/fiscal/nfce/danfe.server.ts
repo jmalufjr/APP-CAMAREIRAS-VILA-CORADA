@@ -241,7 +241,11 @@ async function render(data: DanfeNfceData): Promise<Uint8Array> {
 
   // VI. Consumidor
   roll.rule();
-  roll.text(data.consumerCpf ? `CONSUMIDOR - CPF ${cpfText(data.consumerCpf)}` : "CONSUMIDOR NÃO IDENTIFICADO", { font: bold, size: 7.6, align: "center" });
+  // CPF ou CNPJ de quem pediu o documento na nota e, quando informado, o nome logo abaixo.
+  const consumerLine = data.consumerCnpj ? `CONSUMIDOR - CNPJ ${cnpjText(data.consumerCnpj)}`
+    : data.consumerCpf ? `CONSUMIDOR - CPF ${cpfText(data.consumerCpf)}` : "CONSUMIDOR NÃO IDENTIFICADO";
+  roll.text(consumerLine, { font: bold, size: 7.6, align: "center" });
+  if (data.consumerName && (data.consumerCnpj || data.consumerCpf)) roll.text(data.consumerName, { font: normal, size: 7.4, align: "center", maxLines: 2 });
 
   // VII. Identificação e protocolo
   roll.rule();

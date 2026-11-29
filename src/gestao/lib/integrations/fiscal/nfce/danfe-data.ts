@@ -3,6 +3,7 @@ import { isValidAccessKey } from "./access-key";
 import { at, childElements, onlyChild, parseXml, textAt } from "./dom";
 import { nfcePaymentLabel } from "./payments";
 import { NFE_NS, decimalToCents } from "./text";
+import { HOMOLOGATION_RECIPIENT_TEXT } from "./xml";
 
 const fail = (): never => { throw new Error("NFCE_DANFE_INVALID"); };
 
@@ -67,6 +68,10 @@ export const parseDanfeNfce: ParseDanfeNfce = (nfeProcXml, options): DanfeNfceDa
   const protocolInfo = root.localName === "nfeProc" ? at(root, "protNFe/infProt") : null;
   const authorized = !!protocolInfo && textAt(protocolInfo, "chNFe") === accessKey && ["100", "150"].includes(textAt(protocolInfo, "cStat")) && /^\d{15}$/.test(textAt(protocolInfo, "nProt"));
   const consumerCpf = textAt(info, "dest/CPF");
+  const consumerCnpj = textAt(info, "dest/CNPJ");
+  // Em nota de teste o xNome é o texto oficial do ambiente de teste, que não é nome de ninguém.
+  const consumerName = textAt(info, "dest/xNome");
+  const identified = /^\d{11}$/.test(consumerCpf) || /^\d{14}$/.test(consumerCnpj);
   const additionalInfo = textAt(info, "infAdic/infCpl");
 
   return {
@@ -80,6 +85,8 @@ export const parseDanfeNfce: ParseDanfeNfce = (nfeProcXml, options): DanfeNfceDa
     productsCents: cents(textAt(totals, "vProd")), otherCents: cents(textAt(totals, "vOutro"), false), discountCents: cents(textAt(totals, "vDesc"), false),
     totalCents: cents(textAt(totals, "vNF")), payments, changeCents: cents(textAt(payment, "vTroco"), false),
     consumerCpf: /^\d{11}$/.test(consumerCpf) ? consumerCpf : null,
+    consumerCnpj: /^\d{14}$/.test(consumerCnpj) ? consumerCnpj : null,
+    consumerName: identified && consumerName && consumerName !== HOMOLOGATION_RECIPIENT_TEXT ? consumerName : null,
     protocol: authorized ? textAt(protocolInfo, "nProt") : null, authorizedAt: authorized ? textAt(protocolInfo, "dhRecbto") || null : null,
     qrCodeUrl, urlChave, cancelled: options?.cancelled === true, additionalInfo: additionalInfo || null,
   };
