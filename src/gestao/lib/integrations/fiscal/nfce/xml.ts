@@ -1,4 +1,4 @@
-import type { BuildNfceXml, NfceEmitter, NfceItemInput, NfcePaymentInput } from "./types";
+import type { BuildNfceXml, NfceBuildInput, NfceEmitter, NfceItemInput, NfcePaymentInput } from "./types";
 import { buildAccessKey, isAcceptableCNF, randomCNF } from "./access-key";
 import { NFCE_CARD_GROUP_TPAG, NFCE_SUPPORTED_TPAG } from "./payments";
 import { buildQrCodeUrl } from "./qr";
@@ -107,6 +107,32 @@ function paymentXml(payment: NfcePaymentInput): string {
   return `<detPag><tPag>${payment.tPag}</tPag><vPag>${centsToDecimal(payment.amountCents)}</vPag>${card}</detPag>`;
 }
 
+/**
+ * <dest> da NFC-e: o cliente que pediu CPF ou CNPJ na nota. Sem documento, não existe <dest> (nota sem identificação).
+ * Ordem do leiaute NF-e 4.00: CNPJ ou CPF, xNome (opcional), indIEDest. indIEDest=9 = não contribuinte, o único
+ * valor que a NFC-e aceita, também para empresa. Em homologação o nome é sempre o texto oficial do ambiente de teste.
+ */
+function recipientXml(input: Pick<NfceBuildInput, "consumerCpf" | "consumerDocument" | "consumerName">, homologation: boolean): string {
+  const blank = (value: unknown) => value === undefined || value === null || value === "";
+  const cpf = blank(input.consumerCpf) ? null : onlyDigits(input.consumerCpf);
+  if (cpf !== null && !isValidCpf(cpf)) throw new Error("NFCE_CONSUMER_CPF_INVALID");
+  const informed = blank(input.consumerDocument) ? null : onlyDigits(input.consumerDocument);
+  if (informed !== null && !isValidCpf(informed) && !isValidCnpjDigits(informed)) throw new Error("NFCE_CONSUMER_DOCUMENT_INVALID");
+  // Os dois campos juntos só valem quando dizem o mesmo documento: na dúvida de qual usar, nada é montado.
+  if (cpf !== null && informed !== null && cpf !== informed) throw new Error("NFCE_CONSUMER_DOCUMENT_INVALID");
+  const document = informed ?? cpf;
+  let name = "";
+  if (!blank(input.consumerName)) {
+    if (typeof input.consumerName !== "string") throw new Error("NFCE_CONSUMER_NAME_INVALID");
+    name = fiscalText(input.consumerName, 1000);
+    // xNome tem de 2 a 60 caracteres; nome maior é recusado (nunca cortado em silêncio) e nome sem documento não existe no leiaute.
+    if (name.length < 2 || name.length > 60 || document === null) throw new Error("NFCE_CONSUMER_NAME_INVALID");
+  }
+  if (document === null) return "";
+  const xNome = homologation ? HOMOLOGATION_RECIPIENT_TEXT : name;
+  return `<dest>${document.length === 14 ? `<CNPJ>${document}</CNPJ>` : `<CPF>${document}</CPF>`}${xNome ? tag("xNome", xNome) : ""}<indIEDest>9</indIEDest></dest>`;
+}
+
 function additionalInfoXml(value: string | null | undefined): string {
   if (value === undefined || value === null || value === "") return "";
   const text = fiscalText(value, 500);
@@ -125,6 +151,7 @@ export function assertUrlChave(urlChave: string): string {
 /**
  * <NFe> modelo 65, NF-e 4.00, ainda sem infNFeSupl e sem assinatura, numa linha só.
  * A ordem das tags é a do leiaute (e a do XML autorizado em homologação): ide, emit, dest?, det+, total, transp, pag, infAdic?.
+ * dest só existe quando o cliente pediu CPF ou CNPJ na nota (ver recipientXml); sem documento, o XML não muda em nada.
  * vProd de cada item = arredondamento de qCom x vUnCom; vNF = soma de vProd + soma de vOutro; a soma dos pagamentos tem de ser vNF.
  */
 export const buildNfceXml: BuildNfceXml = input => {
@@ -145,10 +172,7 @@ export const buildNfceXml: BuildNfceXml = input => {
   // Falha cedo se a configuração do QR Code não serve: o texto em si só entra depois da assinatura (appendSupplement).
   buildQrCodeUrl({ accessKey, environment: input.environment, qr: input.qr });
 
-  const consumerCpf = input.consumerCpf === undefined || input.consumerCpf === null || input.consumerCpf === "" ? null : onlyDigits(input.consumerCpf);
-  if (consumerCpf !== null && !isValidCpf(consumerCpf)) throw new Error("NFCE_CONSUMER_CPF_INVALID");
-  // indIEDest=9: consumidor final não contribuinte. Em homologação o nome é o texto oficial; em produção só o CPF.
-  const dest = consumerCpf ? `<dest><CPF>${consumerCpf}</CPF>${homologation ? tag("xNome", HOMOLOGATION_RECIPIENT_TEXT) : ""}<indIEDest>9</indIEDest></dest>` : "";
+  const dest = recipientXml(input, homologation);
 
   const items = input.items.map((item, index) => itemXml(item, index, homologation));
   const productsCents = items.reduce((sum, item) => sum + item.totalCents, 0);

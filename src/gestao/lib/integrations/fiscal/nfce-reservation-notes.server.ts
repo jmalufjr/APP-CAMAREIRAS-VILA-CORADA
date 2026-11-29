@@ -13,6 +13,7 @@ import {
 } from "./invoice";
 import { getInvoiceEditor, issuanceConfigured, listInvoices } from "./invoice.server";
 import { nfceIssuanceEnabled, nfceIssuanceEnvironment } from "./nfce-config.server";
+import type { NfceConsumerView } from "./nfce-consumer";
 import { formatBrl } from "./nfce-items";
 import { nfceErrorMessage } from "./nfce-errors";
 import { nfceIssuanceReadiness, previewNfce } from "./nfce-issuance.server";
@@ -21,7 +22,7 @@ import {
   nfceRejectionCheckPending, testNoteSignal,
   type NfceBlock, type NfceDocumentSummary, type NfceEnvironment, type NfceIssuePreview, type NoteState,
 } from "./notes-contract";
-import { listNfceDocuments, nfceReadEnvironment } from "./notes-read.server";
+import { listNfceConsumers, listNfceDocuments, nfceReadEnvironment } from "./notes-read.server";
 
 /**
  * Resumo completo das notas de UMA reserva, para o painel "Notas fiscais" do detalhe da reserva:
@@ -95,8 +96,18 @@ export type ConsumptionAccountCard = {
   /** Prévia ao vivo; null quando não foi possível ler a conta agora (ver previewError). */
   preview: NfceIssuePreview | null;
   previewError: { code: string; message: string } | null;
-  /** Nota em vigor (ou a última tentativa) desta conta no ambiente configurado. Em teste, document.state é "test". */
+  /**
+   * Nota em vigor (ou a última tentativa) desta conta no ambiente configurado. Em teste, document.state é "test".
+   * Nota emitida traz document.protocol (protocolo de autorização) e document.issuedAt (data e hora da autorização).
+   */
   document: NfceDocumentSummary | null;
+  /**
+   * Cliente identificado na nota de `document`: CPF ou CNPJ MASCARADO ("***.456.789-**", "**.345.678/0001-**") e o
+   * nome informado na emissão (null quando a nota saiu só com o documento). O documento inteiro nunca vem para a tela.
+   * null = nota sem identificação do cliente, conta sem nota, ou não foi possível ler agora
+   * (document.consumerIdentified continua dizendo se a nota tem cliente).
+   */
+  consumer: NfceConsumerView | null;
   /** Todas as tentativas desta conta no ambiente configurado, da mais recente para a mais antiga. */
   history: NfceDocumentSummary[];
   /** "Taxa de serviço (fora da nota): R$ x", para o valor da nota não parecer erro. */
@@ -312,7 +323,7 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
       accountId, suiteLabel: preview?.suiteLabel ?? null, state, stateLabel: NOTE_STATE_LABELS[state],
       // Em produção a marca de nota de teste não chega ao painel da reserva (regra única: testNoteSignal).
       route: real.route, routeReason: real.reason, routeMessage, routeWarning, hasTestNote: testNoteSignal(real.hasTestNote, nfceProduction),
-      preview, previewError, document, history,
+      preview, previewError, document, consumer: null, history,
       serviceFeeNote: preview ? serviceFeeNote(preview) : null,
       actions: {
         issue: preview?.canIssue === true,
@@ -329,6 +340,14 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
     return { card, counted: real.state !== null, unread };
   });
   const accounts = evaluated.map(item => item.card);
+  // Cliente (documento mascarado e nome) das notas que têm cliente. Melhor esforço: sem a leitura, o cartão só não mostra.
+  const identified = accounts.flatMap(account => account.document?.consumerIdentified === true ? [account.document.id] : []);
+  if (identified.length) {
+    try {
+      const consumers = await listNfceConsumers(identified);
+      for (const account of accounts) if (account.document) account.consumer = consumers.get(account.document.id.toLowerCase()) ?? null;
+    } catch { /* o painel não depende disto */ }
+  }
   const available = bills.state === "ready" && charges.state === "connected" && documentsAvailable;
   // O estado da reserva só olha as contas que contam, como os selos: é o que a lista, o mapa e o topo mostram.
   const counted = evaluated.filter(item => item.counted).map(item => item.card.state);

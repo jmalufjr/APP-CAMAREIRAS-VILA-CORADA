@@ -15,6 +15,9 @@ const state = vi.hoisted(() => ({
   previews: new Map<string, Record<string, unknown> | Error>(),
   previewCalls: [] as string[],
   documentFilters: [] as { environment?: string }[],
+  consumers: new Map<string, Record<string, unknown>>(),
+  consumersError: null as Error | null,
+  consumerCalls: [] as string[][],
 }));
 
 vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server", () => ({ getStaysHospitalitySnapshot: async () => state.snapshot }));
@@ -29,7 +32,9 @@ vi.mock("./nfce-issuance.server", () => ({
   nfceIssuanceReadiness: () => ({ enabled: true, environment: "production", ready: true, problems: [] }) }));
 vi.mock("./notes-read.server", () => ({
   nfceReadEnvironment: () => process.env.FISCAL_NFCE_ENVIRONMENT === "homologation" ? "homologation" : "production",
-  listNfceDocuments: async (filter: { environment?: string }) => { state.documentFilters.push(filter); return state.documents; } }));
+  listNfceDocuments: async (filter: { environment?: string }) => { state.documentFilters.push(filter); return state.documents; },
+  // Cliente das notas (documento mascarado e nome): a leitura de verdade é testada em notes-read.server.test.ts.
+  listNfceConsumers: async (ids: string[]) => { state.consumerCalls.push([...ids]); if (state.consumersError) throw state.consumersError; return state.consumers; } }));
 
 import { NfceError } from "./nfce-errors";
 import { ReservationNotesError, accountBlocks, getReservationNotesPanel, reservationNotesErrorMessage } from "./nfce-reservation-notes.server";
@@ -60,6 +65,7 @@ beforeEach(() => {
   state.previews = new Map<string, Record<string, unknown> | Error>([[PAID, preview(PAID)],
     [OPEN, preview(OPEN, { accountStatus: "open", canIssue: false, blocks: [{ code: "ACCOUNT_NOT_PAID", message: "A conta ainda está aberta. A nota só sai depois do pagamento." }] })]]);
   state.previewCalls = []; state.documentFilters = []; state.editorError = "SOURCE_UNAVAILABLE";
+  state.consumers = new Map(); state.consumersError = null; state.consumerCalls = [];
   vi.stubEnv("FISCAL_NFCE_START_DATE", "");
   // Nota de consumo ligada em produção: é a situação em que o consumo do aplicativo sai em nota de consumo.
   vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED", "true");
@@ -402,5 +408,47 @@ describe("reservation notes panel (lodging note + each consumption account)", ()
     await expect(getReservationNotesPanel("../etc")).rejects.toMatchObject({ code: "INVALID_INPUT" });
     expect(reservationNotesErrorMessage(new ReservationNotesError("RESERVATION_NOT_FOUND"))).toEqual({ code: "RESERVATION_NOT_FOUND", message: "Reserva não encontrada.", status: 404 });
     expect(reservationNotesErrorMessage(new Error("boom"))).toMatchObject({ code: "SOURCE_UNAVAILABLE", status: 503 });
+  });
+});
+
+describe("painel da reserva: o cliente da nota de consumo (documento mascarado e nome)", () => {
+  const consumerOf = async () => (await getReservationNotesPanel("QA01")).consumption.accounts.map(account => [account.accountId, account.consumer]);
+
+  it("nota emitida com cliente: o cartão traz o documento mascarado, o nome, o protocolo e a data de autorização", async () => {
+    const issued = document(PAID, "issued", { id: "D0000000-0000-4000-8000-00000000000A", consumerIdentified: true, protocol: "124260000012345", issuedAt: "2026-11-28T17:30:00Z" });
+    state.documents = { available: true, documents: [issued] };
+    state.previews.set(PAID, preview(PAID, { canIssue: false, existing: issued, blocks: [{ code: "ALREADY_ISSUED", message: "Esta conta já tem a nota de consumo nº 5 emitida." }] }));
+    state.consumers = new Map([["d0000000-0000-4000-8000-00000000000a", { kind: "cnpj", documentMasked: "**.444.777/0001-**", name: "EMPRESA SINTETICA DE TESTES LTDA" }]]);
+    const panel = await getReservationNotesPanel("QA01");
+    const [paid, open] = panel.consumption.accounts;
+    expect(paid).toMatchObject({ state: "issued", consumer: { kind: "cnpj", documentMasked: "**.444.777/0001-**", name: "EMPRESA SINTETICA DE TESTES LTDA" },
+      document: { status: "issued", consumerIdentified: true, protocol: "124260000012345", issuedAt: "2026-11-28T17:30:00Z" } });
+    // conta sem nota não tem cliente
+    expect(open.consumer).toBeNull();
+    // só as notas com cliente são abertas, pelo id da nota
+    expect(state.consumerCalls).toEqual([["D0000000-0000-4000-8000-00000000000A"]]);
+  });
+
+  it("nota sem cliente, ou reserva sem nota nenhuma: consumer = null e o conteúdo cifrado nem é lido", async () => {
+    expect(await consumerOf()).toEqual([[PAID, null], [OPEN, null]]);
+    const issued = document(PAID, "issued", { consumerIdentified: false });
+    state.documents = { available: true, documents: [issued] };
+    state.previews.set(PAID, preview(PAID, { canIssue: false, existing: issued }));
+    expect(await consumerOf()).toEqual([[PAID, null], [OPEN, null]]);
+    expect(state.consumerCalls).toEqual([]);
+  });
+
+  it("se a leitura do cliente falhar, o painel continua inteiro, só sem o cliente", async () => {
+    const issued = document(PAID, "issued", { consumerIdentified: true });
+    state.documents = { available: true, documents: [issued] };
+    state.previews.set(PAID, preview(PAID, { canIssue: false, existing: issued }));
+    state.consumersError = new Error("FISCAL_KEY_MISSING senha=sintetica");
+    const panel = await getReservationNotesPanel("QA01");
+    expect(panel.consumption.accounts[0]).toMatchObject({ state: "issued", consumer: null, document: { status: "issued", consumerIdentified: true },
+      actions: { issue: false, query: true, cancel: true, download: true } });
+    expect(JSON.stringify(panel)).not.toContain("FISCAL_KEY_MISSING");
+    // leitura que não achou a nota (mapa vazio) também vira null
+    state.consumersError = null; state.consumers = new Map();
+    expect((await getReservationNotesPanel("QA01")).consumption.accounts[0].consumer).toBeNull();
   });
 });

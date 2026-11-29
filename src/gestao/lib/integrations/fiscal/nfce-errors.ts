@@ -13,7 +13,7 @@ export type NfceErrorCode =
 
 export const NFCE_ERROR_MESSAGES: Record<NfceErrorCode, string> = {
   INVALID_INPUT: "Pedido inválido. Atualize a página e tente de novo.",
-  CONSUMER_INVALID: "Confira o CPF do consumidor, ou deixe o campo em branco.",
+  CONSUMER_INVALID: "Confira o CPF ou CNPJ do cliente, ou deixe o campo em branco.",
   ISSUANCE_DISABLED: "A emissão de notas de consumo ainda não foi ligada no servidor. Nada foi enviado.",
   CONFIGURATION_MISSING: "Falta configurar a emissão de notas de consumo no servidor. Nada foi enviado.",
   CERTIFICATE_MISSING: "O certificado digital da empresa não está disponível no servidor. Nada foi enviado.",

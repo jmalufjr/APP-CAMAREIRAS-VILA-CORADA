@@ -9,6 +9,7 @@ import { lodgingInvoiceDiffers, type InvoiceSummary } from "./invoice";
 import { listInvoices } from "./invoice.server";
 import { decryptAdnOriginal } from "./adn-payload.server";
 import { nfceIssuanceEnvironment } from "./nfce-config.server";
+import { nfceConsumerView, type NfceConsumerView } from "./nfce-consumer";
 import { unsealNfcePayload } from "./nfce/sealed-payload.server";
 import type { NfceSealedPayload } from "./nfce/types";
 import {
@@ -25,6 +26,8 @@ import {
 /**
  * LEITURAS das notas fiscais da área. Nada aqui escreve, chama a SEFAZ ou abre conteúdo cifrado, com duas
  * exceções marcadas no nome: getNfceDocumentPayload e getDfeDocumentXml (uso interno de rota, nunca de lista).
+ * listNfceConsumers e listAcceptedTestQrVersions abrem o conteúdo só para tirar um dado pequeno (o cliente mascarado,
+ * a versão do QR Code); o conteúdo em si nunca sai delas.
  * Falha de leitura nunca vira "não existe": as listas devolvem available=false e os "get" lançam FISCAL_UNAVAILABLE.
  */
 
@@ -339,6 +342,34 @@ export async function getNfceDocumentPayload(id: string): Promise<{ document: Nf
   const row = data as NfceDocumentRowWithPayload;
   if (row.property_id !== property) throw new Error("FISCAL_SCOPE_INVALID");
   return { document: nfceDocumentFromRow(row), payload: unsealNfcePayload(row) };
+}
+
+/** Quantas notas, no máximo, têm o conteúdo aberto de uma vez para ler o cliente. */
+const CONSUMER_READ_LIMIT = 50;
+/**
+ * Cliente das notas de consumo pedidas (CPF ou CNPJ MASCARADO e o nome), lido do conteúdo cifrado, para o cartão da
+ * nota. Abre o conteúdo só para ler isso: o documento inteiro nunca sai daqui e nada vai para log. Só as notas
+ * marcadas com cliente identificado são abertas. Nota sem cliente, que não abre ou que não pôde ser lida agora fica
+ * fora do mapa (o cartão segue sem o cliente; a leitura nunca derruba o painel).
+ */
+export async function listNfceConsumers(ids: readonly string[]): Promise<Map<string, NfceConsumerView>> {
+  const consumers = new Map<string, NfceConsumerView>();
+  const wanted = [...new Set(ids.filter(id => typeof id === "string" && UUID.test(id)).map(id => id.toLowerCase()))].slice(0, CONSUMER_READ_LIMIT);
+  if (!wanted.length) return consumers;
+  try {
+    const { db, property } = await context();
+    const { data, error } = await db.from("nfce_documents").select("id,property_id,environment,account_id,request_id,sealed_payload")
+      .eq("property_id", property).eq("consumer_identified", true).in("id", wanted);
+    if (error || !Array.isArray(data)) return consumers;
+    for (const row of data as Pick<NfceDocumentRowWithPayload, "id" | "property_id" | "environment" | "account_id" | "request_id" | "sealed_payload">[]) {
+      if (row.property_id !== property) continue;
+      try {
+        const view = nfceConsumerView(unsealNfcePayload(row).consumer);
+        if (view) consumers.set(String(row.id).toLowerCase(), view);
+      } catch { continue; }
+    }
+  } catch { /* sem a leitura, o cartão só não mostra o cliente */ }
+  return consumers;
 }
 
 /** Quantas notas de teste aceitas são abertas para ler a versão do QR Code. */
