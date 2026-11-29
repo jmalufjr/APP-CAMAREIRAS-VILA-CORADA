@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -41,14 +41,26 @@ describe("seções da área fiscal", () => {
     expect(fiscalSectionHref("health")).toBe("/gestao/fiscal/situacao");
   });
 
-  it("a barra mostra as seis seções e marca só a atual", () => {
+  it("o seletor do celular mostra as seis seções e marca só a atual, pelo endereço", () => {
     navigation.pathname = "/gestao/fiscal/recebidas";
     const html = renderToStaticMarkup(<FiscalSectionNav />);
-    for (const section of fiscalSections) expect(html).toContain(`>${section.label}</strong>`);
+    for (const section of fiscalSections) expect(html).toContain(`>${section.label}</a>`);
     expect(html.match(/aria-current="page"/g)).toHaveLength(1);
     expect(html).toMatch(/<a [^>]*aria-current="page"[^>]*href="\/gestao\/fiscal\/recebidas"/);
-    // Nada de sigla técnica na barra principal.
+    // Nada de sigla técnica no seletor.
     expect(html).not.toMatch(/SIEG|ADN|NSU|SEFIN/);
+  });
+
+  it("o menu de seis cartões numerados saiu: sem número, sem frase por seção, e a folha dele não existe mais", () => {
+    navigation.pathname = "/gestao/fiscal";
+    const html = renderToStaticMarkup(<FiscalSectionNav />);
+    expect(html).not.toMatch(/>0[1-6]</);
+    expect(html).not.toContain("<strong>");
+    for (const section of fiscalSections) expect(html).not.toContain(section.detail);
+    expect(existsSync(path.resolve(__dirname, "fiscal-layout.module.css"))).toBe(false);
+    // No computador ele não é desenhado: a única regra fora de @media é display: none (ver _ui/kit.test.tsx).
+    const css = readFileSync(path.resolve(__dirname, "_ui", "fiscal-kit.module.css"), "utf8");
+    expect(css.split("@media")[0]).toMatch(/\.switcher \{ display: none; \}/);
   });
 });
 
