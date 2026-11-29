@@ -14,6 +14,7 @@ import type { CatalogLine } from "./product-links";
 import { CatalogCodes, ProductLinksPanel } from "./product-links-panel";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 export const metadata: Metadata = { title: "Produtos na nota · Vila Corada" };
 
 export default async function FiscalProductsPage() {

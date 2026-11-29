@@ -15,7 +15,7 @@ const catalog = [
 ];
 const product = (overrides: Partial<RealProduct>): RealProduct => ({
   category: "minibar", productId: "00000000-0000-4000-8000-0000000000a1", name: "Água sem gás", active: true, priceCents: 600,
-  link: null, suggestedRow: null, suggestedExact: null, ...overrides,
+  link: null, revision: 0, routeState: null, suggestedRow: null, suggestedExact: null, ...overrides,
 });
 
 describe("sugestão de linha da planilha pelo nome", () => {
@@ -86,10 +86,37 @@ describe("leitura da resposta da rota de vínculos", () => {
     ] });
     expect(parsed?.catalogVersion).toBe("2026-11-08");
     expect(parsed?.products).toEqual([
-      { category: "minibar", productId: "a1", name: "Água sem gás", active: true, priceCents: 600, suggestedRow: 7, suggestedExact: true,
+      { category: "minibar", productId: "a1", name: "Água sem gás", active: true, priceCents: 600, suggestedRow: 7, suggestedExact: true, revision: 2, routeState: null,
         link: { catalogSourceRow: 7, catalogVersion: "2026-11-08", status: "approved", revision: 2, actor: "Pessoa Teste", updatedAt: "2026-11-20T12:00:00Z" } },
-      { category: "pool_bar", productId: "b1", name: "Caipirinha", active: null, priceCents: null, link: null, suggestedRow: null, suggestedExact: null },
+      { category: "pool_bar", productId: "b1", name: "Caipirinha", active: null, priceCents: null, link: null, revision: 0, routeState: null, suggestedRow: null, suggestedExact: null },
     ]);
+  });
+
+  it("lê o formato da rota de vínculos: revisão na linha do produto, situação e sugestão com match", () => {
+    const parsed = normalizeProductLinks({ ok: true, catalogVersion: "2026-11-08", orphans: [], catalog: [], summary: {}, products: [
+      // vínculo em vigor: a revisão vem na linha, não dentro de "link"
+      { category: "minibar", categoryLabel: "Frigobar", productId: "a1", name: "Água sem gás", priceCents: 600, active: true, group: null, revision: 3,
+        state: "ready", stateLabel: "Pronto para a nota", stateMessage: null, suggestion: null,
+        link: { catalogSourceRow: 7, catalogVersion: "2026-11-08", catalogDescription: "Água sem gás", approvedBy: "Pessoa Teste", approvedAt: "2026-11-20T12:00:00Z", note: null } },
+      // vínculo removido: sem "link", mas a revisão continua para a próxima gravação
+      { category: "minibar", categoryLabel: "Frigobar", productId: "a2", name: "Refrigerante lata", priceCents: 800, active: true, group: null, revision: 4,
+        state: "unlinked", stateLabel: "Sem vínculo", stateMessage: "Escolha o item.", link: null,
+        suggestion: { sourceRow: 9, description: "Refrigerante lata", match: "exact", state: "ready" } },
+      { category: "pool_bar", categoryLabel: "Bar da piscina", productId: "b1", name: "Caipirinha limão", priceCents: 2800, active: true, group: "Bebidas", revision: 0,
+        state: "unlinked", stateLabel: "Sem vínculo", stateMessage: "Escolha o item.", link: null,
+        suggestion: { sourceRow: 21, description: "Caipirinha de limão", match: "similar", state: "ready" } },
+      // vínculo feito numa versão antiga da planilha
+      { category: "minibar", categoryLabel: "Frigobar", productId: "a3", name: "Água com gás", priceCents: 600, active: true, group: null, revision: 2,
+        state: "needs_relink", stateLabel: "Refazer o vínculo", stateMessage: "O vínculo ficou desatualizado.", suggestion: null,
+        link: { catalogSourceRow: 8, catalogVersion: "2025-01-01", catalogDescription: null, approvedBy: "Pessoa Teste", approvedAt: "2026-01-20T12:00:00Z", note: null } },
+    ] });
+    expect(parsed?.products.map(item => [item.productId, item.revision, item.routeState, item.suggestedRow, item.suggestedExact])).toEqual([
+      ["a1", 3, "ready", null, null], ["a2", 4, "unlinked", 9, true], ["b1", 0, "unlinked", 21, false], ["a3", 2, "needs_relink", null, null],
+    ]);
+    expect(parsed?.products[0].link).toMatchObject({ catalogSourceRow: 7, status: "approved", actor: "Pessoa Teste", updatedAt: "2026-11-20T12:00:00Z" });
+    const views = parsed!.products.map(item => describeProduct(item, catalog));
+    expect(views.map(view => view.state)).toEqual(["approved", "suggested", "suggested", "stale"]);
+    expect(exactMatches(views).map(view => view.product.productId)).toEqual(["a2"]);
   });
 
   it("aceita snake_case com os campos do vínculo na própria linha", () => {

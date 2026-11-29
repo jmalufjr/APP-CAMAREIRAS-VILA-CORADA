@@ -66,8 +66,8 @@ export function ProductLinksPanel({ catalog, catalogVersion, canWrite }: { catal
     const { product } = view;
     return callFiscalApi(ROUTE, { method: "POST", body: action === "approve"
       ? { action, category: product.category, productId: product.productId, catalogSourceRow: sourceRow, catalogVersion,
-          productName: product.name, expectedRevision: product.link?.revision ?? 0 }
-      : { action, category: product.category, productId: product.productId, expectedRevision: product.link?.revision ?? 0 } });
+          productName: product.name, expectedRevision: product.revision }
+      : { action, category: product.category, productId: product.productId, expectedRevision: product.revision } });
   }
 
   async function runOne(view: ProductView, action: "approve" | "remove", sourceRow?: number) {
@@ -130,6 +130,7 @@ export function ProductLinksPanel({ catalog, catalogVersion, canWrite }: { catal
         <span>{chosenLine ? "Nova linha escolhida" : linked ? "Linha confirmada" : line ? (view.exact ? "Sugestão · nome igual" : "Sugestão · nome parecido") : "Sem sugestão"}</span>
         {(chosenLine ?? line) ? <><strong>{(chosenLine ?? line)!.description}</strong><CatalogCodes line={(chosenLine ?? line)!} /></>
           : <strong>{view.state === "stale" ? "A linha confirmada não existe mais na planilha. Escolha outra." : "Escolha a linha da planilha ao lado."}</strong>}
+        {view.state === "stale" && line ? <span className={styles.pill} data-tone="danger">A planilha mudou depois desta confirmação: escolha a linha de novo</span> : null}
         {(chosenLine ?? line)?.pending ? <span className={styles.pill} data-tone="danger">Aguardando a contabilidade: bloqueia a nota</span> : null}
       </div>
       <div className={styles.productActions}>

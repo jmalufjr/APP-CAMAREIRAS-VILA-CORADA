@@ -43,13 +43,14 @@ async function SelectedInvoice({ reference }: { reference: string }) {
     <div className={styles.panelHeader}>
       <div><span className={styles.kicker}>Nota de hospedagem</span><h2>Reserva {reference}</h2>
         <p className={styles.hint}>Estadia de {calendarDay(current.reservation.checkInDate)} a {calendarDay(current.reservation.checkOutDate)}</p></div>
-      <Link className={styles.secondary} href={gestaoPath(`/reservas/${encodeURIComponent(reference)}#notas-fiscais`)}>Abrir a reserva</Link>
+      <Link className={styles.secondary} href={gestaoPath(`/reservas/${encodeURIComponent(reference)}#notas`)}>Abrir a reserva</Link>
     </div>
     <dl className={styles.composition}>
       <div><dt>Hospedagem</dt><dd>{money(current.financial.split.lodgingCents)}</dd></div>
       <div><dt>Extras</dt><dd>{money(current.financial.summary.extrasCents)}</dd></div>
-      <div><dt>Consumo da reserva</dt><dd>{money(current.financial.summary.consumptionCents)}</dd></div>
-      <div><dt>Total da estadia</dt><dd>{money(current.financial.summary.totalCents)}</dd></div>
+      <div><dt>Consumo lançado à mão</dt><dd>{money(Math.max(0, current.financial.summary.consumptionCents - current.importedConsumptionCents))}</dd></div>
+      <div><dt>Valor desta nota</dt><dd>{money(current.amountCents)}</dd></div>
+      {current.importedConsumptionCents > 0 ? <div><dt>Consumo do aplicativo (fora desta nota)</dt><dd>{money(current.importedConsumptionCents)}</dd></div> : null}
     </dl>
     <p className={styles.hint}>O consumo do bar e do frigobar lançado pelo aplicativo sai em nota própria (nota de consumo), emitida na página da reserva. A comissão do canal de venda não é descontada do valor da nota.</p>
     {invoice?.status === "draft" && <p className={styles.success} role="status">Dados salvos. Confira abaixo e autorize somente quando estiver tudo certo.</p>}
@@ -175,7 +176,7 @@ export default async function FiscalIssuancePage({ searchParams }: { searchParam
           const importedConsumption = reservationCharges.filter(charge => charge.status === "active" && charge.kind === "consumption" && charge.source === "consumption_api")
             .reduce((sum, charge) => sum + charge.amountCents, 0);
           const pending = row.need.lodging || row.need.consumption;
-          const reservationHref = gestaoPath(`/reservas/${encodeURIComponent(reservation.reference)}#notas-fiscais`);
+          const reservationHref = gestaoPath(`/reservas/${encodeURIComponent(reservation.reference)}#notas`);
           return <tr key={reservation.externalId}>
             <td data-label="Reserva"><div><strong>{guestName(row)}</strong><small>Reserva {reservation.reference}</small></div></td>
             <td data-label="Estadia"><div>{calendarDay(reservation.checkInDate)} a {calendarDay(reservation.checkOutDate)}<small>{missingSentence(row.need)}</small></div></td>

@@ -47,7 +47,7 @@ export function InvoiceForm(props: Props) {
     {props.status==="draft" && <div className={styles.approval}>
       <strong>Autorizar emissão em produção</strong>
       <label><input type="checkbox" checked={notIssuedElsewhere} onChange={e=>setNotIssuedElsewhere(e.target.checked)} disabled={busy||!props.canWrite}/>Confirmei que não existe outra nota ativa para esta estadia, no portal ou em outro sistema.</label>
-      <label><input type="checkbox" checked={authorized} onChange={e=>setAuthorized(e.target.checked)} disabled={busy||!props.canWrite}/>Conferi o tomador e o total da estadia e autorizo a emissão desta NFS-e, com validade fiscal.</label>
+      <label><input type="checkbox" checked={authorized} onChange={e=>setAuthorized(e.target.checked)} disabled={busy||!props.canWrite}/>Conferi o tomador e o valor da nota e autorizo a emissão desta NFS-e, com validade fiscal.</label>
       <div><button type="button" className={styles.button} disabled={busy||!props.canWrite||!props.eligible||!props.configured||props.changed||dirty||!authorized||!notIssuedElsewhere} onClick={()=>action("authorize")}>{busy ? "Consultando a emissão…" : "Autorizar e emitir NFS-e"}</button></div>
       {dirty && <p className={styles.hint}>Salve as alterações do tomador antes de autorizar.</p>}
     </div>}

@@ -100,6 +100,9 @@ export function consumptionProbeLine(data: unknown): CollectionLine {
   if (state === "online") return { label, tone: "ok", text: "Serviço da SEFAZ no ar." };
   if (state === "paused") return { label, tone: "warn", text: "A SEFAZ avisou que o serviço está parado por um momento. Tente mais tarde." };
   if (state === "offline") return { label, tone: "bad", text: "A SEFAZ avisou que o serviço está fora do ar, sem previsão." };
-  if (state === "unconfigured") return { label, tone: "warn", text: "A nota de consumo ainda não está configurada neste servidor." };
-  return { label, tone: "warn", text: "A SEFAZ não respondeu agora. Tente de novo em alguns minutos." };
+  // O motivo vem pronto, em frase, de quem fez a sonda (ex.: certificado vencido, ou este servidor não reconheceu
+  // o certificado de segurança da SEFAZ). Sem ele não dá para saber o que corrigir.
+  const reason = typeof body.message === "string" && body.message.trim() && body.message.length <= 300 ? ` Motivo: ${body.message.trim()}` : "";
+  if (state === "unconfigured") return { label, tone: "warn", text: `A nota de consumo ainda não está configurada neste servidor.${reason}` };
+  return { label, tone: "warn", text: `A SEFAZ não respondeu agora. Tente de novo em alguns minutos.${reason}` };
 }

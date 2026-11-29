@@ -101,11 +101,11 @@ describe("reservation notes panel (lodging note + each consumption account)", ()
 
   it("describes the lodging note: sent amount, old notes that carried consumption, recipient and what blocks it", async () => {
     state.editor = editor({ id: "inv-1", status: "issued", revision: 3, amount_cents: 117600, number: "42", scope: "total" },
-      { recipient: { document: "52998224725", name: "Tomador Sintético", email: "" } });
+      { recipient: { document: "52998224725", name: "Tomador Sintético", email: "tomador@example.test" } });
     let panel = await getReservationNotesPanel("QA01");
     // nota antiga (scope total): já levou o consumo junto, então não há consumo "de fora"
     expect(panel.lodging).toMatchObject({ state: "issued", amountCents: 117600, consumptionOutsideCents: 0, invoice: { number: "42", scope: "total", amountCents: 117600 },
-      recipient: { name: "Tomador Sintético", document: "52998224725" }, pdfHref: "/gestao/api/reservations/invoices/inv-1/pdf", blocks: [] });
+      recipient: { name: "Tomador Sintético", document: "52998224725", email: "tomador@example.test" }, pdfHref: "/gestao/api/reservations/invoices/inv-1/pdf", blocks: [] });
     state.lodgingEnabled = false;
     state.editor = editor({ id: "inv-1", status: "draft", revision: 1, amount_cents: 110000, number: null, scope: "lodging_only" }, { changed: true,
       current: { reservation: { externalId: "stays-synthetic", checkOutDate: "2099-01-01", checkOutTime: null }, amountCents: 111000, importedConsumptionCents: 7600, scope: "lodging_only" } });

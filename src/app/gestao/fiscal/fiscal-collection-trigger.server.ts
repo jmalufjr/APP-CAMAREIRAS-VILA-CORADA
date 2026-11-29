@@ -1,6 +1,6 @@
 import "server-only";
 import { after } from "next/server";
-import { maybeTriggerFiscalCollection } from "@/gestao/lib/integrations/fiscal/dfe/trigger.server";
+import { maybeTriggerFiscalCollection } from "@/gestao/lib/integrations/fiscal/dfe/fiscal-collection.server";
 
 /**
  * Atualização oportunista: ao abrir uma página fiscal, pede a coleta de documentos da SEFAZ depois que a

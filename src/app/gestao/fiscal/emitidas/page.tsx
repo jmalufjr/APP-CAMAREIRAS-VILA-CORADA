@@ -45,7 +45,7 @@ async function loadConsumptionNotes(period: { from: string | null; to: string | 
 }
 
 function NoteRow({ row, canWrite }: { row: IssuedNoteRow; canWrite: boolean }) {
-  const reservationHref = row.reservationReference ? gestaoPath(`/reservas/${encodeURIComponent(row.reservationReference)}#notas-fiscais`) : null;
+  const reservationHref = row.reservationReference ? gestaoPath(`/reservas/${encodeURIComponent(row.reservationReference)}#notas`) : null;
   return <tr className={row.state === "cancelled" ? styles.rowMuted : undefined}>
     <td data-label="Tipo"><div><span className={styles.kind} data-kind={row.kind}>{ISSUED_KIND_CODES[row.kind]}</span><small>{ISSUED_KIND_LABELS[row.kind]}</small></div></td>
     <td data-label="Número"><div><strong className={styles.numeric}>{row.number ?? "—"}</strong>{row.series !== null ? <small>Série {row.series}</small> : null}</div></td>

@@ -40,6 +40,13 @@ export type RealProduct = {
   active: boolean | null;
   priceCents: number | null;
   link: ProductLink | null;
+  /**
+   * Revisão do vínculo para a próxima gravação (0 = nunca vinculado). A rota manda na linha do produto, e ela
+   * continua valendo depois de um vínculo removido; por isso não pode ser lida só de dentro de "link".
+   */
+  revision: number;
+  /** Situação calculada pela rota (ready, pending_accountant, needs_relink, unlinked), quando ela informa. */
+  routeState: "ready" | "pending_accountant" | "needs_relink" | "unlinked" | null;
   /** Sugestão enviada pela rota, quando houver. */
   suggestedRow: number | null;
   suggestedExact: boolean | null;
@@ -106,14 +113,20 @@ export function normalizeProductLinks(body: unknown): { products: RealProduct[];
     seen.add(key);
     const suggestion = pick(item, "suggestion", "sugestao", "suggested");
     const active = pick(item, "active", "isActive", "is_active");
+    const link = readLink(item);
+    const state = pick(item, "state");
     products.push({
       category: kind, productId, name: name.slice(0, 200),
       active: typeof active === "boolean" ? active : null,
       priceCents: integer(pick(item, "priceCents", "price_cents")),
-      link: readLink(item),
+      link,
+      revision: integer(pick(item, "revision")) ?? link?.revision ?? 0,
+      routeState: state === "ready" || state === "pending_accountant" || state === "needs_relink" || state === "unlinked" ? state : null,
       suggestedRow: isObject(suggestion) ? integer(pick(suggestion, "sourceRow", "catalogSourceRow", "catalog_source_row"))
         : integer(suggestion) ?? integer(pick(item, "suggestedSourceRow", "suggested_source_row")),
-      suggestedExact: isObject(suggestion) && typeof suggestion.exact === "boolean" ? suggestion.exact : null,
+      // A rota manda match "exact" | "similar"; "exact" (booleano) é o formato antigo, ainda aceito.
+      suggestedExact: !isObject(suggestion) ? null : typeof suggestion.exact === "boolean" ? suggestion.exact
+        : suggestion.match === "exact" ? true : suggestion.match === "similar" ? false : null,
     });
   }
   return { products, catalogVersion: text(pick(body, "catalogVersion", "catalog_version")) };
@@ -167,7 +180,8 @@ export type ProductView = {
 /**
  * Estado de cada produto para a tela:
  * approved = vínculo confirmado numa linha pronta; blocked = confirmado numa linha que a contabilidade ainda não
- * fechou (a nota inteira fica bloqueada); stale = vínculo aponta para linha que não existe mais na planilha;
+ * fechou (a nota inteira fica bloqueada); stale = vínculo aponta para linha que não existe mais na planilha ou
+ * para uma versão antiga dela (precisa ser refeito);
  * suggested = sem vínculo, com sugestão; none = sem vínculo e sem sugestão.
  */
 export function describeProduct(product: RealProduct, catalog: readonly CatalogLine[]): ProductView {
@@ -175,7 +189,8 @@ export function describeProduct(product: RealProduct, catalog: readonly CatalogL
   const byRow = (row: number | null) => (row === null ? null : catalog.find(line => line.sourceRow === row) ?? null);
   if (product.link?.status === "approved") {
     const line = byRow(product.link.catalogSourceRow);
-    return { product, key, state: !line ? "stale" : line.pending ? "blocked" : "approved", line, exact: false };
+    // "needs_relink" = a rota conferiu e o vínculo aponta para uma versão antiga da planilha: tem de ser refeito.
+    return { product, key, state: !line || product.routeState === "needs_relink" ? "stale" : line.pending ? "blocked" : "approved", line, exact: false };
   }
   const fromRoute = byRow(product.suggestedRow);
   const local = fromRoute ? null : suggestCatalogLine(product, catalog);

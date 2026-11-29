@@ -34,8 +34,11 @@ export type LodgingNoteCard = {
   amountCents: number | null;
   /** Consumo do aplicativo que fica FORA desta nota (sai em nota de consumo). */
   consumptionOutsideCents: number | null;
-  /** Tomador informado na preparação; null = sem tomador identificado. */
-  recipient: { name: string; document: string } | null;
+  /**
+   * Tomador informado na preparação; null = sem tomador identificado. O e-mail vai junto porque o painel da
+   * reserva prepara a nota de novo antes de autorizar: sem ele, o e-mail já salvo seria regravado em branco.
+   */
+  recipient: { name: string; document: string; email: string } | null;
   /** Avisos em frase curta, com link para resolver. */
   blocks: { code: string; message: string; href?: string }[];
   /** Onde preparar, autorizar e consultar a nota de hospedagem. */
@@ -132,7 +135,7 @@ async function lodgingCard(reference: string, externalId: string): Promise<Lodgi
       amountCents: sent ? Number(invoice!.amount_cents) : current.amountCents,
       // Nota antiga (scope "total") já levou o consumo junto: para ela não há consumo "de fora".
       consumptionOutsideCents: sent && invoice!.scope === "total" ? 0 : current.importedConsumptionCents,
-      recipient: named ? { name: editor.recipient.name, document: editor.recipient.document } : null,
+      recipient: named ? { name: editor.recipient.name, document: editor.recipient.document, email: editor.recipient.email ?? "" } : null,
       blocks, manageHref, pdfHref: invoice && (invoice.status === "issued" || invoice.status === "cancelled") ? pdfHref(invoice.id) : null,
     };
   }

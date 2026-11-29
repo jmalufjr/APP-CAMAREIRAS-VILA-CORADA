@@ -22,7 +22,7 @@ function browserOrigin(request: NextRequest): string | null {
 }
 
 function returnToPage(origin: string, outcome: string) {
-  const response = NextResponse.redirect(new URL(gestaoPath(`/fiscal/notas?fonte=adn&resultado=${outcome}`), origin), 303);
+  const response = NextResponse.redirect(new URL(gestaoPath(`/fiscal/situacao?resultado=${outcome}`), origin), 303);
   response.headers.set("Cache-Control", "private, no-store");
   return response;
 }

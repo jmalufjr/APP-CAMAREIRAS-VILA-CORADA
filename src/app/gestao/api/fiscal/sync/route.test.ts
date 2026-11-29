@@ -31,7 +31,7 @@ describe("manual fiscal synchronization gate", () => {
     });
     const result = await POST(proxied);
     expect(result.status).toBe(303);
-    expect(result.headers.get("location")).toBe("https://vila-corada.example/gestao/fiscal/notas?fonte=adn&resultado=sem-novos");
+    expect(result.headers.get("location")).toBe("https://vila-corada.example/gestao/fiscal/situacao?resultado=sem-novos");
   });
 
   it("rejects a non-administrator without calling the API", async () => {
@@ -45,7 +45,7 @@ describe("manual fiscal synchronization gate", () => {
     mock.collect.mockResolvedValue({ state: "imported", count: 2, batches: 1 });
     const result = await POST(request("https://vila-corada.example"));
     expect(result.status).toBe(303);
-    expect(result.headers.get("location")).toBe("https://vila-corada.example/gestao/fiscal/notas?fonte=adn&resultado=importado");
+    expect(result.headers.get("location")).toBe("https://vila-corada.example/gestao/fiscal/situacao?resultado=importado");
     expect(mock.collect).toHaveBeenCalledTimes(1);
   });
 
@@ -54,7 +54,7 @@ describe("manual fiscal synchronization gate", () => {
     mock.collect.mockRejectedValue(new Error("sensitive certificate detail"));
     const result = await POST(request("https://vila-corada.example"));
     expect(result.status).toBe(303);
-    expect(result.headers.get("location")).toBe("https://vila-corada.example/gestao/fiscal/notas?fonte=adn&resultado=falha");
+    expect(result.headers.get("location")).toBe("https://vila-corada.example/gestao/fiscal/situacao?resultado=falha");
   });
 
   it("requires the cron secret for scheduled collection", async () => {

@@ -142,5 +142,9 @@ describe("resultado dos botões da Situação", () => {
     expect(consumptionProbeLine({ ok: true, state: "unconfigured" })).toMatchObject({ tone: "warn" });
     expect(consumptionProbeLine({ ok: true, state: "paused" })).toMatchObject({ tone: "warn" });
     expect(consumptionProbeLine(undefined)).toMatchObject({ tone: "warn" });
+    // O motivo informado pela sonda aparece: sem ele não dá para saber o que corrigir no servidor.
+    expect(consumptionProbeLine({ ok: true, status: { environment: "production", state: "unreachable", message: "Este servidor não reconheceu o certificado de segurança da SEFAZ." } }).text)
+      .toBe("A SEFAZ não respondeu agora. Tente de novo em alguns minutos. Motivo: Este servidor não reconheceu o certificado de segurança da SEFAZ.");
+    expect(consumptionProbeLine({ ok: true, status: { state: "unconfigured", message: "O certificado digital da empresa está fora da validade." } }).text).toContain("Motivo: O certificado digital");
   });
 });
