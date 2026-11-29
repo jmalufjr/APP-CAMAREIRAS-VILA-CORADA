@@ -1,9 +1,17 @@
 import "server-only";
 
-const HOMOLOGATION_BASE = "https://app-camareiras-vila-corada-git-homologacao-v-corada.vercel.app/api/integration/v1";
-const PRODUCTION_BASE = "https://app-camareiras-vila-corada.vercel.app/api/integration/v1";
-const MAX_PAGES = 100;
-export type ConsumptionSource = "homologation" | "production";
+import { getStayAccount, listStayAccounts } from "@/lib/integration/stay-accounts";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+// A área de gestão mora dentro do sistema principal: as contas de consumo são lidas
+// direto do banco (schema public), no servidor, com as mesmas funções que alimentam
+// a API /api/integration/v1. Não há mais chamada HTTP nem token de serviço.
+// Somente leitura: nada aqui grava em tabela do sistema principal.
+const PAGE_SIZE = 50;
+const MAX_PAGES = 200;
+/** Mantido para o retrato salvo e para as telas: a origem agora é sempre o banco do próprio sistema. */
+export type ConsumptionSource = "production";
+const SOURCE: ConsumptionSource = "production";
 
 export type ConsumptionItem = {
   id: string;
@@ -34,7 +42,6 @@ export type ConsumptionRoom = { id: string; number: string; stays_listing_id: st
 
 type ConsumptionResult =
   | { state: "ready"; source: ConsumptionSource; accounts: ConsumptionAccount[] }
-  | { state: "unconfigured"; source: ConsumptionSource }
   | { state: "unavailable"; source: ConsumptionSource; issue: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -85,51 +92,33 @@ function parseAccount(value: unknown, reportIssue?: (issue: string) => void): Co
   };
 }
 
-function connection() {
-  const source: ConsumptionSource = process.env.CONSUMOS_SOURCE === "production" ? "production" : "homologation";
-  const token = (source === "production" ? process.env.CONSUMOS_PRODUCTION_SERVICE_TOKEN : process.env.CONSUMOS_HOMOLOGATION_SERVICE_TOKEN)?.trim();
-  const bypass = source === "homologation" ? process.env.CONSUMOS_HOMOLOGATION_VERCEL_BYPASS?.trim() : undefined;
-  return { source, token, bypass, base: source === "production" ? PRODUCTION_BASE : HOMOLOGATION_BASE };
-}
+type DirectClient = ReturnType<typeof createAdminClient>;
 
-/** One bounded retry for transient GET failures; never retry authentication or invalid data. */
-async function fetchConsumptionPage(url: URL, token: string): Promise<Response> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const response = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-        cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(12000) });
-      if (response.ok || ![429, 500, 502, 503, 504].includes(response.status) || attempt === 1) return response;
-    } catch (caught) {
-      if (attempt === 1) throw caught;
-    }
-    await new Promise(resolve => setTimeout(resolve, 250));
-  }
-  throw new Error("CONSUMOS_FETCH_UNAVAILABLE");
-}
-
-async function readEndpoint(path: string): Promise<unknown> {
-  const { source, token, bypass, base } = connection();
-  if (!token || (source === "homologation" && !bypass)) throw new Error("CONSUMOS_UNCONFIGURED");
-  const url = new URL(`${base}/${path}`);
-  if (bypass) url.searchParams.set("x-vercel-protection-bypass", bypass);
-  const response = await fetchConsumptionPage(url, token);
-  if (!response.ok) throw new Error("CONSUMOS_UNAVAILABLE");
-  return response.json();
+function directClient(): DirectClient | null {
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || !process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return null;
+  return createAdminClient();
 }
 
 export async function getConsumptionAccount(accountId: string): Promise<ConsumptionAccount | null> {
   if (!/^[0-9a-f-]{36}$/i.test(accountId)) return null;
-  try { return parseAccount(await readEndpoint(`stay-accounts/${accountId}`)); } catch { return null; }
+  try {
+    const client = directClient();
+    if (!client) return null;
+    // O contrato da API passava por JSON; repetir isso garante exatamente o mesmo formato.
+    return parseAccount(JSON.parse(JSON.stringify(await getStayAccount(client, accountId))));
+  } catch { return null; }
 }
 
 export async function listConsumptionRooms(): Promise<ConsumptionRoom[] | null> {
   try {
-    const body = await readEndpoint("rooms");
-    if (!isRecord(body) || !Array.isArray(body.data) || body.has_more !== false) return null;
+    const client = directClient();
+    if (!client) return null;
+    const { data, error } = await client.from("rooms").select("id, number, stays_listing_id").order("position");
+    if (error || !Array.isArray(data)) return null;
     const rooms: ConsumptionRoom[] = [];
-    for (const raw of body.data) {
-      if (!isRecord(raw) || raw.property_id !== "vila-corada" || typeof raw.id !== "string" || !raw.id
-        || typeof raw.number !== "string" || (raw.stays_listing_id !== null && typeof raw.stays_listing_id !== "string")) return null;
+    for (const raw of data as unknown[]) {
+      if (!isRecord(raw) || typeof raw.id !== "string" || !raw.id || typeof raw.number !== "string"
+        || (raw.stays_listing_id !== null && typeof raw.stays_listing_id !== "string")) return null;
       rooms.push({ id: raw.id, number: raw.number, stays_listing_id: raw.stays_listing_id });
     }
     return rooms;
@@ -137,43 +126,39 @@ export async function listConsumptionRooms(): Promise<ConsumptionRoom[] | null> 
 }
 
 export async function listConsumptionAccounts(): Promise<ConsumptionResult> {
-  const source: ConsumptionSource = process.env.CONSUMOS_SOURCE === "production" ? "production" : "homologation";
-  const token = (source === "production"
-    ? process.env.CONSUMOS_PRODUCTION_SERVICE_TOKEN
-    : process.env.CONSUMOS_HOMOLOGATION_SERVICE_TOKEN)?.trim();
-  const bypass = source === "homologation" ? process.env.CONSUMOS_HOMOLOGATION_VERCEL_BYPASS?.trim() : undefined;
-  if (!token || (source === "homologation" && !bypass)) return { state: "unconfigured", source };
-  const base = source === "production" ? PRODUCTION_BASE : HOMOLOGATION_BASE;
-  const accounts: ConsumptionAccount[] = [];
-  const ids = new Set<string>();
-  const cursors = new Set<string>();
-  let cursor: string | null = null;
+  const unavailable = (issue: string): ConsumptionResult => ({ state: "unavailable", source: SOURCE, issue });
   try {
+    const client = directClient();
+    if (!client) return unavailable("database_unconfigured");
+    // A listagem do sistema principal devolve lista vazia quando a consulta falha.
+    // A contagem prévia impede que uma falha seja exibida como "nenhuma conta".
+    const { count, error } = await client.from("room_bills").select("id", { count: "exact", head: true })
+      .not("room_id", "is", null);
+    if (error || typeof count !== "number") return unavailable("database_error");
+    const accounts: ConsumptionAccount[] = [];
+    const ids = new Set<string>();
+    const cursors = new Set<string>();
+    let cursor: string | null = null;
     for (let page = 0; page < MAX_PAGES; page += 1) {
-      const url = new URL(`${base}/stay-accounts`);
-      url.searchParams.set("limit", "100");
-      if (bypass) url.searchParams.set("x-vercel-protection-bypass", bypass);
-      if (cursor) url.searchParams.set("cursor", cursor);
-      const response = await fetchConsumptionPage(url, token);
-      if (!response.ok) return { state: "unavailable", source, issue: `http_${response.status ?? 0}` };
-      const body: unknown = await response.json();
-      if (!isRecord(body) || !Array.isArray(body.data) || typeof body.has_more !== "boolean") return { state: "unavailable", source, issue: "page_shape" };
+      const body: unknown = JSON.parse(JSON.stringify(await listStayAccounts(client, { cursor, limit: PAGE_SIZE })));
+      if (!isRecord(body) || !Array.isArray(body.data) || typeof body.has_more !== "boolean") return unavailable("page_shape");
       for (const raw of body.data) {
         let issue = "account_unknown";
         const account = parseAccount(raw, value => { issue = value; });
-        if (!account) return { state: "unavailable", source, issue };
-        if (ids.has(account.account_id)) return { state: "unavailable", source, issue: "duplicate_account" };
+        if (!account) return unavailable(issue);
+        if (ids.has(account.account_id)) return unavailable("duplicate_account");
         ids.add(account.account_id);
         accounts.push(account);
       }
-      if (!body.has_more) return { state: "ready", source, accounts };
-      if (typeof body.next_cursor !== "string" || !body.next_cursor || cursors.has(body.next_cursor)) return { state: "unavailable", source, issue: "pagination_cursor" };
+      if (!body.has_more) return accounts.length < count ? unavailable("accounts_incomplete")
+        : { state: "ready", source: SOURCE, accounts };
+      if (typeof body.next_cursor !== "string" || !body.next_cursor || cursors.has(body.next_cursor)) return unavailable("pagination_cursor");
       cursors.add(body.next_cursor);
       cursor = body.next_cursor;
     }
-  } catch (caught) {
-    // Não exponha URL com bypass, token, respostas nem dados das contas em logs.
-    return { state: "unavailable", source, issue: caught instanceof Error && (caught.name === "TimeoutError" || caught.name === "AbortError") ? "timeout" : "network_or_json" };
+    return unavailable("pagination_limit");
+  } catch {
+    // Não registre dados das contas nem detalhes da conexão em logs.
+    return unavailable("database_error");
   }
-  return { state: "unavailable", source, issue: "pagination_limit" };
 }

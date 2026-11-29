@@ -1,129 +1,206 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+const mock = vi.hoisted(() => ({ createAdminClient: vi.fn() }));
+vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: mock.createAdminClient }));
+// As funções de consulta do sistema principal (stay-accounts) rodam de verdade:
+// só o cliente do banco é simulado.
 import { getConsumptionAccount, listConsumptionAccounts, listConsumptionRooms } from "./consumos-client.server";
 
-const account = (id: string) => ({
-  account_id: id, property_id: "vila-corada", currency: "BRL", room_id: "room-7", version: 1,
-  status: "open", room_number: "7", guest_slot: "unica",
-  reservation: { stays_id: null, link_status: "unlinked" },
-  items: [{ id: "minibar:1", product_id: "1", category: "minibar", description: "Água", quantity: 2, total_cents: 1000, service_charge_cents: 0 }],
-  payment_data_quality: "not_recorded",
-  totals: { gross_cents: 1000, service_charge_cents: 0, total_cents: 1000, reported_paid_cents: null },
-  updated_at: "2026-09-20T18:40:00Z",
+type Row = Record<string, unknown>;
+type Tables = Record<string, Row[]>;
+type Call = { table: string; method: string; args: unknown[] };
+
+/** Banco simulado: aplica os filtros usados pelas consultas e registra toda chamada. */
+function fakeDatabase(tables: Tables, failing: string[] = []) {
+  const calls: Call[] = [];
+  const read = (row: Row, path: string): unknown => path.split(".").reduce<unknown>(
+    (value, key) => (value && typeof value === "object" ? (value as Row)[key] : undefined), row);
+  const from = (table: string) => {
+    let rows = [...(tables[table] ?? [])];
+    let head = false;
+    let limit: number | null = null;
+    const record = (method: string, args: unknown[]) => { calls.push({ table, method, args }); };
+    const result = () => {
+      if (failing.includes(table)) return { data: null, error: { message: "synthetic failure" }, count: null };
+      const data = limit === null ? rows : rows.slice(0, limit);
+      return head ? { data: null, error: null, count: rows.length } : { data, error: null, count: rows.length };
+    };
+    const builder = {
+      select(columns: string, options?: { head?: boolean }) { record("select", [columns, options]); head = options?.head === true; return builder; },
+      eq(column: string, value: unknown) { record("eq", [column, value]); rows = rows.filter(row => read(row, column) === value); return builder; },
+      neq(column: string, value: unknown) { record("neq", [column, value]); rows = rows.filter(row => read(row, column) !== value); return builder; },
+      gt(column: string, value: number | string) { record("gt", [column, value]);
+        rows = rows.filter(row => (read(row, column) as number | string) > value); return builder; },
+      not(column: string, operator: string, value: unknown) { record("not", [column, operator, value]);
+        rows = rows.filter(row => read(row, column) !== value); return builder; },
+      order(column: string, options?: { ascending?: boolean }) { record("order", [column, options]);
+        const direction = options?.ascending === false ? -1 : 1;
+        rows = [...rows].sort((a, b) => String(read(a, column)).localeCompare(String(read(b, column))) * direction); return builder; },
+      limit(value: number) { record("limit", [value]); limit = value; return builder; },
+      maybeSingle() { record("maybeSingle", []); const value = result();
+        return Promise.resolve({ data: value.data?.[0] ?? null, error: value.error }); },
+      then(resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) {
+        return Promise.resolve(result()).then(resolve, reject); },
+    };
+    return builder;
+  };
+  return { client: { from }, calls };
+}
+
+const billId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+const bill = (index: number, extra: Row = {}): Row => ({
+  id: billId(index), room_id: "room-7", status: "aberta", guest_slot: "unica", guest_name_hint: null,
+  stays_reservation_id: null, version: 1, service_charge_waived: false, payment_method: null,
+  opened_at: "2026-09-20T10:00:00Z", updated_at: "2026-09-20T18:40:00Z", closed_at: null, paid_at: null,
+  rooms: { number: "7" }, ...extra,
 });
+const minibar = (index: number, quantity = 2, price = 5): Row => ({
+  bill_id: billId(index), minibar_item_id: "agua", quantity, price_snapshot: price, minibar_items: { name: "Água" },
+});
+const poolbar = (index: number, status = "original", quantity = 1, price = 30): Row => ({
+  quantity, price_snapshot: price, poolbar_item_id: "porcao", poolbar_items: { name: "Porção" },
+  bar_comandas: { bill_id: billId(index), status },
+});
+const rooms = [
+  { id: "room-7", number: "7", name: "Suíte 07", active: true, stays_listing_id: "listing-7", position: 7 },
+  { id: "room-8", number: "8", name: "Suíte 08", active: true, stays_listing_id: null, position: 8 },
+];
 
-describe("consulta de consumos em homologação", () => {
+function useDatabase(tables: Tables, failing: string[] = []) {
+  const database = fakeDatabase(tables, failing);
+  mock.createAdminClient.mockReturnValue(database.client);
+  return database;
+}
+
+describe("leitura direta das contas de consumo", () => {
   beforeEach(() => {
-    delete process.env.CONSUMOS_SOURCE;
-    delete process.env.CONSUMOS_PRODUCTION_SERVICE_TOKEN;
-    process.env.CONSUMOS_HOMOLOGATION_SERVICE_TOKEN = "synthetic-test-token";
-    process.env.CONSUMOS_HOMOLOGATION_VERCEL_BYPASS = "synthetic-test-bypass";
+    mock.createAdminClient.mockReset();
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://synthetic.invalid");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "synthetic-test-only");
+    // Nenhuma variável antiga da API pode ser necessária.
+    vi.stubEnv("CONSUMOS_SOURCE", "");
+    vi.stubEnv("CONSUMOS_PRODUCTION_SERVICE_TOKEN", "");
+    vi.stubEnv("CONSUMOS_HOMOLOGATION_SERVICE_TOKEN", "");
+    vi.stubEnv("CONSUMOS_HOMOLOGATION_VERCEL_BYPASS", "");
   });
-  afterEach(() => {
-    delete process.env.CONSUMOS_SOURCE;
-    delete process.env.CONSUMOS_PRODUCTION_SERVICE_TOKEN;
-    delete process.env.CONSUMOS_HOMOLOGATION_SERVICE_TOKEN;
-    delete process.env.CONSUMOS_HOMOLOGATION_VERCEL_BYPASS;
-    vi.unstubAllGlobals();
-  });
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
-  it("não consulta nem inventa dados sem configuração", async () => {
-    delete process.env.CONSUMOS_HOMOLOGATION_SERVICE_TOKEN;
+  it("lista as contas no mesmo formato da API, sem HTTP e sem token", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    expect(await listConsumptionAccounts()).toEqual({ state: "unconfigured", source: "homologation" });
+    useDatabase({
+      room_bills: [
+        bill(1),
+        bill(2, { status: "paga", stays_reservation_id: "stays-2", version: 4, payment_method: "pix",
+          closed_at: "2026-09-21T10:00:00Z", paid_at: "2026-09-21T11:00:00Z" }),
+        bill(3, { room_id: null }),
+      ],
+      room_bill_minibar_items: [minibar(1), minibar(2, 1, 8)],
+      bar_comanda_items: [poolbar(2), poolbar(2, "cancelada", 5, 100)],
+      room_bill_change_events: [],
+    });
+    const result = await listConsumptionAccounts();
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.state).toBe("ready");
+    if (result.state !== "ready") return;
+    expect(result.source).toBe("production");
+    expect(result.accounts).toEqual([
+      { account_id: billId(1), property_id: "vila-corada", room_id: "room-7", version: 1, status: "open",
+        room_number: "7", guest_slot: "unica", reservation: { stays_id: null, link_status: "unlinked" },
+        items: [{ id: "minibar:agua", product_id: "agua", category: "minibar", description: "Água", quantity: 2,
+          total_cents: 1000, service_charge_cents: 0 }],
+        payment_data_quality: "not_recorded",
+        totals: { gross_cents: 1000, service_charge_cents: 0, total_cents: 1000, reported_paid_cents: null },
+        updated_at: "2026-09-20T18:40:00Z" },
+      { account_id: billId(2), property_id: "vila-corada", room_id: "room-7", version: 4, status: "paid",
+        room_number: "7", guest_slot: "unica", reservation: { stays_id: "stays-2", link_status: "linked" },
+        items: [
+          { id: "minibar:agua", product_id: "agua", category: "minibar", description: "Água", quantity: 1,
+            total_cents: 800, service_charge_cents: 0 },
+          // Comanda cancelada fica de fora; o bar leva 10% de taxa de serviço.
+          { id: "pool_bar:porcao", product_id: "porcao", category: "pool_bar", description: "Porção", quantity: 1,
+            total_cents: 3300, service_charge_cents: 300 },
+        ],
+        payment_data_quality: "complete",
+        totals: { gross_cents: 3800, service_charge_cents: 300, total_cents: 4100, reported_paid_cents: 4100 },
+        updated_at: "2026-09-20T18:40:00Z" },
+    ]);
   });
 
-  it("lê todas as páginas sem gravar dados nem aceitar resposta parcial", async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [account("a")], has_more: true, next_cursor: "next" }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [account("b")], has_more: false, next_cursor: null }) });
-    vi.stubGlobal("fetch", fetchMock);
+  it("só lê: nenhuma chamada de escrita chega ao banco", async () => {
+    const database = useDatabase({ room_bills: [bill(1)], room_bill_minibar_items: [minibar(1)], rooms });
+    await listConsumptionAccounts();
+    await getConsumptionAccount(billId(1));
+    await listConsumptionRooms();
+    const allowed = new Set(["select", "eq", "neq", "gt", "not", "order", "limit", "maybeSingle"]);
+    expect(database.calls.length).toBeGreaterThan(0);
+    expect(database.calls.filter(call => !allowed.has(call.method))).toEqual([]);
+    expect(new Set(database.calls.map(call => call.table))).toEqual(new Set([
+      "room_bills", "room_bill_minibar_items", "bar_comanda_items", "room_bill_change_events", "rooms"]));
+  });
+
+  it("percorre todas as páginas sem repetir nem perder conta", async () => {
+    const total = 120;
+    useDatabase({ room_bills: Array.from({ length: total }, (_, index) => bill(index + 1)) });
     const result = await listConsumptionAccounts();
     expect(result.state).toBe("ready");
-    if (result.state === "ready") expect(result.accounts.map(value => value.account_id)).toEqual(["a", "b"]);
-    if (result.state === "ready") expect(result.accounts[0].items[0].product_id).toBe("1");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: "no-store", redirect: "manual", headers: { Authorization: "Bearer synthetic-test-token" } });
-    expect(new URL(fetchMock.mock.calls[1][0]).searchParams.get("cursor")).toBe("next");
+    if (result.state !== "ready") return;
+    expect(result.accounts).toHaveLength(total);
+    expect(new Set(result.accounts.map(account => account.account_id)).size).toBe(total);
   });
 
-  it("rejeita cursores repetidos e contas inválidas", async () => {
-    vi.stubGlobal("fetch", vi.fn()
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [account("a")], has_more: true, next_cursor: "repeat" }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [account("b")], has_more: true, next_cursor: "repeat" }) }));
-    expect(await listConsumptionAccounts()).toEqual({ state: "unavailable", source: "homologation", issue: "pagination_cursor" });
+  it("aceita banco sem nenhuma conta como resposta válida", async () => {
+    useDatabase({ room_bills: [] });
+    expect(await listConsumptionAccounts()).toEqual({ state: "ready", source: "production", accounts: [] });
   });
 
-  it("não aceita selo de vínculo sem o ID real da reserva", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({
-      data: [{ ...account("a"), reservation: { stays_id: null, link_status: "linked" } }], has_more: false,
-    }) }));
-    expect(await listConsumptionAccounts()).toEqual({ state: "unavailable", source: "homologation", issue: "reservation_link" });
+  it("não mostra lista vazia quando a consulta ao banco falha", async () => {
+    useDatabase({ room_bills: [bill(1)] }, ["room_bills"]);
+    expect(await listConsumptionAccounts()).toEqual({ state: "unavailable", source: "production", issue: "database_error" });
   });
 
-  it("consulta uma conta atual e o mapeamento de suítes sem escrever na origem", async () => {
-    const id = "00000000-0000-4000-8000-000000000001";
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce({ ok: true, json: async () => account(id) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ id: "room-7", number: "7", property_id: "vila-corada", stays_listing_id: "listing-synthetic" }], has_more: false }) });
-    vi.stubGlobal("fetch", fetchMock);
-    expect((await getConsumptionAccount(id))?.account_id).toBe(id);
-    expect(await listConsumptionRooms()).toEqual([{ id: "room-7", number: "7", stays_listing_id: "listing-synthetic" }]);
-    expect(fetchMock.mock.calls.map(call => call[1].method ?? "GET")).toEqual(["GET", "GET"]);
+  it("recusa retrato parcial quando a listagem volta menor que a contagem", async () => {
+    const database = fakeDatabase({ room_bills: [bill(1), bill(2)] });
+    const from = database.client.from;
+    let reads = 0;
+    // A contagem enxerga as duas contas; a listagem seguinte falha e volta vazia.
+    mock.createAdminClient.mockReturnValue({ from: (table: string) => {
+      if (table === "room_bills") { reads += 1; if (reads > 1) return fakeDatabase({}, ["room_bills"]).client.from(table); }
+      return from(table);
+    } });
+    expect(await listConsumptionAccounts()).toEqual({ state: "unavailable", source: "production", issue: "accounts_incomplete" });
   });
 
-  it("não exibe um retrato parcial se a página seguinte falhar", async () => {
-    vi.stubGlobal("fetch", vi.fn()
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [account("a")], has_more: true, next_cursor: "next" }) })
-      .mockResolvedValueOnce({ ok: false }));
-    expect(await listConsumptionAccounts()).toEqual({ state: "unavailable", source: "homologation", issue: "http_0" });
+  it("recusa conta com vínculo ou valores incoerentes", async () => {
+    useDatabase({ room_bills: [bill(1, { version: 0 })] });
+    expect(await listConsumptionAccounts()).toEqual({ state: "unavailable", source: "production", issue: "account_identity" });
   });
 
-  it("repete uma falha transitória sem duplicar nem descartar a conta", async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce({ ok: false, status: 503 })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [account("recovered")], has_more: false }) });
-    vi.stubGlobal("fetch", fetchMock);
-    const result = await listConsumptionAccounts();
-    expect(result.state).toBe("ready");
-    if (result.state === "ready") expect(result.accounts).toHaveLength(1);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+  it("informa indisponibilidade, e não falta de token, sem as chaves do banco", async () => {
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "");
+    expect(await listConsumptionAccounts()).toEqual({ state: "unavailable", source: "production", issue: "database_unconfigured" });
+    expect(await listConsumptionRooms()).toBeNull();
+    expect(await getConsumptionAccount(billId(1))).toBeNull();
+    expect(mock.createAdminClient).not.toHaveBeenCalled();
   });
 
-  it("não repete recusa de autenticação", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401 });
-    vi.stubGlobal("fetch", fetchMock);
-    expect(await listConsumptionAccounts()).toEqual({ state: "unavailable", source: "homologation", issue: "http_401" });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+  it("consulta uma conta atual pelo identificador", async () => {
+    useDatabase({ room_bills: [bill(1), bill(2, { stays_reservation_id: "stays-2" })], room_bill_minibar_items: [minibar(2, 3, 4)] });
+    const account = await getConsumptionAccount(billId(2));
+    expect(account).toMatchObject({ account_id: billId(2), reservation: { stays_id: "stays-2", link_status: "linked" },
+      totals: { total_cents: 1200 } });
+    expect(await getConsumptionAccount(billId(9))).toBeNull();
+    expect(await getConsumptionAccount("não-é-um-id")).toBeNull();
   });
 
-  it("repete uma interrupção de rede uma vez", async () => {
-    const fetchMock = vi.fn()
-      .mockRejectedValueOnce(Object.assign(new Error("synthetic timeout"), { name: "TimeoutError" }))
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [account("recovered")], has_more: false }) });
-    vi.stubGlobal("fetch", fetchMock);
-    expect((await listConsumptionAccounts()).state).toBe("ready");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("exige token próprio para produção e nunca usa bypass de homologação", async () => {
-    process.env.CONSUMOS_SOURCE = "production";
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    expect(await listConsumptionAccounts()).toEqual({ state: "unconfigured", source: "production" });
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    process.env.CONSUMOS_PRODUCTION_SERVICE_TOKEN = "synthetic-production-token";
-    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ data: [account("prod-a")], has_more: false }) });
-    const result = await listConsumptionAccounts();
-    expect(result.state).toBe("ready");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, options] = fetchMock.mock.calls[0];
-    expect(new URL(url).origin).toBe("https://app-camareiras-vila-corada.vercel.app");
-    expect(new URL(url).searchParams.has("x-vercel-protection-bypass")).toBe(false);
-    expect(options.headers.Authorization).toBe("Bearer synthetic-production-token");
+  it("devolve o mapeamento de suítes e nada quando a consulta falha", async () => {
+    useDatabase({ rooms });
+    expect(await listConsumptionRooms()).toEqual([
+      { id: "room-7", number: "7", stays_listing_id: "listing-7" },
+      { id: "room-8", number: "8", stays_listing_id: null },
+    ]);
+    useDatabase({ rooms }, ["rooms"]);
+    expect(await listConsumptionRooms()).toBeNull();
   });
 });

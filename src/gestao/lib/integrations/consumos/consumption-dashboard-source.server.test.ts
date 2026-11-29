@@ -11,8 +11,6 @@ import { clearConsumptionDashboardSourceCache, getConsumptionDashboardSourceForP
 beforeEach(() => {
   clearConsumptionDashboardSourceCache();
   Object.values(mock).forEach(method => method.mockReset());
-  vi.stubEnv("CONSUMOS_SOURCE", "production");
-  vi.stubEnv("CONSUMOS_PRODUCTION_SERVICE_TOKEN", "synthetic-token");
   mock.configured.mockReturnValue(true);
   mock.rooms.mockResolvedValue([{ id: "room-synthetic", number: "1", stays_listing_id: null }]);
   mock.accounts.mockResolvedValue({ state: "ready", source: "production", accounts: [] });

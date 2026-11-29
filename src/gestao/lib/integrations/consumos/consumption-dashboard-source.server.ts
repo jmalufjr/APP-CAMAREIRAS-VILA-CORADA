@@ -16,11 +16,9 @@ const MEMORY_MS = 20 * 1_000;
 const memory = new Map<string, { value: ConsumptionDashboardSource; expiresAt: number }>();
 const inflight = new Map<string, Promise<ConsumptionDashboardSource>>();
 export function clearConsumptionDashboardSourceCache() { memory.clear(); inflight.clear(); }
-const source = (): ConsumptionSource => process.env.CONSUMOS_SOURCE === "production" ? "production" : "homologation";
+// A origem é o próprio banco do sistema: não há mais ambiente nem token a escolher.
+const source = (): ConsumptionSource => "production";
 const scope = (value: ConsumptionSource) => `consumos:${value}`;
-const tokenConfigured = (value: ConsumptionSource) => value === "production"
-  ? Boolean(process.env.CONSUMOS_PRODUCTION_SERVICE_TOKEN?.trim())
-  : Boolean(process.env.CONSUMOS_HOMOLOGATION_SERVICE_TOKEN?.trim() && process.env.CONSUMOS_HOMOLOGATION_VERCEL_BYPASS?.trim());
 
 async function refresh(value: ConsumptionSource): Promise<ConsumptionDashboardSource> {
   const key = scope(value);
@@ -47,7 +45,6 @@ async function refresh(value: ConsumptionSource): Promise<ConsumptionDashboardSo
 /** Complete account and room snapshots are shown first; mutations revalidate the source on the server. */
 export async function getConsumptionDashboardSourceForPage(now = new Date()): Promise<ConsumptionDashboardSource> {
   const selected = source(), key = scope(selected);
-  if (!tokenConfigured(selected)) return refresh(selected);
   const cached = memory.get(key);
   if (cached && cached.expiresAt > now.getTime()) return cached.value;
   if (operationalSnapshotConfigured()) {
