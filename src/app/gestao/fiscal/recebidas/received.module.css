@@ -1,0 +1,47 @@
+/*
+ * Peças próprias de "Notas recebidas", por cima do kit fiscal (../_ui): o seletor de mês com setas, a linha da
+ * última busca na SEFAZ e pequenos ajustes de lista. Não cria cor: usa os tokens --f-* que FiscalPage liga
+ * (ver ../_ui/fiscal-kit.module.css), por isso só tem cor dentro de FiscalPage.
+ */
+
+/* ---------- Valor em dinheiro na linha de apoio do cartão de número ---------- */
+.statDetail { display: block; }
+.statDetail + .statDetail { margin-top: 0.1rem; }
+
+/* ---------- Linha "Última busca na SEFAZ ... Atualizar agora" ---------- */
+.syncLine { display: flex; align-items: center; gap: 0.6rem 0.9rem; flex-wrap: wrap; min-width: 0; padding: 0.7rem 1.1rem; border: 1px solid var(--f-line); border-radius: 12px; background: var(--f-paper); }
+.syncIcon { display: inline-flex; flex: none; color: var(--f-gold-ink); }
+.syncText { flex: 1 1 16rem; min-width: 0; margin: 0; color: var(--f-muted); font-size: 0.86rem; line-height: 1.5; }
+.syncText strong { color: var(--f-ink); font-weight: 700; }
+.syncResult { flex: 1 1 100%; display: grid; gap: 0.5rem; min-width: 0; margin: 0; color: var(--f-muted); font-size: 0.84rem; line-height: 1.5; }
+.syncLines { display: grid; gap: 0.3rem; margin: 0; padding: 0; list-style: none; }
+.syncLines li { display: flex; align-items: baseline; justify-content: space-between; gap: 0.3rem 1rem; flex-wrap: wrap; padding: 0.5rem 0.75rem; border: 1px solid var(--f-line-soft); border-radius: 8px; background: #fff; }
+.syncLines strong { color: var(--f-ink); }
+
+/* ---------- Seletor de mês com setas (fica na barra de filtros, com a mesma altura dos campos) ---------- */
+.monthField { display: grid; gap: 0.3rem; min-width: 0; color: var(--f-muted); font-size: 0.74rem; font-weight: 700; }
+.monthRow { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.stepper { display: inline-flex; align-items: stretch; min-height: 2.75rem; border: 1px solid var(--f-line); border-radius: 8px; background: #fff; overflow: hidden; }
+.stepArrow { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 2.75rem; color: var(--f-wine); text-decoration: none; transition: background-color 0.16s ease; }
+a.stepArrow:hover { background: var(--f-soft); }
+a.stepArrow:focus-visible { outline: 3px solid var(--f-gold); outline-offset: -3px; }
+.stepArrow[aria-disabled="true"] { color: var(--f-line); cursor: not-allowed; }
+.stepLabel { display: inline-flex; align-items: center; justify-content: center; flex: 1 1 auto; min-width: 11.5rem; padding: 0 0.75rem; border-left: 1px solid var(--f-line-soft); border-right: 1px solid var(--f-line-soft); color: var(--f-ink); font-size: 0.92rem; font-weight: 700; line-height: 1.2; text-align: center; white-space: nowrap; }
+
+/* ---------- Faixas dentro do cartão da lista ---------- */
+.cardNotice { display: grid; gap: 0.75rem; padding: 1rem 1.35rem 0; }
+.cardNotice:last-child { padding-bottom: 1rem; }
+.listSummary strong { color: var(--f-ink); font-weight: 700; }
+.rowNote { color: var(--f-muted); font-size: 0.78rem; line-height: 1.4; white-space: normal; }
+
+@media (max-width: 760px) {
+  .syncLine { padding: 0.75rem 1rem; }
+  .monthField { flex: 1 1 100%; }
+  .stepper { flex: 1 1 auto; }
+  .monthRow > :not(.stepper) { flex: 1 1 auto; }
+  .stepLabel { min-width: 0; }
+  .cardNotice { padding-left: 1rem; padding-right: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stepArrow { transition: none; }
+}
