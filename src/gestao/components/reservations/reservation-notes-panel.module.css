@@ -14,6 +14,8 @@
 .badge[data-tone="success"]{border-color:#a5c3aa;background:#ecf5ee;color:#285c3e}.badge[data-tone="success"] i{background:#42805c}
 .badge[data-tone="pending"]{border-color:#d8c6ae;background:#fff5e5;color:#77531e}.badge[data-tone="pending"] i{background:#ad7b32}
 .badge[data-tone="danger"]{border-color:#e7c9c2;background:#fff1ed;color:#842f28}.badge[data-tone="danger"] i{background:#ab5148}
+/* Nota de teste: nunca verde; contorno tracejado para não se confundir com nota emitida de verdade. */
+.badge[data-test]{border-style:dashed;border-color:#c9b46a;background:#fff9d9;color:#5c4a0d}.badge[data-test] i{background:#b8860b}
 
 .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr));margin:0;border:1px solid var(--line);border-radius:10px;background:var(--white);overflow:hidden}
 .facts div{min-width:0;padding:.7rem .85rem;box-shadow:1px 0 0 var(--line),0 1px 0 var(--line)}
@@ -41,9 +43,9 @@
 .fields label:last-child{grid-column:1/-1}
 .fields label,.reason{display:grid;gap:.35rem;font-size:.8rem;font-weight:600}
 .cpfField label{display:block;font-size:.8rem;font-weight:600}
-.panel input,.dialog textarea{box-sizing:border-box;width:100%;min-width:0;min-height:44px;padding:.6rem .75rem;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font:inherit;font-size:1rem}
+.panel input,.dialog input,.dialog textarea{box-sizing:border-box;width:100%;min-width:0;min-height:44px;padding:.6rem .75rem;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font:inherit;font-size:1rem}
 .dialog textarea{min-height:5.5rem;resize:vertical}
-.panel input[aria-invalid="true"],.dialog textarea[aria-invalid="true"]{border-color:#ab5148}
+.panel input[aria-invalid="true"],.dialog input[aria-invalid="true"],.dialog textarea[aria-invalid="true"]{border-color:#ab5148}
 .cpfField{display:grid;gap:.35rem;max-width:22rem}
 
 .tableWrap{display:grid;gap:.6rem;min-width:0;overflow-x:auto}
@@ -67,7 +69,7 @@
 .danger{border-color:#9a302c;background:#9a302c;color:#fff}.danger:hover:not(:disabled){background:#7f2622}
 .dangerQuiet{border-color:#d9aaa3;background:var(--white);color:#9a302c}.dangerQuiet:hover:not(:disabled){background:#fff1ed}
 .button:disabled,.secondary:disabled,.ghost:disabled,.danger:disabled,.dangerQuiet:disabled{opacity:.5;cursor:not-allowed}
-.panel :is(button,a,input,summary):focus-visible,.dialog :is(button,textarea):focus-visible{outline:2px solid var(--wine);outline-offset:3px}
+.panel :is(button,a,input,summary):focus-visible,.dialog :is(button,a,input,summary,textarea):focus-visible{outline:2px solid var(--wine);outline-offset:3px}
 
 .textLink{color:var(--wine);font-weight:700;text-decoration:underline;text-underline-offset:3px}
 .cancelBox{display:grid;justify-items:start;gap:.5rem;padding:.85rem .95rem;border:1px solid var(--line);border-left:3px solid var(--gold);border-radius:8px}
@@ -87,6 +89,8 @@
 .dialog::backdrop{background:#1b1528a3}
 .dialog h3{margin:0 0 .8rem;color:var(--wine);font:400 1.4rem/1.2 Georgia,serif}
 .dialogBody{display:grid;gap:.8rem}
+.choices{display:grid;gap:.5rem;margin:0;padding:0;list-style:none}
+.choices button{width:100%;justify-content:flex-start;text-align:left}
 .confirmSentence{margin:0;color:var(--ink);font-size:1rem;font-weight:600;line-height:1.5}
 .dialogActions{justify-content:flex-end;margin-top:1.2rem}
 :global(body):has(.dialog[open]){overflow:hidden}

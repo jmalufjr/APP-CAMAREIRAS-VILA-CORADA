@@ -11,7 +11,8 @@
  *     canIssue?: boolean,                       // false = sessão só consulta (também aceito como canWrite; padrão: true,
  *                                               //   porque as rotas de emissão conferem a permissão de novo)
  *     lodging: {
- *       state: NoteState,                       // obrigatório; sem ele o cartão fica "indisponível"
+ *       state: NoteState,                       // obrigatório; sem ele o cartão fica "indisponível". Estado que a tela
+ *                                               //   ainda não conhece é mantido e aparece com rótulo neutro, sem ação
  *       invoice?: { id, status, revision, number, amountCents, scope } | null,   // linha de reservation_invoices
  *                                               //   (os mesmos campos também são aceitos soltos: invoiceId, status, revision...)
  *       amountCents?: number | null,            // valor emitido ou, antes disso, o valor que SERÁ emitido (regra D4)
@@ -19,7 +20,8 @@
  *       recipient?: { document, name, email? } | null,   // tomador salvo; null = sem tomador identificado
  *       description?: string,                   // texto do serviço (só na área "Detalhes")
  *       eligible?: boolean, configured?: boolean,        // check-out já passou / emissão ligada (ou via blocks)
- *       manageHref?: string, xmlHref?: string,  // caminhos internos: tela fiscal da reserva e XML da NFS-e, se houver
+ *       manageHref?: string, xmlHref?: string,  // caminhos internos: tela fiscal da reserva e XML da NFS-e (sem xmlHref,
+ *                                               //   o painel usa /api/reservations/invoices/[id]/xml da nota emitida)
  *       blocks?: { code, message, href? }[] },
  *     consumption: {
  *       state?: NoteState, environment?: NfceEnvironment, issuanceReady?: boolean, truncated?: boolean, blocks?: [...],
@@ -30,13 +32,24 @@
  *         actions?: { issue, query, cancel, download }   // o que o servidor permite; o painel nunca libera além disso
  *       }> } }
  * Erro: { ok: false, code, message } com message em português simples (mostrada como veio).
+ *
+ * ESTADOS NOVOS (C2, C3 e C4): "test" (nota emitida em teste, nunca "Emitida"), "included_in_lodging" (consumo que
+ * sai na nota de hospedagem: emissão de consumo bloqueada) e "awaiting_payment" (conta aberta ou sem pagamento).
+ * Nenhum deles libera o botão de emitir. Uma nota de consumo emitida cujo documento é do ambiente de teste é sempre
+ * mostrada como "test", mesmo que a rota diga "issued".
  */
 import { validTaxDocument, type InvoiceState, type Recipient } from "@/gestao/lib/integrations/fiscal/invoice";
 import {
-  consumptionNoteState, nfceDocumentState,
-  type NfceDocumentStatus, type NfceEnvironment, type NfceServiceFeeMode, type NoteState,
+  nfceDocumentState,
+  type NfceDocumentStatus, type NfceEnvironment, type NfceServiceFeeMode,
 } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import {
+  AWAITING_PAYMENT_STATE, INCLUDED_IN_LODGING_STATE, TEST_NOTE_STATE, type ShownNoteState,
+} from "@/gestao/components/fiscal/note-state-display";
+
+/** Estado como a rota manda: os do contrato ou outro texto curto (mostrado com rótulo neutro). */
+type NoteState = ShownNoteState;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Formato que o painel usa (subconjunto do contrato: NfceIssuePreview, NfceDocumentSummary, NfceBlock)
@@ -111,6 +124,8 @@ export type LodgingNotePanel = {
   number: string | null;
   /** Valor da nota emitida ou, antes disso, o valor que será emitido. */
   amountCents: number | null;
+  /** Valor gravado na linha da nota (rascunho ou nota enviada); null quando ainda não existe ou a rota não informou. */
+  invoiceAmountCents?: number | null;
   scope: "total" | "lodging_only" | null;
   /** Consumo do bar e do frigobar que fica fora desta nota; null quando a rota não informou. */
   consumptionOutsideCents?: number | null;
@@ -137,6 +152,8 @@ export type ReservationNotesPanelData = {
     blocks: NoteBlock[];
     /** true quando a reserva tem mais contas de consumo do que a rota devolveu. */
     truncated?: boolean;
+    /** Existe nota de consumo de teste (sem valor fiscal) para esta reserva, além do estado real mostrado. */
+    hasTestNote?: boolean;
   };
 };
 
@@ -144,7 +161,11 @@ export type ReservationNotesPanelData = {
 // Leitura tolerante
 // ---------------------------------------------------------------------------------------------------------------
 
-const NOTE_STATES: readonly NoteState[] = ["issued", "pending", "not_applicable", "processing", "rejected", "cancelled", "unavailable"];
+/** Estado em formato reconhecível (minúsculas e sublinhado). O que não couber nisso é tratado como ausente. */
+const noteState = (value: unknown): NoteState | null => typeof value === "string" && /^[a-z][a-z_]{1,39}$/.test(value) ? value : null;
+/** Estados em que ainda se pode emitir (ou emitir de novo). Qualquer outro, conhecido ou não, nunca libera o botão. */
+const OPEN_STATES: readonly NoteState[] = ["pending", "rejected", "cancelled"];
+export const isOpenNoteState = (state: NoteState) => OPEN_STATES.includes(state);
 const NFCE_STATUSES: readonly NfceDocumentStatus[] = ["submitting", "unknown", "rejected", "issued", "cancelled"];
 const INVOICE_STATES: readonly InvoiceState[] = ["draft", "submitting", "unknown", "rejected", "issued", "cancelled"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -218,13 +239,15 @@ export function normalizeNotePreview(raw: unknown): NotePreview | null {
   const unreadable = items.length !== raw.items.length;
   if (unreadable) accountBlocks.push({ code: "PREVIEW_UNREADABLE", message: "Não foi possível ler todos os itens desta conta. Atualize a página antes de emitir." });
   const payment = isRecord(raw.payment) ? text(raw.payment.label, 60) : null;
+  const itemsHash = typeof raw.itemsHash === "string" && /^[0-9a-f]{64}$/i.test(raw.itemsHash) ? raw.itemsHash.toLowerCase() : null;
   return {
     accountId: raw.accountId.toLowerCase(), environment: environment(raw.environment), suiteLabel: text(raw.suiteLabel, 80), items,
     productsCents: cents(raw.productsCents) ?? items.reduce((sum, item) => sum + item.totalCents, 0),
     serviceFeeCents: cents(raw.serviceFeeCents) ?? 0, serviceFeeMode: feeMode(raw.serviceFeeMode), amountCents,
     paidCents: cents(raw.paidCents), paymentLabel: payment, paidAt: text(raw.paidAt, 40), blocks: accountBlocks,
-    canIssue: raw.canIssue === true && !unreadable && !accountBlocks.length && items.length > 0 && items.every(item => !item.blocks.length),
-    accountVersion: cents(raw.accountVersion), itemsHash: typeof raw.itemsHash === "string" && /^[0-9a-f]{64}$/i.test(raw.itemsHash) ? raw.itemsHash : null,
+    // Sem a identificação do conteúdo (itemsHash) o servidor não teria como recusar uma conta que mudou: não libera.
+    canIssue: raw.canIssue === true && !unreadable && !accountBlocks.length && items.length > 0 && items.every(item => !item.blocks.length) && itemsHash !== null,
+    accountVersion: cents(raw.accountVersion), itemsHash,
   };
 }
 
@@ -241,7 +264,9 @@ function account(raw: unknown, index: number): ConsumptionAccountPanel | null {
   const document = normalizeNoteDocument(raw.document) ?? normalizeNoteDocument(raw.existing) ?? normalizeNoteDocument(existing);
   const accountId = typeof raw.accountId === "string" && UUID.test(raw.accountId) ? raw.accountId.toLowerCase() : preview?.accountId ?? null;
   if (!accountId) return null;
-  const state = oneOf(raw.state, NOTE_STATES) ?? (document ? document.state : preview ? "pending" : "unavailable");
+  const informed = noteState(raw.state) ?? (document ? document.state : preview ? "pending" : "unavailable");
+  // Nota emitida no ambiente de teste nunca aparece como "Emitida".
+  const state = informed === "issued" && document?.status === "issued" && document.environment === "homologation" ? TEST_NOTE_STATE : informed;
   return {
     accountId, label: text(raw.label, 80) ?? text(raw.suiteLabel, 80) ?? preview?.suiteLabel ?? `Conta ${index + 1}`, state, preview, document,
     previewError: isRecord(raw.previewError) ? text(raw.previewError.message, 240) : null, serverActions: serverActions(raw.actions),
@@ -276,7 +301,7 @@ function lodging(raw: unknown): LodgingNotePanel {
   const revision = integer(field("revision"));
   const noteBlocks = blocks(source.blocks);
   // Sem estado legível a nota fica "indisponível": nunca "pendente" por falta de informação.
-  const state = oneOf(source.state, NOTE_STATES) ?? "unavailable";
+  const state = noteState(source.state) ?? "unavailable";
   // recipient: null = sem tomador identificado. Só vale como informação quando a rota conseguiu conferir a reserva.
   const conferred = source.available !== false && !noteBlocks.some(entry => entry.code === "SOURCE_UNAVAILABLE");
   const savedRecipient = !("recipient" in source) || !conferred ? null
@@ -286,6 +311,7 @@ function lodging(raw: unknown): LodgingNotePanel {
     invoiceId: typeof id === "string" && UUID.test(id) ? id.toLowerCase() : null,
     revision: revision !== null && revision >= 0 ? revision : 0,
     number: text(field("number"), 20), amountCents: cents(source.amountCents) ?? cents(invoice?.amountCents),
+    invoiceAmountCents: cents(invoice?.amountCents),
     scope: oneOf(field("scope"), ["total", "lodging_only"] as const), consumptionOutsideCents: cents(source.consumptionOutsideCents),
     recipient: savedRecipient, description: text(source.description, 1000),
     eligible: typeof source.eligible === "boolean" ? source.eligible : null,
@@ -311,19 +337,29 @@ export function normalizeReservationNotesPanel(raw: unknown): ReservationNotesPa
   if (consumption.issuanceReady === false && !setupAlreadyExplained)
     consumptionBlocks.push({ code: "ISSUANCE_DISABLED", message: "A emissão de notas de consumo ainda não está ligada no sistema." });
   const states = accounts.map(entry => entry.state);
-  const meaningful = states.filter(entry => entry !== "not_applicable" && entry !== "unavailable");
+  const derived = panelConsumptionState(states);
+  const informed = noteState(consumption.state);
+  // "Emitida" no cartão só vale se alguma conta tem nota emitida de verdade (as de teste não contam).
   const state = lost || !list ? "unavailable"
-    : oneOf(consumption.state, NOTE_STATES)
-      ?? (meaningful.length ? consumptionNoteState(meaningful) : states.includes("unavailable") ? "unavailable" : "not_applicable");
+    : informed === "issued" && accounts.length > 0 && !states.includes("issued") ? derived : informed ?? derived;
   return {
     canWrite: raw.canWrite !== false && raw.canIssue !== false,
     lodging: lodging(raw.lodging),
     consumption: {
       state, accounts, blocks: consumptionBlocks, truncated: consumption.truncated === true,
+      hasTestNote: consumption.hasTestNote === true || raw.hasTestNote === true,
       environment: environment(consumption.environment) ?? environment(raw.environment)
         ?? accounts.map(entry => entry.preview?.environment ?? entry.document?.environment ?? null).find(Boolean) ?? null,
     },
   };
+}
+
+/** Estado do cartão de consumo a partir das contas: o que mais pede atenção vence; nota de teste nunca vira "emitida". */
+export function panelConsumptionState(states: readonly NoteState[]): NoteState {
+  for (const state of ["processing", "rejected", "pending", "cancelled", AWAITING_PAYMENT_STATE, "issued", TEST_NOTE_STATE, INCLUDED_IN_LODGING_STATE])
+    if (states.includes(state)) return state;
+  const other = states.find(entry => entry !== "not_applicable" && entry !== "unavailable");
+  return other ?? (states.includes("unavailable") ? "unavailable" : "not_applicable");
 }
 
 /** Mensagem que a rota devolveu (message nas rotas novas, error na rota de hospedagem); senão, a frase padrão. */
@@ -383,19 +419,26 @@ export function formatDateTime(value: string | null | undefined): string | null 
 
 /** Para quem vai a nota de consumo, nas palavras da tela. */
 export const consumerLabel = (cpf: string | null) => cpf ? `CPF ${formatTaxDocument(cpf)}` : "consumidor sem CPF na nota";
-/** Para quem vai a nota de hospedagem. Sem CPF/CNPJ e nome, a nota sai sem tomador identificado. */
+export const UNIDENTIFIED_RECIPIENT = "sem identificação de quem recebe";
+/** Para quem vai a nota de hospedagem. Sem CPF/CNPJ e nome, a nota sai sem identificar quem recebe. */
 export function recipientLabel(value: Recipient | null | undefined): string {
-  return value?.document && value.name ? `${value.name} (${formatTaxDocument(value.document)})` : "tomador não identificado";
+  return value?.document && value.name ? `${value.name} (${formatTaxDocument(value.document)})` : UNIDENTIFIED_RECIPIENT;
 }
 export const isTestEnvironment = (value: NfceEnvironment | null | undefined) => value === "homologation";
 export const TEST_NOTE_WARNING = "Nota de teste — sem valor fiscal";
 
 /** A frase única da confirmação: o que vai ser enviado, por quanto e para quem. */
 export function issueConfirmationSentence(input: { amountCents: number | null; target: string; test?: boolean }): string {
-  const amount = typeof input.amountCents === "number" ? `de ${formatCents(input.amountCents)} ` : "";
-  return input.test
-    ? `Você vai emitir uma nota de teste ${amount}para ${input.target}. Ela não tem valor fiscal.`
-    : `Você vai emitir uma nota fiscal de verdade ${amount}para ${input.target}.`;
+  const amount = typeof input.amountCents === "number" ? `de ${formatCents(input.amountCents)}` : "";
+  const target = input.target === UNIDENTIFIED_RECIPIENT ? `, ${UNIDENTIFIED_RECIPIENT}` : ` para ${input.target}`;
+  return (input.test
+    ? `Você vai emitir uma nota de teste ${amount}${target}. Ela não tem valor fiscal.`
+    : `Você vai emitir uma nota fiscal de verdade ${amount}${target}.`).replace(/ +,/g, ",").replace(/ {2,}/g, " ");
+}
+/** Frase de quando o valor recalculado no servidor é diferente do que a pessoa viu na confirmação. */
+export function amountChangedMessage(amountCents: number | null): string {
+  return typeof amountCents === "number" ? `O valor da nota mudou para ${formatCents(amountCents)}. Confira e confirme de novo.`
+    : "O valor da nota mudou. Confira e confirme de novo.";
 }
 
 /** Linha da taxa de serviço na prévia: fora da nota (padrão) ou somada a ela. Sem taxa, não há linha. */
@@ -441,36 +484,93 @@ export function lodgingBlocks(lodging: LodgingNotePanel, checkoutPassed: boolean
 }
 
 export type NoteActions = { issue: boolean; query: boolean; files: boolean; cancel: boolean };
+
+/** Nota de hospedagem enviada (ou emitida) no modelo antigo, com o consumo junto: o consumo da reserva já está nela. */
+export function lodgingAlreadyCoversConsumption(lodging: { state?: NoteState; status?: InvoiceState | null; scope?: "total" | "lodging_only" | null }): boolean {
+  const sent = lodging.status ? lodging.status === "issued" || lodging.status === "submitting" || lodging.status === "unknown"
+    : lodging.state === "issued" || lodging.state === "processing";
+  return sent && lodging.scope === "total";
+}
+export const COVERED_BY_LODGING_MESSAGE = "O consumo desta reserva já saiu na nota de hospedagem. Emitir também a nota de consumo cobraria imposto duas vezes. "
+  + "Se a nota de hospedagem for cancelada, a nota de consumo volta a ficar disponível.";
+/**
+ * Bloqueio que o painel aplica sozinho, mesmo que a rota ainda libere a conta: nota de hospedagem com o consumo
+ * junto impede a nota de consumo de verdade. Em ambiente de teste a nota de consumo sai só como teste, sem
+ * mexer na nota de hospedagem, e por isso continua liberada.
+ */
+export function consumptionCoveredByLodging(lodging: Parameters<typeof lodgingAlreadyCoversConsumption>[0], environment: NfceEnvironment | null | undefined): boolean {
+  return lodgingAlreadyCoversConsumption(lodging) && environment !== "homologation";
+}
+
+/**
+ * Conta cujo consumo sai na nota de hospedagem, lida no ambiente de teste: não existe nota de consumo de verdade
+ * para ela, mas o servidor pode liberar uma nota de TESTE (sem valor fiscal, sem mexer na nota de hospedagem).
+ * Só vale com a liberação explícita do servidor e só no ambiente de teste; em produção, nunca.
+ */
+export function testOnlyIssue(entry: ConsumptionAccountPanel): boolean {
+  return entry.state === INCLUDED_IN_LODGING_STATE && entry.preview?.environment === "homologation" && entry.serverActions?.issue === true;
+}
+
 /**
  * O que cada estado permite. Quem só consulta vê os arquivos, mas não emite, consulta a SEFAZ nem cancela.
- * O que o servidor informou em actions só restringe: nunca libera além do que o estado da conta permite. A exceção
- * é a consulta de uma nota recusada, que o servidor pede quando ainda falta confirmar a recusa na SEFAZ.
+ * O que o servidor informou em actions só restringe: nunca libera além do que o estado da conta permite. As exceções
+ * são as consultas que o servidor pede: a de uma nota recusada (falta confirmar a recusa na SEFAZ) e a de uma nota
+ * emitida (conferir um cancelamento que ficou sem resposta).
+ * covered: a nota de hospedagem já levou o consumo (ver consumptionCoveredByLodging); nada de nota de consumo nova.
  */
-export function consumptionAccountActions(entry: ConsumptionAccountPanel, canWrite: boolean): NoteActions {
+export function consumptionAccountActions(entry: ConsumptionAccountPanel, canWrite: boolean, covered = false): NoteActions {
   const server = entry.serverActions ?? {};
-  const live = entry.document && (entry.document.status === "issued" || entry.document.status === "submitting" || entry.document.status === "unknown");
+  const status = entry.document?.status ?? null;
+  const live = status === "issued" || status === "submitting" || status === "unknown";
   return {
-    issue: canWrite && !live && (entry.state === "pending" || entry.state === "rejected" || entry.state === "cancelled")
-      && entry.preview?.canIssue === true && server.issue !== false,
-    query: canWrite && !!entry.document && (entry.state === "processing" || (entry.state === "rejected" && server.query === true)),
-    files: !!entry.document && (entry.document.status === "issued" || entry.document.status === "cancelled") && server.download !== false,
-    cancel: canWrite && entry.document?.status === "issued" && server.cancel !== false,
+    issue: canWrite && !covered && !live && (isOpenNoteState(entry.state) || testOnlyIssue(entry)) && entry.preview?.canIssue === true && server.issue !== false,
+    query: canWrite && !!entry.document && (entry.state === "processing"
+      || ((entry.state === "rejected" || status === "issued") && server.query === true)),
+    files: !!entry.document && (status === "issued" || status === "cancelled") && server.download !== false,
+    cancel: canWrite && status === "issued" && server.cancel !== false,
   };
 }
 export function lodgingActions(lodging: LodgingNotePanel, canWrite: boolean, blocked: boolean): NoteActions {
   const open = lodging.status === null || lodging.status === "draft" || lodging.status === "rejected" || lodging.status === "cancelled";
   return {
-    issue: canWrite && !blocked && open && (lodging.state === "pending" || lodging.state === "rejected" || lodging.state === "cancelled"),
+    // Sem o valor calculado não há o que confirmar: a pessoa precisa ver quanto vai sair na nota.
+    issue: canWrite && !blocked && open && isOpenNoteState(lodging.state) && typeof lodging.amountCents === "number" && lodging.amountCents > 0,
     query: canWrite && lodging.state === "processing",
     files: !!lodging.invoiceId && (lodging.status === "issued" || lodging.status === "cancelled"),
     // A nota de hospedagem é cancelada no portal nacional; aqui só se confere se o cancelamento já consta.
     cancel: canWrite && lodging.status === "issued",
   };
 }
+/** XML da nota de hospedagem: o caminho que a rota mandou ou, sem ele, a rota de XML da nota emitida. */
+export function lodgingXmlHref(lodging: Pick<LodgingNotePanel, "xmlHref" | "invoiceId" | "status">): string | null {
+  if (lodging.xmlHref) return lodging.xmlHref;
+  return lodging.invoiceId && (lodging.status === "issued" || lodging.status === "cancelled")
+    ? gestaoPath(`/api/reservations/invoices/${encodeURIComponent(lodging.invoiceId)}/xml`) : null;
+}
 
-/** Nota de hospedagem antiga (modelo "total") já levou o consumo junto: avisar antes de emitir a nota de consumo. */
-export function lodgingAlreadyCoversConsumption(lodging: { state: NoteState; scope?: "total" | "lodging_only" | null }): boolean {
-  return lodging.state === "issued" && lodging.scope === "total";
+export const HAND_ADJUSTED_MESSAGE = "Valor ajustado à mão: sai na nota de hospedagem.";
+/** Avisos que valem também com a nota já emitida: a conta mudou depois da emissão. */
+export function issuedAccountWarnings(entry: ConsumptionAccountPanel): NoteBlock[] {
+  return entry.document?.status === "issued" ? previewBlocks(entry.preview).filter(block => block.code === "ACCOUNT_CHANGED") : [];
+}
+/**
+ * Frases de uma conta que não vai receber nota de consumo agora (aguardando pagamento, incluída na nota de
+ * hospedagem, valor ajustado à mão...). Vale o que a rota explicou; sem explicação, a frase padrão do estado.
+ */
+export function accountStateNotes(entry: ConsumptionAccountPanel): string[] {
+  if (isOpenNoteState(entry.state) || entry.document?.status === "issued") return [];
+  const fromRoute = previewBlocks(entry.preview).filter(block => !SETUP_BLOCKS.includes(block.code) && !PRODUCT_BLOCKS.includes(block.code))
+    .map(block => block.message);
+  if (entry.state === AWAITING_PAYMENT_STATE)
+    return fromRoute.length ? fromRoute : ["Esta conta ainda não foi paga. A nota de consumo só pode ser emitida depois do pagamento."];
+  if (entry.state === INCLUDED_IN_LODGING_STATE) {
+    // Valor corrigido à mão na reserva: a frase é sempre a mesma, venha ou não explicada pela rota.
+    const adjusted = previewBlocks(entry.preview).some(block => block.code === "LOCAL_ADJUSTMENT");
+    if (adjusted) return [HAND_ADJUSTED_MESSAGE, ...fromRoute.filter(message => !/ajustad[oa] à mão/i.test(message))];
+    return fromRoute.length ? fromRoute : ["O consumo desta conta sai na nota de hospedagem. Não há nota de consumo a emitir."];
+  }
+  if (entry.state === "not_applicable") return ["Esta conta não tem consumo para nota."];
+  return [];
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -494,6 +594,20 @@ export function classifyFiscalResponse(status: number, body: unknown, fallback: 
   return { ok: false, answered: true, message: fiscalFailureMessage(record, status === 403 ? "Seu acesso não permite esta ação." : fallback), body: record };
 }
 
+/**
+ * O servidor recusou porque o que seria emitido é diferente do que a pessoa viu na confirmação (valor da nota de
+ * hospedagem ou conteúdo da conta de consumo). Nada foi enviado: a tela reabre a confirmação com o valor novo.
+ * amountCents é o valor novo quando a rota o informou.
+ */
+export function amountChangeFromResult(result: FiscalPostResult): { amountCents: number | null; message: string | null } | null {
+  if (result.ok || !result.answered || !result.body) return null;
+  const code = text(result.body.code, 60);
+  // Recusa que veio com uma nota junto não é "mudou antes de enviar": a nota existe e tem situação própria.
+  if ((code !== "AMOUNT_CHANGED" && code !== "ACCOUNT_CHANGED") || isRecord(result.body.document)) return null;
+  const amount = cents(result.body.amountCents);
+  return { amountCents: amount !== null && amount > 0 ? amount : null, message: text(result.body.message, 300) };
+}
+
 /** Identificador do pedido de emissão, gerado no navegador: repetir o mesmo pedido nunca emite duas notas. */
 export function newRequestId(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -504,6 +618,7 @@ export function newRequestId(): string {
 }
 
 export type NoteFeedback = { tone: "success" | "pending" | "danger"; message: string };
+export const UNREAD_FEEDBACK: NoteFeedback = { tone: "pending", message: "Pedido enviado, mas não foi possível reler a situação. Atualize a página antes de qualquer nova tentativa." };
 /** O que dizer depois de um pedido, conforme o estado em que a nota ficou. */
 export function feedbackForState(kind: "lodging" | "consumption", state: NoteState | null, detail: { test?: boolean; rejection?: string | null } = {}): NoteFeedback {
   const name = kind === "lodging" ? "Nota de hospedagem" : detail.test ? "Nota de consumo de teste" : "Nota de consumo";
@@ -523,4 +638,20 @@ export function consumptionFeedback(state: NoteState | null, detail: { serverMes
   if (!serverMessage) return base;
   const warn = detail.test && state === "issued" && !/teste/i.test(serverMessage);
   return { tone: base.tone, message: warn ? `${serverMessage} É uma nota de teste, sem valor fiscal.` : serverMessage };
+}
+
+/** Retorno de uma ação na nota de consumo: a frase da rota, com o tom do estado em que a conta ficou depois de reler. */
+export function accountActionFeedback(accountId: string, fresh: ReservationNotesPanelData | null, result: FiscalPostResult): NoteFeedback {
+  const entry = fresh?.consumption.accounts.find(item => item.accountId === accountId);
+  const returned = normalizeNoteDocument(result.body?.document);
+  // Recusa sem nota junto (conta mudou, produto sem vínculo, sem permissão...): nada foi emitido; vale a frase da rota.
+  if (!result.ok && !returned) return { tone: "danger", message: result.message };
+  const note = entry?.document ?? returned;
+  const state = entry?.state ?? note?.state ?? null;
+  if (!state) return result.ok ? UNREAD_FEEDBACK : { tone: "danger", message: result.message };
+  const test = isTestEnvironment(note?.environment ?? fresh?.consumption.environment);
+  // Nota emitida em teste: o tom é o de uma emissão concluída, mas a frase nunca diz só "emitida".
+  return consumptionFeedback(state === TEST_NOTE_STATE ? "issued" : state, {
+    serverMessage: result.ok ? (typeof result.body.message === "string" ? result.body.message : null) : result.message,
+    test: test || state === TEST_NOTE_STATE, rejection: note?.rejectionMessage });
 }
