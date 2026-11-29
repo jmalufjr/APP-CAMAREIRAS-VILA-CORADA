@@ -72,10 +72,14 @@ async function collect(trigger: DfeRunTrigger, actor: string, sources?: readonly
   return NextResponse.json({ ok: true, ...collected }, { headers });
 }
 
-/** A Vercel chama uma vez por dia em produção. */
+/**
+ * A Vercel chama uma vez por dia (CRON_SECRET). O agendador do banco chama de hora em hora com uma senha
+ * própria (FISCAL_COLLECT_SECRET), para o segredo do cron da Vercel não precisar ficar gravado no banco.
+ */
 export async function GET(request: NextRequest) {
-  const secret = process.env.CRON_SECRET;
-  if (!secret || !sameSecret(request.headers.get("authorization"), secret)) {
+  const received = request.headers.get("authorization");
+  const secrets = [process.env.CRON_SECRET, process.env.FISCAL_COLLECT_SECRET].filter((value): value is string => Boolean(value));
+  if (!secrets.some((secret) => sameSecret(received, secret))) {
     return failure(401, "UNAUTHORIZED", "Acesso não autorizado.");
   }
   const switches = fiscalCollectionSwitches();

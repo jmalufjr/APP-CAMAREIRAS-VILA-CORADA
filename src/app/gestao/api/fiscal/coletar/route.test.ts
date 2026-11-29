@@ -45,6 +45,16 @@ describe("coleta agendada (GET)", () => {
     expect(mock.run).not.toHaveBeenCalled();
   });
 
+  it("senha própria do agendador do banco (FISCAL_COLLECT_SECRET): aceita a certa, recusa a errada e a vazia", async () => {
+    vi.stubEnv("FISCAL_COLLECT_SECRET", "senha-do-agendador-do-banco");
+    expect((await GET(cron("Bearer senha-do-agendador-do-banco"))).status).toBe(200);
+    expect((await GET(cron(`Bearer ${SECRET}`))).status).toBe(200);
+    expect((await GET(cron("Bearer senha-do-agendador-do-bancox"))).status).toBe(401);
+    vi.stubEnv("FISCAL_COLLECT_SECRET", "");
+    expect((await GET(cron("Bearer "))).status).toBe(401);
+    expect((await GET(cron("Bearer senha-do-agendador-do-banco"))).status).toBe(401);
+  });
+
   it("chaves de coleta desligadas: 204 sem corpo e sem consultar nada", async () => {
     mock.switches.mockReturnValue({ nfse: false, dfe: false, acknowledgement: false });
     const response = await GET(cron(`Bearer ${SECRET}`));
