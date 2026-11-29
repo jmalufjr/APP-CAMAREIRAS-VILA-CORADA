@@ -26,6 +26,7 @@ import {
   RefreshCw,
   Plug,
   Languages,
+  Hotel,
 } from "lucide-react";
 
 interface NavItem {
@@ -83,7 +84,7 @@ const adminNav: NavItem[] = [
   { href: "/integracao", label: "Integração", icon: Plug, matchPrefixes: ["/integracao", "/dashboard/api-tokens", "/dashboard/email-envio"] },
   { href: "/usuarios", label: "Usuários", icon: Users },
   { href: "/questoes-respostas", label: "Questões e Respostas", icon: HelpCircle },
-  ...(process.env.NEXT_PUBLIC_GESTAO_ENABLED === "true" ? [{ href: "/gestao", label: "Gestão (reservas, financeiro e fiscal)", icon: BookOpen }] : []),
+  ...(process.env.NEXT_PUBLIC_GESTAO_ENABLED === "true" ? [{ href: "/gestao", label: "Módulo de gestão", icon: Hotel, matchPrefixes: ["/gestao"] }] : []),
 ];
 
 const gerenteNav: NavItem[] = [
