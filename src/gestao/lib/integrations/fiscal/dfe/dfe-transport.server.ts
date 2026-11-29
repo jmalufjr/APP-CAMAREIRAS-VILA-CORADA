@@ -1,12 +1,17 @@
 import "server-only";
 
 import { request as httpsRequest } from "node:https";
+import { SEFAZ_EXTRA_CA_ENV, SEFAZ_UNTRUSTED_TLS_CODES, sefazTrustedAuthorities } from "../sefaz-trust.server";
 import type { DfeCredential } from "./dfe-certificate.server";
 
 /**
  * Transporte SOAP 1.2 com o certificado da empresa (mTLS) para os três serviços nacionais usados na coleta.
  * Só produção: não há endereço de homologação aqui, e o endereço nunca vem de quem chama.
  * Erros levam só um código (DFE_...): nada de URL, certificado, XML ou texto da SEFAZ.
+ *
+ * A conferência do certificado do servidor nunca é desligada. Se o Node não reconhecer a autoridade da SEFAZ
+ * (cadeia ICP-Brasil), o erro sai como DFE_TLS_UNTRUSTED e a correção é informar a cadeia do servidor na variável
+ * opcional FISCAL_SEFAZ_EXTRA_CA_PEM_BASE64 (ver ../sefaz-trust.server), que só soma autoridades às do Node.
  */
 
 const SERVICES = {
@@ -72,6 +77,9 @@ export function createDfeSoapRequest(credential: DfeCredential): DfeSoapRequest 
     const body = Buffer.from(soapEnvelope(service, message), "utf8");
     if (body.length > MAX_REQUEST_BYTES) return Promise.reject(issue("REQUEST_TOO_LARGE"));
     const timeout = Math.max(1_000, Math.min(DFE_REQUEST_TIMEOUT_MS, Math.floor(timeoutMs)));
+    const ca = sefazTrustedAuthorities(process.env[SEFAZ_EXTRA_CA_ENV]);
+    // Valor configurado mas ilegível: falha fechada, sem transmitir.
+    if (ca === null) return Promise.reject(issue("EXTRA_CA_INVALID"));
     return new Promise<string>((resolve, reject) => {
       const req = httpsRequest({
         hostname: target.host,
@@ -80,6 +88,7 @@ export function createDfeSoapRequest(credential: DfeCredential): DfeSoapRequest 
         path: target.path,
         cert: credential.chainPem,
         key: credential.keyPem,
+        ...(ca ? { ca } : {}),
         minVersion: "TLSv1.2",
         rejectUnauthorized: true,
         agent: false,
@@ -108,7 +117,8 @@ export function createDfeSoapRequest(credential: DfeCredential): DfeSoapRequest 
       // Tempo total da chamada (conexão + resposta), não só de inatividade.
       const timer = setTimeout(() => req.destroy(issue("TIMEOUT")), timeout);
       req.on("close", () => clearTimeout(timer));
-      req.on("error", error => reject(/^DFE_[A-Z0-9_]+$/.test(error.message) ? error : issue("NETWORK")));
+      req.on("error", (error: Error & { code?: unknown }) => reject(/^DFE_[A-Z0-9_]+$/.test(error.message) ? error
+        : issue(typeof error.code === "string" && SEFAZ_UNTRUSTED_TLS_CODES.has(error.code) ? "TLS_UNTRUSTED" : "NETWORK")));
       req.end(body);
     });
   };

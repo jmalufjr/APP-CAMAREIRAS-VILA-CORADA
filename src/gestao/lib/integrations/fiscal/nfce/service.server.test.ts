@@ -192,6 +192,11 @@ describe("autorização (transporte)", () => {
     vi.stubEnv("FISCAL_NFCE_EXTRA_CA_PEM_BASE64", "bm90LWEtY2VydA==");
     expect(await authorizeNfce(homologation.signedXml, certificate, "homologation")).toMatchObject({ outcome: "unknown", reason: "network" });
     expect(net.calls).toHaveLength(1);
+    // O nome comum aos serviços da SEFAZ (o mesmo da coleta de NF-e e CT-e) vale quando o da nota de consumo não existe.
+    vi.stubEnv("FISCAL_NFCE_EXTRA_CA_PEM_BASE64", "");
+    vi.stubEnv("FISCAL_SEFAZ_EXTRA_CA_PEM_BASE64", Buffer.from(authority).toString("base64"));
+    expect(await authorizeNfce(homologation.signedXml, certificate, "homologation")).toMatchObject({ outcome: "authorized" });
+    expect((net.calls[1].options.ca as string[]).at(-1)?.trim()).toBe(authority.trim());
   });
 });
 

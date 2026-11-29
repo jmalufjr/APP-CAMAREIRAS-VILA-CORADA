@@ -34,7 +34,7 @@ function reply(answer: Reply) {
   return sent;
 }
 
-afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); });
+afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe("transporte SOAP com certificado", () => {
   it("fala só com os três endereços nacionais de produção, em TLS 1.2+, com certificado e sem SOAPAction", async () => {
@@ -78,6 +78,28 @@ describe("transporte SOAP com certificado", () => {
     const outcome = expect(pending).rejects.toThrow(/^DFE_TIMEOUT$/);
     await vi.advanceTimersByTimeAsync(5_001);
     await outcome;
+  });
+
+  it("certificado de segurança da SEFAZ não reconhecido tem código próprio; a cadeia extra só soma confiança", async () => {
+    const sent = reply({ error: Object.assign(new Error("unable to verify the first certificate"), { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" }) });
+    await expect(createDfeSoapRequest(credential)("nfeDistribution", "<distDFeInt/>")).rejects.toThrow(/^DFE_TLS_UNTRUSTED$/);
+    // Sem a variável, valem as autoridades padrão do Node.
+    expect(sent[0].options).not.toHaveProperty("ca");
+
+    const authority = ["-----BEGIN CERTIFICATE-----", "Q0FERUlBIFNJTlRFVElDQQ==", "-----END CERTIFICATE-----"].join(String.fromCharCode(10));
+    vi.stubEnv("FISCAL_SEFAZ_EXTRA_CA_PEM_BASE64", Buffer.from(authority).toString("base64"));
+    const trusted = reply({ body: "<retorno><cStat>137</cStat></retorno>" });
+    await createDfeSoapRequest(credential)("nfeDistribution", "<distDFeInt/>");
+    const ca = trusted[0].options.ca as string[];
+    expect(ca.length).toBeGreaterThan(50);
+    expect(ca[ca.length - 1]).toBe(authority);
+    expect(trusted[0].options.rejectUnauthorized).toBe(true);
+
+    // Valor ilegível: falha fechada, sem abrir conexão.
+    vi.stubEnv("FISCAL_SEFAZ_EXTRA_CA_PEM_BASE64", "bm90LWEtY2VydA==");
+    net.request.mockClear();
+    await expect(createDfeSoapRequest(credential)("nfeDistribution", "<distDFeInt/>")).rejects.toThrow(/^DFE_EXTRA_CA_INVALID$/);
+    expect(net.request).not.toHaveBeenCalled();
   });
 
   it("mensagem inválida nem chega a abrir conexão", () => {

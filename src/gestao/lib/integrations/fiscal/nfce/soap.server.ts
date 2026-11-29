@@ -1,7 +1,7 @@
 import "server-only";
 import { request } from "node:https";
-import { rootCertificates } from "node:tls";
 import type { NfceEnvironment } from "../notes-contract";
+import { SEFAZ_EXTRA_CA_ENV, SEFAZ_UNTRUSTED_TLS_CODES, sefazTrustedAuthorities } from "../sefaz-trust.server";
 import type { NfcePemCertificate } from "./certificate.server";
 import { NFE_NS } from "./text";
 
@@ -52,7 +52,7 @@ export class NfceTransportError extends Error {
 }
 
 /** Erros de TLS em que este servidor não reconhece a autoridade que emitiu o certificado da SEFAZ. */
-const UNTRUSTED = new Set(["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_GET_ISSUER_CERT", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "DEPTH_ZERO_SELF_SIGNED_CERT", "CERT_UNTRUSTED"]);
+const UNTRUSTED = SEFAZ_UNTRUSTED_TLS_CODES;
 
 /** Frase em português simples para uma falha de transporte. */
 export function nfceTransportMessage(error: NfceTransportError): string {
@@ -65,13 +65,13 @@ export function nfceTransportMessage(error: NfceTransportError): string {
 /**
  * Autoridades extras (PEM em base64) somadas às do Node, para o caso de o SVRS usar cadeia ICP-Brasil que o Node
  * não traz. Só acrescenta confiança a uma cadeia informada de propósito: a conferência do servidor nunca é desligada.
+ * As regras são as de ../sefaz-trust.server, as mesmas da coleta de NF-e e CT-e.
  */
 function trustedAuthorities(): string[] | undefined {
-  const encoded = process.env.FISCAL_NFCE_EXTRA_CA_PEM_BASE64;
-  if (!encoded) return undefined;
-  const extra = Buffer.from(encoded, "base64").toString("utf8").match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g);
-  if (!extra?.length) throw new NfceTransportError("network", "EXTRA_CA_INVALID");
-  return [...rootCertificates, ...extra];
+  // O nome próprio da nota de consumo vale primeiro; sem ele, o nome comum aos serviços da SEFAZ (o mesmo da coleta).
+  const authorities = sefazTrustedAuthorities(process.env.FISCAL_NFCE_EXTRA_CA_PEM_BASE64 || process.env[SEFAZ_EXTRA_CA_ENV]);
+  if (authorities === null) throw new NfceTransportError("network", "EXTRA_CA_INVALID");
+  return authorities;
 }
 
 const errorCode = (error: unknown) => {
