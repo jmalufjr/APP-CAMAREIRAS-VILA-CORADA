@@ -1,12 +1,16 @@
-import type { NoteState, ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import type { ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { hasTestNote } from "../fiscal-note-state";
 
 /**
- * Regras puras da seção "Emitir notas": o que falta em cada reserva encerrada e os números da visão geral.
+ * Regras puras da seção "Emitir notas": o que falta em cada reserva encerrada, os números da visão geral e
+ * quais botões a linha oferece.
  * "Falta" = a reserva não tem nota válida daquele tipo (nunca emitida, recusada ou cancelada).
  * "Com problema" = nota recusada ou enviada sem resposta, que precisa de uma olhada.
+ * Nota de teste, consumo já incluído na nota de hospedagem e conta aguardando pagamento NÃO são falta: nesses
+ * casos não existe nota de consumo a emitir agora.
  */
-const MISSING: readonly NoteState[] = ["pending", "rejected", "cancelled"];
-const PROBLEM: readonly NoteState[] = ["rejected", "processing"];
+const MISSING: readonly string[] = ["pending", "rejected", "cancelled"];
+const PROBLEM: readonly string[] = ["rejected", "processing"];
 
 export type EmissionNeed = {
   /** Falta a nota de hospedagem. */
@@ -19,16 +23,21 @@ export type EmissionNeed = {
   problems: number;
   /** Alguma das duas leituras não respondeu: não dá para afirmar nada. */
   unknown: boolean;
+  /** Existe nota de consumo emitida só em teste (sem valor fiscal): nunca conta como emitida. */
+  test: boolean;
 };
 
 export function emissionNeed(notes: ReservationNotesSummary): EmissionNeed {
-  const consumption = MISSING.includes(notes.consumption.state);
+  const lodgingState: string = notes.lodging.state;
+  const consumptionState: string = notes.consumption.state;
+  const consumption = MISSING.includes(consumptionState);
   return {
-    lodging: MISSING.includes(notes.lodging.state),
+    lodging: MISSING.includes(lodgingState),
     consumption,
     consumptionAccounts: consumption ? Math.max(1, notes.consumption.pendingCount) : 0,
-    problems: Number(PROBLEM.includes(notes.lodging.state)) + Number(PROBLEM.includes(notes.consumption.state)),
-    unknown: notes.lodging.state === "unavailable" || notes.consumption.state === "unavailable",
+    problems: Number(PROBLEM.includes(lodgingState)) + Number(PROBLEM.includes(consumptionState)),
+    unknown: lodgingState === "unavailable" || consumptionState === "unavailable",
+    test: hasTestNote(notes.consumption),
   };
 }
 
@@ -76,6 +85,8 @@ export type EmissionSummary = {
   problemNotes: number;
   /** Reservas em que a consulta não respondeu. */
   unknown: number;
+  /** Reservas com nota de consumo emitida só em teste. */
+  testNotes: number;
 };
 
 export function summarizeEmission(needs: readonly EmissionNeed[]): EmissionSummary {
@@ -85,7 +96,8 @@ export function summarizeEmission(needs: readonly EmissionNeed[]): EmissionSumma
     consumptionAccountsMissing: summary.consumptionAccountsMissing + need.consumptionAccounts,
     problemNotes: summary.problemNotes + need.problems,
     unknown: summary.unknown + Number(need.unknown),
-  }), { reservations: 0, lodgingMissing: 0, consumptionAccountsMissing: 0, problemNotes: 0, unknown: 0 });
+    testNotes: summary.testNotes + Number(need.test),
+  }), { reservations: 0, lodgingMissing: 0, consumptionAccountsMissing: 0, problemNotes: 0, unknown: 0, testNotes: 0 });
 }
 
 /** Frase curta do que falta, para a linha da reserva e para leitor de tela. */
@@ -95,4 +107,114 @@ export function missingSentence(need: EmissionNeed): string {
   if (need.lodging) return "Falta a nota de hospedagem";
   if (need.consumption) return need.consumptionAccounts > 1 ? `Faltam ${need.consumptionAccounts} notas de consumo` : "Falta a nota de consumo";
   return need.problems > 0 ? "Nota aguardando resposta" : "Nada pendente";
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Onde o consumo sai e quanto a nota de hospedagem leva
+// ---------------------------------------------------------------------------------------------------------------
+
+/** O que estas contas precisam saber de uma cobrança da reserva. */
+export type EmissionCharge = {
+  kind: string; source?: string | null; status: string; amountCents: number;
+  sourceKey?: string | null; sourceAmountCents?: number | null; localItems?: readonly unknown[] | null;
+};
+
+const ACCOUNT_KEY = /^consumption-account:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const importedConsumption = (charge: EmissionCharge) => charge.status === "active" && charge.kind === "consumption" && charge.source === "consumption_api";
+/** Conta do aplicativo cujo valor foi corrigido à mão: fica na nota de hospedagem, não vai para a nota de consumo. */
+const adjustedByHand = (charge: EmissionCharge) => (charge.localItems != null && charge.localItems.length > 0)
+  || (typeof charge.sourceAmountCents === "number" && charge.sourceAmountCents !== charge.amountCents);
+
+export type ConsumptionSplit = {
+  /** Consumo do aplicativo que sai em nota de consumo. */
+  ownNoteCents: number;
+  /** Consumo do aplicativo com valor ajustado à mão: sai na nota de hospedagem. */
+  adjustedCents: number;
+  /** Contas de consumo (id) que podem ter nota própria, na ordem em que aparecem. */
+  accountIds: string[];
+};
+
+/**
+ * Separa o consumo vindo do aplicativo entre o que tem nota própria e o que fica na nota de hospedagem.
+ * Espelha a regra combinada para toda a área (valor ajustado à mão não vai para a nota de consumo); a decisão
+ * que vale na emissão é sempre a do servidor, mostrada na confirmação.
+ */
+export function splitConsumption(charges: readonly EmissionCharge[]): ConsumptionSplit {
+  const split: ConsumptionSplit = { ownNoteCents: 0, adjustedCents: 0, accountIds: [] };
+  for (const charge of charges) {
+    if (!importedConsumption(charge)) continue;
+    if (adjustedByHand(charge)) { split.adjustedCents += charge.amountCents; continue; }
+    split.ownNoteCents += charge.amountCents;
+    const id = ACCOUNT_KEY.exec(charge.sourceKey ?? "")?.[1].toLowerCase();
+    if (id && !split.accountIds.includes(id)) split.accountIds.push(id);
+  }
+  return split;
+}
+
+/**
+ * Valor previsto da PRÓXIMA nota de hospedagem. Com a nota de consumo valendo de verdade (ligada, em produção),
+ * o consumo do aplicativo sai à parte; fora disso a nota de hospedagem leva tudo, como sempre foi.
+ */
+export function lodgingForecastCents(stayTotalCents: number, split: ConsumptionSplit, consumptionNoteLive: boolean): number {
+  return consumptionNoteLive ? stayTotalCents - split.ownNoteCents : stayTotalCents;
+}
+
+/**
+ * Diferença entre a nota de hospedagem já emitida e o que a reserva vale hoje (positivo = a reserva vale mais
+ * que a nota). Nota que saiu com o consumo dentro é comparada com o total; nota só de hospedagem, com o total
+ * sem o consumo que tem nota própria. null = sem dados confiáveis para comparar.
+ */
+export function lodgingDifferenceCents(
+  note: { state: string; amountCents?: number; scope?: string },
+  stayTotalCents: number | null,
+  split: ConsumptionSplit,
+): number | null {
+  if (note.state !== "issued" || typeof note.amountCents !== "number" || stayTotalCents === null) return null;
+  if (note.scope !== "total" && note.scope !== "lodging_only") return null;
+  const expected = note.scope === "total" ? stayTotalCents : stayTotalCents - split.ownNoteCents;
+  return expected - note.amountCents;
+}
+
+/**
+ * A mesma diferença, para a tela de UMA reserva, que já tem o valor recalculado pelo servidor: nota que saiu com
+ * o consumo dentro é comparada com o total da estadia; nota só de hospedagem, com o valor que a nota teria hoje
+ * (só quando a regra de hoje também é "só hospedagem"; senão não há como comparar e não se afirma nada).
+ */
+export function issuedInvoiceDifferenceCents(
+  invoice: { status: string; amountCents: number; scope: string },
+  current: { scope: string; amountCents: number; stayTotalCents: number },
+): number | null {
+  if (invoice.status !== "issued" || !Number.isSafeInteger(invoice.amountCents)) return null;
+  if (invoice.scope === "total") return current.stayTotalCents - invoice.amountCents;
+  if (invoice.scope === "lodging_only" && current.scope === "lodging_only") return current.amountCents - invoice.amountCents;
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Botões da linha
+// ---------------------------------------------------------------------------------------------------------------
+
+export type EmissionActions = {
+  /** "Emitir hospedagem": falta a nota e a leitura respondeu. */
+  lodging: boolean;
+  /** "Emitir consumo": há conta paga sem nota válida. */
+  consumption: boolean;
+  /** A nota de consumo emitida agora seria só de teste (o botão avisa). */
+  consumptionIsTest: boolean;
+};
+
+/**
+ * Quais botões a linha oferece. Fechado por padrão: sem acesso de administrador, sem leitura ou sem pendência
+ * não há botão. Em teste o botão de consumo também aparece quando o consumo já está incluído na nota de
+ * hospedagem, para dar para experimentar sem mexer na nota de verdade; quem decide se pode é o servidor.
+ */
+export function emissionActions(notes: ReservationNotesSummary, options: { canWrite: boolean; testEnvironment: boolean; hasAccounts: boolean }): EmissionActions {
+  const need = emissionNeed(notes);
+  const consumptionState: string = notes.consumption.state;
+  const tryOut = options.testEnvironment && options.hasAccounts && !need.test && consumptionState === "included_in_lodging";
+  return {
+    lodging: options.canWrite && need.lodging,
+    consumption: options.canWrite && (need.consumption || tryOut),
+    consumptionIsTest: options.testEnvironment,
+  };
 }

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { NOTE_STATE_LABELS, NOTE_STATE_TONES, type NoteState } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { noteStateView, type FiscalNoteState, type NoteStateView } from "./fiscal-note-state";
 import styles from "./fiscal.module.css";
 
 /** Peças de tela comuns às seis seções fiscais. Sem estado e sem servidor: servem em página e em componente cliente. */
@@ -21,8 +21,14 @@ export function Notice({ tone, title, children, role = "status" }: { tone?: Excl
   </div>;
 }
 
-export function StatePill({ state, label }: { state: NoteState; label?: string }) {
-  return <span className={styles.pill} data-tone={NOTE_STATE_TONES[state]}>{label ?? NOTE_STATE_LABELS[state]}</span>;
+/**
+ * Selo do estado de uma nota: o mesmo nome e a mesma cor dos selos da reserva (ver fiscal-note-state.ts).
+ * "suffix" acrescenta um aviso ao nome (ex.: "Emitida · conferir diferença"); "tone" troca só a cor, para o
+ * aviso não ficar verde.
+ */
+export function StatePill({ state, suffix, tone }: { state: FiscalNoteState | string; suffix?: string; tone?: NoteStateView["tone"] }) {
+  const view = noteStateView(state);
+  return <span className={styles.pill} data-tone={tone ?? view.tone}>{suffix ? `${view.label} · ${suffix}` : view.label}</span>;
 }
 
 export function Pill({ tone = "neutral", children, plain = false }: { tone?: Tone; children: ReactNode; plain?: boolean }) {

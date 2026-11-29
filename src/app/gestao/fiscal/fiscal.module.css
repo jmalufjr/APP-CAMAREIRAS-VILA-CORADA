@@ -1,8 +1,11 @@
 /*
  * Folha única das seis seções da área fiscal. As cores ficam em variáveis no topo (.page) para as páginas
  * não repetirem valores soltos. A área de gestão é sempre clara (gestao-scoped.css fixa color-scheme: light).
+ * .tokens leva só as cores para uma tela que tem moldura própria (a preparação antiga da nota de hospedagem),
+ * para os avisos e botões desta folha não ficarem sem borda, fundo e cor fora de .page.
  */
-.page {
+.page,
+.tokens {
   --f-paper: #fffdfa;
   --f-soft: #f6f0e9;
   --f-ink: #2f2728;
@@ -24,6 +27,8 @@
   --f-bad-line: #dfb1b3;
   --f-neutral: #5e5350;
   --f-neutral-bg: #efe9e5;
+}
+.page {
   display: grid;
   gap: 1.15rem;
   max-width: 88rem;
@@ -216,6 +221,8 @@ a.stat:focus-visible { outline: 3px solid var(--f-gold); outline-offset: 2px; }
 .resultList li span { color: var(--f-muted); }
 
 .healthActions { display: grid; gap: 0.7rem; }
+.collectNow { display: grid; gap: 0.6rem; justify-items: start; margin-top: 0.9rem; }
+.collectNow .notice { width: 100%; }
 .problemList { display: grid; gap: 0.3rem; margin: 0.2rem 0 0; padding-left: 1.1rem; font-size: 0.86rem; line-height: 1.5; }
 
 /* ---------- Emitir: o que falta em cada reserva ---------- */
@@ -223,6 +230,10 @@ a.stat:focus-visible { outline: 3px solid var(--f-gold); outline-offset: 2px; }
 .missing > div { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
 .missing small { margin: 0 !important; }
 .noteCell { display: grid; gap: 0.3rem; justify-items: start; }
+.noteCell .pill { white-space: normal; text-align: left; }
+.actions .feedback { flex: 1 1 100%; }
+.choiceList { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.choiceList .buttonSecondary { width: 100%; justify-content: space-between; gap: 1rem; text-align: left; }
 
 /* ---------- Produtos ---------- */
 .chips { display: flex; gap: 0.4rem; flex-wrap: wrap; }
@@ -247,6 +258,10 @@ a.stat:focus-visible { outline: 3px solid var(--f-gold); outline-offset: 2px; }
 .productMatch strong { color: var(--f-wine); font-size: 0.9rem; overflow-wrap: anywhere; }
 .codes { display: flex; gap: 0.3rem 0.9rem; flex-wrap: wrap; margin: 0; color: var(--f-muted); font: 0.74rem/1.5 ui-monospace, SFMono-Regular, monospace; }
 .codes b { color: var(--f-ink); font-weight: 700; }
+.inlineDetails > summary { display: inline-flex; align-items: center; min-height: 2rem; color: var(--f-muted); font-size: 0.76rem; font-weight: 700; cursor: pointer; text-decoration: underline; text-decoration-color: rgba(106, 95, 91, 0.4); text-underline-offset: 0.18em; list-style: none; }
+.inlineDetails > summary::-webkit-details-marker { display: none; }
+.inlineDetails > summary:focus-visible { outline: 3px solid var(--f-gold); outline-offset: 2px; }
+.inlineDetails[open] > summary { margin-bottom: 0.25rem; }
 .productActions { display: grid; gap: 0.4rem; justify-items: end; min-width: 11rem; }
 .productActions select { width: 100%; max-width: 17rem; min-height: 2.4rem; padding: 0.35rem 0.55rem; border: 1px solid var(--f-line); border-radius: 8px; background: #fff; color: var(--f-ink); font: inherit; font-size: 0.8rem; }
 .productState { color: var(--f-muted); font-size: 0.74rem; line-height: 1.4; text-align: right; }
