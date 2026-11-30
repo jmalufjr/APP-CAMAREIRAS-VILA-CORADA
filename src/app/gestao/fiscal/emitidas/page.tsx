@@ -11,7 +11,8 @@ import { listInvoices } from "@/gestao/lib/integrations/fiscal/invoice.server";
 import { nfceIssuanceEnabled, nfceIssuanceEnvironment } from "@/gestao/lib/integrations/fiscal/nfce-config.server";
 import type { NfceDocumentSummary, NfceEnvironment } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { listNfceDocuments, nfceReadEnvironment } from "@/gestao/lib/integrations/fiscal/notes-read.server";
-import { getCachedPrimaryGuestNames, getStaysHospitalitySnapshotForPage } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
+import { getCachedPrimaryGuestNames, getStaysHospitalitySnapshotForPage, getVisiblePrimaryGuestNames } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
+import type { StaysReservationCore } from "@/gestao/lib/integrations/stays/stays-contract";
 import {
   ActionBar, ButtonLink, Card, DataCell, DataRow, DataTable, EmptyState, FISCAL_TRAIL, FiscalPage, InlineNotice, Pagination, Tabs, TextLink, Toolbar,
 } from "../_ui";
@@ -63,7 +64,8 @@ async function countTestNotes(period: { from: string | null; to: string | null }
  * do arquivo da própria nota (nunca da reserva); CPF e CNPJ não são lidos para a tela.
  * Linha sem leitura fica com o campo ausente, e a tela diz "indisponível", nunca "sem identificação".
  */
-async function withNames(rows: readonly IssuedNoteRow[], entries: ReadonlyMap<number, InvoiceArchiveEntry>, knownGuests: ReadonlyMap<string, string>): Promise<IssuedNoteRow[]> {
+async function withNames(rows: readonly IssuedNoteRow[], entries: ReadonlyMap<number, InvoiceArchiveEntry>, knownGuests: ReadonlyMap<string, string>,
+  reservationsById: ReadonlyMap<string, StaysReservationCore> = new Map()): Promise<IssuedNoteRow[]> {
   const unnamed = [...new Set(rows.flatMap(row => row.reservationExternalId && !knownGuests.has(row.reservationExternalId) ? [row.reservationExternalId] : []))];
   const archived = [...new Map(rows.flatMap(row => {
     const entry = row.archiveEventId === null ? undefined : entries.get(row.archiveEventId);
@@ -77,9 +79,13 @@ async function withNames(rows: readonly IssuedNoteRow[], entries: ReadonlyMap<nu
     Promise.all(blocks.map(block => getIssuedInvoiceParticipants(block))),
   ]);
   const recipients = new Map(participantBlocks.flatMap(block => [...block.entries()]));
-  const remembered = getCachedPrimaryGuestNames(unnamed.filter(id => !stored.get(id)?.trim()));
+  const stillUnnamed = unnamed.filter(id => !stored.get(id)?.trim());
+  const remembered = getCachedPrimaryGuestNames(stillUnnamed);
+  // Só as linhas da página que continuam sem nome: a mesma busca que Emitir notas e a lista de reservas fazem na Stays.
+  const toFetch = stillUnnamed.filter(id => !remembered.get(id)).flatMap(id => { const r = reservationsById.get(id); return r ? [r] : []; });
+  const fetched = toFetch.length ? await getVisiblePrimaryGuestNames(toFetch).catch(() => new Map<string, string>()) : new Map<string, string>();
   return rows.map(row => {
-    const guestName = guestNameFrom(row.reservationExternalId, [knownGuests, stored, remembered]);
+    const guestName = guestNameFrom(row.reservationExternalId, [knownGuests, stored, remembered, fetched]);
     const participants = row.archiveEventId === null ? undefined : recipients.get(row.archiveEventId);
     return { ...row, guestName, ...(participants ? { recipientName: participants.recipientName } : {}) };
   });
@@ -144,6 +150,7 @@ export default async function IssuedNotesPage({ searchParams }: { searchParams: 
   ]);
   const reservations = source.state === "connected" ? source.reservations : [];
   const references = new Map(reservations.map(reservation => [reservation.externalId, reservation.reference] as const));
+  const reservationsById = new Map(reservations.map(reservation => [reservation.externalId, reservation] as const));
   const knownGuests = new Map(reservations.flatMap(reservation => reservation.primaryGuestName ? [[reservation.externalId, reservation.primaryGuestName] as const] : []));
   const lodgingAvailable = filters.test || (archive?.state === "ready" && invoiceStore?.available === true);
   const entries = new Map((archive?.state === "ready" ? archive.entries : []).map(entry => [entry.id, entry] as const));
@@ -161,7 +168,7 @@ export default async function IssuedNotesPage({ searchParams }: { searchParams: 
   const selection = filterIssuedNotes(searched ? [...searched, ...lodgingCandidates.slice(NAME_SEARCH_LIMIT)] : all, everyKind);
   const rows = filters.kind ? selection.filter(row => row.kind === filters.kind) : selection;
   const pageData = paginate(rows, pageParam(search.pagina), PAGE_SIZE);
-  const visible: IssuedNoteRow[] = searched ? pageData.items : await withNames(pageData.items, entries, knownGuests);
+  const visible: IssuedNoteRow[] = searched ? pageData.items : await withNames(pageData.items, entries, knownGuests, reservationsById);
   const inSelection = issuedTabCounts(selection);
   // Aba sem leitura não mostra contador: zero ali pareceria "não existe nota".
   const counts: Partial<Record<IssuedTab, number>> = filters.test ? (consumption.available ? { teste: rows.length } : {}) : {
