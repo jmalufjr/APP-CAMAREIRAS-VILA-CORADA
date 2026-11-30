@@ -11,7 +11,7 @@ import { listPurchaseCoupons, type PurchaseCouponRead } from "@/gestao/lib/integ
 import type { StaysReservationCore } from "@/gestao/lib/integrations/stays/stays-contract";
 import { getStaysHospitalitySnapshotForPage } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
 import { emissionNeed, type EmissionNeed } from "./emissao/emission-board";
-import { isMonthKey, normalizeText } from "./fiscal-format";
+import { dayKey, isMonthKey, normalizeText } from "./fiscal-format";
 import { dfeTotals, issuedConsumptionNotes, issuedConsumptionTotals, type IssuedConsumptionNote } from "./recebidas/received-view";
 
 /**
@@ -367,6 +367,8 @@ const ISSUED_CONSUMPTION_LIMIT = 200;
 /**
  * As NFC-e de produção que a pousada emitiu (e as canceladas depois) num mês, ou em todos os meses (month null).
  * Uma leitura só de nfce_documents, a mesma de Notas emitidas; nota de teste nunca entra. pageSize 1 serve só para contar.
+ * O mês segue a regra de Notas emitidas: depois da leitura (que filtra pela criação), fica só a nota cuja data mostrada
+ * (a do cancelamento, se houver; senão a da emissão) cai no mês. Assim as duas telas contam a mesma nota no mesmo mês.
  */
 export async function listIssuedConsumptionNotes({ month, pageSize = ISSUED_CONSUMPTION_LIMIT }: { month: string | null; pageSize?: number }): Promise<IssuedConsumptionRead> {
   const lastDay = month && isMonthKey(month) ? new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate() : null;
@@ -374,8 +376,11 @@ export async function listIssuedConsumptionNotes({ month, pageSize = ISSUED_CONS
   try {
     const result = await listNfceDocuments({ environment: "production", statuses: ["issued", "cancelled"], from: range?.from, to: range?.to, pageSize });
     if (!result.available) return { state: "unavailable" };
-    const notes = issuedConsumptionNotes(result.documents);
-    return { state: "ready", notes, total: Math.max(result.total, notes.length), truncated: result.total > result.documents.length };
+    const read = issuedConsumptionNotes(result.documents);
+    const notes = range ? read.filter(note => { const day = dayKey(note.date); return day >= range.from && day <= range.to; }) : read;
+    // As que saíram do mês pela data mostrada também saem da contagem total.
+    const total = Math.max(result.total - (read.length - notes.length), notes.length);
+    return { state: "ready", notes, total, truncated: result.total > result.documents.length };
   } catch {
     return { state: "unavailable" };
   }

@@ -226,9 +226,11 @@ export function CouponList({ data, issued = { state: "ready", notes: [], total: 
     <IssuedConsumptionBlock issued={issued} context={context} />
     <BlockHead title={COUPON_BLOCK_TITLE}>{data.state === "ready" && data.total > 0
       ? <><strong>{plural(data.total, "cupom", "cupons")}</strong> · <strong>{money(data.amountCents)}</strong></> : null}</BlockHead>
-    {data.state === "ready" && data.total === 0
+    {/* A linha curta só serve quando a leitura de Compras veio inteira; senão ficam os avisos de lista incompleta. */}
+    {data.state === "ready" && data.total === 0 && data.complete && !data.truncated
       ? <Notices><InlineNotice role="note" action={launchPurchase("secondary", "sm")}>
         {context.period.mode === "month" ? `Nenhum cupom lançado em ${monthLabel(context.period.month)}.` : "Nenhum cupom lançado ainda."} {COUPON_EXPLANATION}
+        {context.period.mode === "month" ? <> <TextLink href={context.link({ mes: ALL_MONTHS })}>Ver todos os meses</TextLink></> : null}
       </InlineNotice></Notices>
       : <PurchaseCoupons data={data} context={context} />}
   </>;

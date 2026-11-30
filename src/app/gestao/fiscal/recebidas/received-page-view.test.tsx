@@ -493,6 +493,19 @@ describe("Notas recebidas: notas de consumo emitidas pela pousada na aba de cupo
     const empty = view(couponData({ coupons: [], total: 0, amountCents: 0 }), issuedRead([]));
     expect(empty).toMatch(/<a [^>]*data-variant="primary"[^>]*href="\/contabil\/compras\/nova"[^>]*>.*Lançar compra<\/a>/);
     expect(empty).not.toContain("Emitidas pela pousada");
+    // A linha curta mantém a saída para todos os meses.
+    expect(hrefOf(html, "Ver todos os meses")).toBe("/gestao/fiscal/recebidas?aba=nfce&mes=todos");
+  });
+
+  it("com nota emitida e leitura de Compras incompleta ou cortada, o bloco de compras avisa em vez de dizer que não há cupom", () => {
+    const incomplete = view(couponData({ coupons: [], total: 0, amountCents: 0, complete: false }), issuedRead());
+    expect(incomplete).toContain("Emitidas pela pousada");
+    expect(incomplete).toContain("Lista incompleta");
+    expect(incomplete).not.toContain("Nenhum cupom lançado em novembro de 2026.");
+    expect(hrefOf(incomplete, "Ver todos os meses")).toBe("/gestao/fiscal/recebidas?aba=nfce&mes=todos");
+    const truncated = view(couponData({ coupons: [], total: 0, amountCents: 0, truncated: true }), issuedRead());
+    expect(truncated).toContain("Há lançamentos mais antigos");
+    expect(truncated).not.toContain("Nenhum cupom lançado em novembro de 2026.");
   });
 
   it("a busca por fornecedor vale só para as compras: o bloco das emitidas some e a tela diz isso", () => {
@@ -516,5 +529,9 @@ describe("Notas recebidas: notas de consumo emitidas pela pousada na aba de cupo
     expect(card).toContain("1 cupom lançado");
     expect(card).toContain("+ 1 nota de consumo emitida, R$ 76,00");
     expect(render({ summary: { ...props().summary, nfceIssued: { count: 0, amountCents: 0 } } })).not.toContain("nota de consumo emitida");
+    // Leitura cortada: a linha não passa a soma parcial por número certo.
+    const partial = render({ summary: { ...props().summary, nfceIssued: { count: 200, amountCents: 1_520_000, cancelled: 0, partial: true } } });
+    expect(partial).toContain("+ pelo menos 200 notas de consumo emitidas, R$ 15.200,00 · contagem parcial");
+    expect(render({ summary: { ...props().summary, nfceIssued: { count: 1, amountCents: 7_600, cancelled: 0, partial: false } } })).not.toContain("parcial");
   });
 });

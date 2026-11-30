@@ -107,4 +107,18 @@ describe("Notas recebidas: notas de consumo emitidas pela pousada", () => {
     expect(await listIssuedConsumptionNotes({ month: "2026-11" })).toEqual({ state: "unavailable" });
     expect(issuedConsumptionSummary({ state: "unavailable" })).toBeNull();
   });
+
+  it("nota emitida num mês e cancelada no seguinte fica no mês da data mostrada, como em Notas emitidas", async () => {
+    // Criada e emitida em 30/10, cancelada em 02/11: a leitura de outubro (pela criação) a traz, mas a data mostrada é novembro.
+    const turned = { ...document("doc-v", "cancelled"), issuedAt: "2026-10-30T15:00:00Z", createdAt: "2026-10-30T14:00:00Z", cancelledAt: "2026-11-02T13:00:00Z" };
+    const october = { ...document("doc-o", "issued"), issuedAt: "2026-10-10T15:00:00Z", createdAt: "2026-10-10T14:00:00Z" };
+    state.listNfceDocuments.mockResolvedValueOnce({ available: true, documents: [turned, october], total: 2 });
+    const read = await listIssuedConsumptionNotes({ month: "2026-10" });
+    expect(read).toMatchObject({ state: "ready", total: 1, truncated: false });
+    expect(read.state === "ready" ? read.notes.map(note => note.id) : null).toEqual(["doc-o"]);
+    // Em todos os meses não há corte por data: a nota aparece.
+    state.listNfceDocuments.mockResolvedValueOnce({ available: true, documents: [turned, october], total: 2 });
+    const all = await listIssuedConsumptionNotes({ month: null });
+    expect(all.state === "ready" ? all.notes.map(note => note.id) : null).toEqual(["doc-v", "doc-o"]);
+  });
 });

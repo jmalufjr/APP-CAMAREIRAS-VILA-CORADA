@@ -62,10 +62,13 @@ const SUMMARY_CARDS: ReadonlyArray<{ key: "nfe" | "cte" | "nfse" | "nfce"; label
   { key: "nfce", label: "em cupons de compra", one: "cupom lançado", many: "cupons lançados" },
 ];
 
-/** "+ 1 nota de consumo emitida, R$ 76,00": o que a pousada emitiu no mês, ao lado dos cupons de compra. */
+/**
+ * "+ 1 nota de consumo emitida, R$ 76,00": o que a pousada emitiu no mês, ao lado dos cupons de compra. Num mês com
+ * mais notas do que a leitura alcança, a quantidade e o valor só cobrem as lidas: a linha diz "pelo menos" e "parcial".
+ */
 function issuedHint(issued: TypeSummary | undefined): ReactNode {
   if (!issued?.count) return null;
-  return <span className={styles.statDetail}>+ {plural(issued.count, "nota de consumo emitida", "notas de consumo emitidas")}, {money(issued.amountCents)}</span>;
+  return <span className={styles.statDetail}>+ {issued.partial ? "pelo menos " : ""}{plural(issued.count, "nota de consumo emitida", "notas de consumo emitidas")}, {money(issued.amountCents)}{issued.partial ? " · contagem parcial" : ""}</span>;
 }
 
 function summaryHint(summary: NonNullable<TypeSummary>, one: string, many: string): ReactNode {
