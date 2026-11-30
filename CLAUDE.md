@@ -3312,6 +3312,14 @@ também é feita em Server Components.
   remetente padrão `recibos@consumos.vilacorada.com.br`, sobrescrevível por
   `RECEIPT_FROM_EMAIL` se precisar trocar.
 
+- **Rolagem horizontal no celular (30/11/2026)**: tabela larga dentro de `grid`/`flex` não rolava (o item da grade
+  esticava até a largura da tabela e o cartão/acordeão com `overflow-hidden` cortava o resto — ex.: matrizes de
+  consumo de uma conta fechada e o botão "Lançar consumo adicional" fora da tela). Corrigido de forma geral em
+  `src/app/globals.css` (camada base): todo filho de `.grid`/`.flex` que contém uma área rolável (`overflow-x-auto`,
+  `overflow-auto` ou o `Table` do shadcn) recebe `min-width: 0`. Regra para telas novas: tabela larga sempre dentro de
+  um `div` com `overflow-x-auto`; o resto a regra global resolve. Verificado com o Edge em modo celular (390 px), com
+  sessão real, em todas as telas do admin e da camareira, e com uma conta de 11 colunas de frigobar e 10 comandas.
+
 ## Parte 02 do projeto: módulo de Manutenção (implementada e mesclada em `main`)
 
 > Requisitos completos (texto integral do proprietário) + changelog
