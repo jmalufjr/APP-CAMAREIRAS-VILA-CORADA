@@ -98,7 +98,7 @@ export function FiscalOverview({ month, summary, windowLabel, testEnvironment, c
           hint={issued.consumptionAvailable ? money(nfce.issuedCents) : UNAVAILABLE} />
         <StatCard value={count(received.total)} href={fiscalSectionHref("received")} action="Ver"
           label={received.total === 1 ? "nota recebida" : "notas recebidas"}
-          hint={`${received.nfe ?? "—"} de compras · ${received.cte ?? "—"} de fretes · ${received.nfse ?? "—"} de serviços${received.complete ? "" : " · contagem incompleta"}`} />
+          hint={`${received.nfe ?? "—"} de compras · ${received.cte ?? "—"} de fretes · ${received.nfse ?? "—"} de serviços · ${received.nfce ?? "—"} ${received.nfce === 1 ? "cupom" : "cupons"}. Sem as canceladas${received.complete ? "" : " · contagem incompleta"}`} />
       </StatGrid>
       {cancelled || issued.testNotes ? <Footnote>
         {cancelled ? `${plural(cancelled, "nota cancelada", "notas canceladas")} no mês.` : null}

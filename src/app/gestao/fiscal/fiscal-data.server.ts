@@ -5,11 +5,14 @@ import { decryptAdnOriginal } from "@/gestao/lib/integrations/fiscal/adn-payload
 import { invoiceCheckoutPassed, type InvoiceSummary } from "@/gestao/lib/integrations/fiscal/invoice";
 import { listInvoices } from "@/gestao/lib/integrations/fiscal/invoice.server";
 import { listDfeDocuments, listReservationNotes } from "@/gestao/lib/integrations/fiscal/notes-read.server";
-import type { FiscalCollectionSource, NfceEnvironment, ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import type { DfeDocumentSummary, DfeSource, FiscalCollectionSource, NfceEnvironment, ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { purchaseCouponTotals } from "@/gestao/lib/integrations/fiscal/purchase-coupons";
+import { listPurchaseCoupons, type PurchaseCouponRead } from "@/gestao/lib/integrations/fiscal/purchase-coupons.server";
 import type { StaysReservationCore } from "@/gestao/lib/integrations/stays/stays-contract";
 import { getStaysHospitalitySnapshotForPage } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
 import { emissionNeed, type EmissionNeed } from "./emissao/emission-board";
 import { isMonthKey, normalizeText } from "./fiscal-format";
+import { dfeTotals } from "./recebidas/received-view";
 
 /**
  * Leituras próprias das telas fiscais, para o que as leituras compartilhadas (notes-read.server.ts e os
@@ -312,29 +315,67 @@ export async function storedDocumentCounts(): Promise<Record<FiscalCollectionSou
   return { nfse: value(0), nfe: value(1), cte: value(2) };
 }
 
-export type ReceivedMonthCounts = { nfe: number | null; cte: number | null; nfse: number | null; total: number; complete: boolean };
+/** Resumo de um tipo de nota recebida no mês. null = não foi possível consultar. */
+export type ReceivedTypeSummary = {
+  /** Notas que valem (sem as canceladas). */
+  count: number;
+  amountCents: number;
+  cancelled?: number;
+  /** Notas de que a SEFAZ só liberou o resumo até agora. */
+  summaries?: number;
+  /** true quando a leitura não alcançou todas as notas do mês. */
+  partial?: boolean;
+} | null;
 
-/** Documentos recebidos num mês, por tipo: compras (NF-e), fretes (CT-e) e serviços tomados (NFS-e). */
+const MONTH_BATCH = 200;
+const MONTH_MAX_BATCHES = 10;
+export type DfeMonthScan = { documents: DfeDocumentSummary[]; total: number; truncated: boolean };
+
+/** Todas as NF-e ou CT-e de um mês (até 2.000), para somar o mês e filtrar a lista sem voltar ao banco a cada chip. */
+export async function loadDfeMonth(source: DfeSource, month: string, search?: string): Promise<DfeMonthScan | null> {
+  const documents: DfeDocumentSummary[] = [];
+  let total = 0;
+  for (let page = 1; page <= MONTH_MAX_BATCHES; page += 1) {
+    const result = await listDfeDocuments({ source, month, search }, { page, pageSize: MONTH_BATCH });
+    if (!result.available) return null;
+    documents.push(...result.documents);
+    total = result.total;
+    if (documents.length >= total || result.documents.length === 0) break;
+  }
+  return { documents, total, truncated: documents.length < total };
+}
+/** Resumo das NF-e ou CT-e do mês: só as que valem; canceladas e negadas à parte. */
+export function dfeSummary(scan: DfeMonthScan | null): ReceivedTypeSummary {
+  if (!scan) return null;
+  const totals = dfeTotals(scan.documents);
+  return { count: totals.count, amountCents: totals.amountCents, cancelled: totals.cancelled, summaries: totals.summaries, partial: scan.truncated };
+}
+export function serviceSummary(result: ReceivedServiceNoteList): ReceivedTypeSummary {
+  return result.state === "ready" && result.totals ? { ...result.totals, partial: result.truncated } : null;
+}
+export function couponSummary(read: PurchaseCouponRead): ReceivedTypeSummary {
+  return read.state === "ready" ? { ...purchaseCouponTotals(read.coupons), partial: !read.complete || read.truncated } : null;
+}
+
+export type ReceivedMonthCounts = {
+  /** Notas que valem no mês (sem as canceladas), por tipo; null = não foi possível contar. */
+  nfe: number | null; cte: number | null; nfse: number | null;
+  /** Cupons de compra (NFC-e) lançados no mês. */
+  nfce: number | null;
+  total: number; complete: boolean;
+};
+
+/**
+ * O que a Visão geral mostra das notas recebidas no mês: a MESMA conta do resumo de Notas recebidas (só as notas que
+ * valem, sem as canceladas, e os cupons de compra lançados), para os dois lugares mostrarem o mesmo número.
+ */
 export async function receivedMonthCounts(month: string): Promise<ReceivedMonthCounts> {
-  const serviceNotes = async (): Promise<number | null> => {
-    try {
-      const scope = await context();
-      if (!scope) return null;
-      const range = monthRange(month);
-      const { count, error } = await scope.db.from("fiscal_adn_entries").select("nsu", { count: "exact", head: true })
-        .eq("property_id", scope.property).eq("environment", "production").eq("document_type", "NFSE")
-        .contains("company_roles", ["recipient"]).gte("generated_at", range.from).lt("generated_at", range.to);
-      return error ? null : count ?? 0;
-    } catch {
-      return null;
-    }
-  };
-  const [nfe, cte, nfse] = await Promise.all([
-    listDfeDocuments({ source: "nfe", month }, { pageSize: 1 }),
-    listDfeDocuments({ source: "cte", month }, { pageSize: 1 }),
-    serviceNotes(),
+  const [nfe, cte, nfse, nfce] = await Promise.all([
+    loadDfeMonth("nfe", month).then(dfeSummary), loadDfeMonth("cte", month).then(dfeSummary),
+    listReceivedServiceNotes({ month }).then(serviceSummary), listPurchaseCoupons({ month }).then(couponSummary),
   ]);
-  const counts = { nfe: nfe.available ? nfe.total : null, cte: cte.available ? cte.total : null, nfse };
-  return { ...counts, total: (counts.nfe ?? 0) + (counts.cte ?? 0) + (counts.nfse ?? 0),
-    complete: counts.nfe !== null && counts.cte !== null && counts.nfse !== null };
+  const read = (summary: ReceivedTypeSummary) => (summary ? summary.count : null);
+  const counts = { nfe: read(nfe), cte: read(cte), nfse: read(nfse), nfce: read(nfce) };
+  return { ...counts, total: (counts.nfe ?? 0) + (counts.cte ?? 0) + (counts.nfse ?? 0) + (counts.nfce ?? 0),
+    complete: [nfe, cte, nfse, nfce].every(summary => summary !== null && !summary.partial) };
 }

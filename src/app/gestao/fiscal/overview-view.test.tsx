@@ -18,7 +18,7 @@ function props(extra: Partial<FiscalOverviewProps> = {}): FiscalOverviewProps {
     certificate: null,
     otherProblems: 0,
     issued: { totals, lodgingAvailable: true, consumptionAvailable: true, consumptionComplete: true, testNotes: 0 },
-    received: { nfe: 20, cte: 2, nfse: 5, total: 27, complete: true },
+    received: { nfe: 20, cte: 2, nfse: 5, nfce: 3, total: 30, complete: true },
     sefaz: {
       latest: "29/11/2026 08:10 (há 2 horas)",
       sources: [
@@ -85,8 +85,9 @@ describe("Visão geral fiscal", () => {
     expect(cardFor(html, "notas de consumo emitidas")?.[1]).toBe("/gestao/fiscal/emitidas?periodo=2026-11&amp;tipo=nfce");
     const received = cardFor(html, "notas recebidas");
     expect(received?.[1]).toBe("/gestao/fiscal/recebidas");
-    expect(received?.[0]).toContain(">27<");
-    expect(received?.[0]).toContain("20 de compras · 2 de fretes · 5 de serviços");
+    // A mesma conta do resumo de Notas recebidas: só as que valem, e os cupons de compra entram.
+    expect(received?.[0]).toContain(">30<");
+    expect(received?.[0]).toContain("20 de compras · 2 de fretes · 5 de serviços · 3 cupons. Sem as canceladas");
     expect(html).toContain("1 nota cancelada no mês.");
   });
 

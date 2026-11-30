@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { gestaoPath } from "@/gestao/lib/base-path";
-import type { ReceivedServiceNoteList } from "../fiscal-data.server";
+import type { ReceivedServiceNoteList, ReceivedTypeSummary } from "../fiscal-data.server";
 import { Card, Field, FilterBar, FiscalPage, Footnote, Section, StatCard, StatGrid, Tabs, TextLink, Toolbar } from "../_ui";
 import { count, money, monthKey, monthLabel, plural } from "../fiscal-format";
 import { fiscalSectionHref } from "../fiscal-sections";
@@ -20,17 +20,8 @@ import {
  * lista da aba escolhida, com mês, busca e situação numa barra só.
  */
 
-/** Resumo de um tipo de nota no mês. null = não foi possível consultar. */
-export type TypeSummary = {
-  /** Notas que valem (sem as canceladas). */
-  count: number;
-  amountCents: number;
-  cancelled?: number;
-  /** Notas de que a SEFAZ só liberou o resumo até agora. */
-  summaries?: number;
-  /** true quando a leitura não alcançou todas as notas do mês. */
-  partial?: boolean;
-} | null;
+/** Resumo de um tipo de nota no mês (a mesma conta da Visão geral). null = não foi possível consultar. */
+export type TypeSummary = ReceivedTypeSummary;
 
 export type ReceivedSummary = { month: string; nfe: TypeSummary; cte: TypeSummary; nfse: TypeSummary; nfce: TypeSummary };
 

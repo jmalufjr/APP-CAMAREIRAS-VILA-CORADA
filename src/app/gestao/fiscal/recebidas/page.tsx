@@ -2,18 +2,19 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
-import type { DfeDocumentSummary, DfeSource } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import type { DfeSource } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { getDfeSourceStatuses, listDfeDocuments } from "@/gestao/lib/integrations/fiscal/notes-read.server";
 import { filterPurchaseCoupons, purchaseCouponTotals } from "@/gestao/lib/integrations/fiscal/purchase-coupons";
 import { listPurchaseCoupons, type PurchaseCouponRead } from "@/gestao/lib/integrations/fiscal/purchase-coupons.server";
 import { triggerFiscalCollection } from "../fiscal-collection-trigger.server";
 import {
-  listHistoricalArchive, listReceivedServiceNotes, type ArchiveModel, type ArchiveRole, type ReceivedServiceNoteList,
+  couponSummary, dfeSummary, listHistoricalArchive, listReceivedServiceNotes, loadDfeMonth, serviceSummary,
+  type ArchiveModel, type ArchiveRole, type DfeMonthScan, type ReceivedServiceNoteList,
 } from "../fiscal-data.server";
 import { dateTime, elapsed, monthKey, pageParam, paginate } from "../fiscal-format";
 import { latestCollection } from "../situacao/health-view";
 import type { CouponListData, DfeListData } from "./received-lists";
-import { ReceivedNotesView, type ReceivedListData, type TypeSummary } from "./received-page-view";
+import { ReceivedNotesView, type ReceivedListData } from "./received-page-view";
 import {
   dfeFilterCounts, dfeFilterQuery, dfeMatchesFilter, dfeTotals, parseReceivedFilter, parseReceivedPeriod, parseReceivedTab,
   type ReceivedFilter, type ReceivedTab,
@@ -27,43 +28,11 @@ export const metadata: Metadata = { title: "Notas recebidas · Vila Corada" };
 type Param = string | string[] | undefined;
 type Search = { aba?: Param; mes?: Param; q?: Param; pagina?: Param; situacao?: Param; modelo?: Param; papel?: Param; meses?: Param };
 const PAGE_SIZE = 50;
-const MONTH_BATCH = 200;
-const MONTH_MAX_BATCHES = 10;
 
 const one = (value: Param): string | undefined => (Array.isArray(value) ? value[0] : value);
 
-type MonthScan = { documents: DfeDocumentSummary[]; total: number; truncated: boolean };
-
-/** Todas as notas de um mês (até 2.000), para somar o mês e filtrar a lista sem voltar ao banco a cada chip. */
-async function loadDfeMonth(source: DfeSource, month: string, search?: string): Promise<MonthScan | null> {
-  const documents: DfeDocumentSummary[] = [];
-  let total = 0;
-  for (let page = 1; page <= MONTH_MAX_BATCHES; page += 1) {
-    const result = await listDfeDocuments({ source, month, search }, { page, pageSize: MONTH_BATCH });
-    if (!result.available) return null;
-    documents.push(...result.documents);
-    total = result.total;
-    if (documents.length >= total || result.documents.length === 0) break;
-  }
-  return { documents, total, truncated: documents.length < total };
-}
-
-function dfeSummary(scan: MonthScan | null): TypeSummary {
-  if (!scan) return null;
-  const totals = dfeTotals(scan.documents);
-  return { count: totals.count, amountCents: totals.amountCents, cancelled: totals.cancelled, summaries: totals.summaries, partial: scan.truncated };
-}
-
-function serviceSummary(result: ReceivedServiceNoteList): TypeSummary {
-  return result.state === "ready" && result.totals ? { ...result.totals, partial: result.truncated } : null;
-}
-
-function couponSummary(read: PurchaseCouponRead): TypeSummary {
-  return read.state === "ready" ? { ...purchaseCouponTotals(read.coupons), partial: !read.complete || read.truncated } : null;
-}
-
 /** Lista de compras ou fretes de um mês: os chips e as páginas são feitos em memória, sobre o mês já lido. */
-function dfeMonthList(tab: DfeSource, scan: MonthScan | null, filter: ReceivedFilter, page: number): DfeListData {
+function dfeMonthList(tab: DfeSource, scan: DfeMonthScan | null, filter: ReceivedFilter, page: number): DfeListData {
   if (!scan) return { tab, available: false, documents: [], total: 0, page: 1, pageCount: 1, amountCents: null, truncatedAt: null, filterCounts: null };
   const selected = scan.documents.filter(document => dfeMatchesFilter(document, filter));
   const window = paginate(selected, page, PAGE_SIZE);
