@@ -8,8 +8,8 @@ import { filterPurchaseCoupons, purchaseCouponTotals } from "@/gestao/lib/integr
 import { listPurchaseCoupons, type PurchaseCouponRead } from "@/gestao/lib/integrations/fiscal/purchase-coupons.server";
 import { triggerFiscalCollection } from "../fiscal-collection-trigger.server";
 import {
-  couponSummary, dfeSummary, listHistoricalArchive, listReceivedServiceNotes, loadDfeMonth, serviceSummary,
-  type ArchiveModel, type ArchiveRole, type DfeMonthScan, type ReceivedServiceNoteList,
+  couponSummary, dfeSummary, issuedConsumptionSummary, listHistoricalArchive, listIssuedConsumptionNotes, listReceivedServiceNotes, loadDfeMonth, serviceSummary,
+  type ArchiveModel, type ArchiveRole, type DfeMonthScan, type IssuedConsumptionRead, type ReceivedServiceNoteList,
 } from "../fiscal-data.server";
 import { dateTime, elapsed, monthKey, pageParam, paginate } from "../fiscal-format";
 import { latestCollection } from "../situacao/health-view";
@@ -88,10 +88,16 @@ export default async function ReceivedNotesPage({ searchParams }: { searchParams
   const cteMonth = loadDfeMonth("cte", summaryMonth);
   const serviceMonth = listReceivedServiceNotes({ month: summaryMonth });
   const couponMonth = listPurchaseCoupons({ month: summaryMonth });
+  // Notas de consumo que a própria pousada emitiu: entram na aba de cupons e numa linha do cartão de cupons.
+  const issuedMonth = listIssuedConsumptionNotes({ month: summaryMonth });
 
   // Em todos os meses, os contadores das abas contam tudo o que está guardado (no mês, eles saem do próprio resumo).
   const stored = (source: DfeSource) => listDfeDocuments({ source }, { pageSize: 1 }).then(result => (result.available ? result.total : null));
-  const everywhere = everything ? { nfe: stored("nfe"), cte: stored("cte"), service: listReceivedServiceNotes({}), coupons: listPurchaseCoupons() } : null;
+  const everywhere = everything ? {
+    nfe: stored("nfe"), cte: stored("cte"), service: listReceivedServiceNotes({}), coupons: listPurchaseCoupons(),
+    // Fora da aba de cupons, basta contar.
+    issued: listIssuedConsumptionNotes({ month: null, pageSize: tab === "nfce" ? undefined : 1 }),
+  } : null;
   const archiveTotal = tab === "arquivo" ? null
     : listHistoricalArchive({ model: "all", role: "all", period: null }).then(result => (result.state === "ready" ? result.total : null));
 
@@ -106,7 +112,10 @@ export default async function ReceivedNotesPage({ searchParams }: { searchParams
       const same = !search && page === 1 ? (everywhere ? everywhere.service : serviceMonth) : null;
       return { tab, result: await (same ?? listReceivedServiceNotes({ month: listMonth, search, page })) };
     }
-    if (tab === "nfce") return { tab, data: couponList(await (everywhere ? everywhere.coupons : couponMonth), search, page) };
+    if (tab === "nfce") {
+      const [coupons, issued] = await Promise.all([everywhere ? everywhere.coupons : couponMonth, everywhere ? everywhere.issued : issuedMonth]);
+      return { tab, data: couponList(coupons, search, page), issued };
+    }
     const requestedModel = one(params.modelo);
     const requestedRole = one(params.papel);
     const model: ArchiveModel = requestedModel === "NFE" || requestedModel === "CTE" ? requestedModel : "all";
@@ -114,27 +123,29 @@ export default async function ReceivedNotesPage({ searchParams }: { searchParams
     return { tab, model, role, monthsOpen: one(params.meses) === "abertos", result: await listHistoricalArchive({ model, role, period: listMonth, search, page }) };
   })();
 
-  const [nfe, cte, service, coupons, list, nfeStored, cteStored, serviceStored, couponsStored, archived, statuses, canWrite] = await Promise.all([
-    nfeMonth, cteMonth, serviceMonth, couponMonth, listing,
-    everywhere?.nfe, everywhere?.cte, everywhere?.service, everywhere?.coupons, archiveTotal,
+  const [nfe, cte, service, coupons, issued, list, nfeStored, cteStored, serviceStored, couponsStored, issuedStored, archived, statuses, canWrite] = await Promise.all([
+    nfeMonth, cteMonth, serviceMonth, couponMonth, issuedMonth, listing,
+    everywhere?.nfe, everywhere?.cte, everywhere?.service, everywhere?.coupons, everywhere?.issued, archiveTotal,
     getDfeSourceStatuses(now).catch(() => []),
     cookies().then(store => canStartFiscalSync(getBoundSessionIdentity(store.getAll()))).catch(() => false),
   ]);
 
   const serviceCount = (result: ReceivedServiceNoteList) => (result.state === "ready" ? result.total : null);
-  const couponCount = (read: PurchaseCouponRead) => (read.state === "ready" ? read.coupons.length : null);
+  // A aba de cupons conta os dois blocos: cupons de compra e notas de consumo emitidas. Sem uma das leituras, sem número.
+  const couponCount = (read: PurchaseCouponRead, emitted: IssuedConsumptionRead) =>
+    (read.state === "ready" && emitted.state === "ready" ? read.coupons.length + emitted.total : null);
   const counts: Record<ReceivedTab, number | null> = everything ? {
     nfe: nfeStored ?? null, cte: cteStored ?? null, nfse: serviceStored ? serviceCount(serviceStored) : null,
-    nfce: couponsStored ? couponCount(couponsStored) : null, arquivo: archived ?? null,
+    nfce: couponsStored && issuedStored ? couponCount(couponsStored, issuedStored) : null, arquivo: archived ?? null,
   } : {
-    nfe: nfe?.total ?? null, cte: cte?.total ?? null, nfse: serviceCount(service), nfce: couponCount(coupons),
+    nfe: nfe?.total ?? null, cte: cte?.total ?? null, nfse: serviceCount(service), nfce: couponCount(coupons, issued),
     arquivo: list.tab === "arquivo" ? (list.result.state === "ready" ? list.result.total : null) : archived ?? null,
   };
 
   const latest = latestCollection(statuses);
   return <ReceivedNotesView
     tab={tab} period={period} search={search} filter={filter} now={now}
-    summary={{ month: summaryMonth, nfe: dfeSummary(nfe), cte: dfeSummary(cte), nfse: serviceSummary(service), nfce: couponSummary(coupons) }}
+    summary={{ month: summaryMonth, nfe: dfeSummary(nfe), cte: dfeSummary(cte), nfse: serviceSummary(service), nfce: couponSummary(coupons), nfceIssued: issuedConsumptionSummary(issued) }}
     counts={counts}
     sync={{ latest: latest ? `${dateTime(latest)} (${elapsed(latest, now)})` : null, action: canWrite ? <RefreshNow /> : null }}
     list={list}

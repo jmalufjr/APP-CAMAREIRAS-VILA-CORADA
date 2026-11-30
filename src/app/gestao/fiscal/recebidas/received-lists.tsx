@@ -4,15 +4,16 @@ import { buildSiegPeriodCoverage } from "@/gestao/lib/integrations/fiscal/covera
 import type { DfeDocumentSummary, DfeSource } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { PURCHASE_ENTRY_PATH, type PurchaseCoupon } from "@/gestao/lib/integrations/fiscal/purchase-coupons";
 import {
-  ActionBar, ButtonLink, DataCell, DataRow, DataTable, Disclosure, EmptyState, InlineNotice, Pagination, StatusPill, TextLink,
+  ActionBar, ButtonLink, DataCell, DataRow, DataTable, Disclosure, EmptyState, InlineNotice, Pagination, StatusPill, TextLink, Toolbar,
 } from "../_ui";
 import { DocumentPreview } from "../document-preview";
-import type { ArchiveList, ArchiveModel, ArchiveRole, ReceivedServiceNoteList } from "../fiscal-data.server";
-import { calendarDay, count, dateOnly, maskTaxDocument, money, monthKey, monthLabel } from "../fiscal-format";
+import { recipientText } from "../emitidas/issued-notes";
+import type { ArchiveList, ArchiveModel, ArchiveRole, IssuedConsumptionRead, ReceivedServiceNoteList } from "../fiscal-data.server";
+import { calendarDay, count, dateOnly, maskTaxDocument, money, monthKey, monthLabel, plural } from "../fiscal-format";
 import { fiscalSectionHref } from "../fiscal-sections";
 import styles from "./received.module.css";
 import {
-  ALL_MONTHS, ARCHIVE_MODEL_LABELS, ARCHIVE_ROLE_LABELS, COVERAGE_LABELS, RECEIVED_FILTERS, dfeStatus, periodPhrase, shiftMonth,
+  ALL_MONTHS, ARCHIVE_MODEL_LABELS, ARCHIVE_ROLE_LABELS, COVERAGE_LABELS, RECEIVED_FILTERS, dfeStatus, issuedConsumptionTotals, periodPhrase, shiftMonth,
   type ReceivedFilter, type ReceivedLink, type ReceivedPeriod,
 } from "./received-view";
 
@@ -194,9 +195,89 @@ export type CouponListData =
 const launchPurchase = (variant: "primary" | "secondary", size: "md" | "sm" = "md") =>
   <ButtonLink variant={variant} size={size} icon="plus" href={PURCHASE_ENTRY_PATH}>Lançar compra</ButtonLink>;
 
-export function CouponList({ data, context }: { data: CouponListData; context: ListContext }) {
+const COUPONS_READ_FAILED = "Os lançamentos de Compras não puderam ser lidos. Isso não significa que eles não existam; atualize a página em instantes.";
+export const ISSUED_SEARCH_NOTE = "A busca por fornecedor vale só para os cupons de compra. As notas de consumo emitidas pela pousada aparecem sem a busca.";
+export const ISSUED_BLOCK_TITLE = "Emitidas pela pousada";
+export const COUPON_BLOCK_TITLE = "Cupons de compras (lançados em Compras)";
+
+/** true quando a aba de cupons mostra o bloco das notas emitidas pela pousada (sem busca, com nota ou com falha de leitura). */
+export function issuedBlockShown(issued: IssuedConsumptionRead, search: string): boolean {
+  return !search && (issued.state === "unavailable" || issued.notes.length > 0);
+}
+
+/** Título de um dos dois blocos da aba de cupons, com a contagem ao lado. */
+function BlockHead({ title, children }: { title: string; children?: ReactNode }) {
+  return <Toolbar inset><span className={styles.listSummary}><strong>{title}</strong>{children ? <> · {children}</> : null}</span></Toolbar>;
+}
+
+/**
+ * Aba "Cupons (NFC-e)": primeiro as notas de consumo que a própria pousada emitiu (produção), depois os cupons de
+ * compra lançados em Compras. Sem nota emitida no período, a aba fica como sempre foi: só os cupons de compra.
+ * A busca é por fornecedor: ela não vale para as notas emitidas, e a tela diz isso.
+ */
+export function CouponList({ data, issued = { state: "ready", notes: [], total: 0, truncated: false }, context }: {
+  data: CouponListData; issued?: IssuedConsumptionRead; context: ListContext;
+}) {
+  if (!issuedBlockShown(issued, context.search)) return <>
+    {context.search && issued.state === "ready" && issued.total > 0 ? <Notices><InlineNotice role="note">{ISSUED_SEARCH_NOTE}</InlineNotice></Notices> : null}
+    <PurchaseCoupons data={data} context={context} />
+  </>;
+  return <>
+    <IssuedConsumptionBlock issued={issued} context={context} />
+    <BlockHead title={COUPON_BLOCK_TITLE}>{data.state === "ready" && data.total > 0
+      ? <><strong>{plural(data.total, "cupom", "cupons")}</strong> · <strong>{money(data.amountCents)}</strong></> : null}</BlockHead>
+    {data.state === "ready" && data.total === 0
+      ? <Notices><InlineNotice role="note" action={launchPurchase("secondary", "sm")}>
+        {context.period.mode === "month" ? `Nenhum cupom lançado em ${monthLabel(context.period.month)}.` : "Nenhum cupom lançado ainda."} {COUPON_EXPLANATION}
+      </InlineNotice></Notices>
+      : <PurchaseCoupons data={data} context={context} />}
+  </>;
+}
+
+/** Bloco das NFC-e de produção emitidas pela pousada: as mesmas notas de Notas emitidas › Consumo. */
+function IssuedConsumptionBlock({ issued, context }: { issued: IssuedConsumptionRead; context: ListContext }) {
+  if (issued.state === "unavailable") return <>
+    <BlockHead title={ISSUED_BLOCK_TITLE} />
+    <Notices><InlineNotice tone="warn" title="Não foi possível consultar agora">As notas de consumo emitidas não puderam ser lidas. Isso não significa que elas não existam; atualize a página em instantes.</InlineNotice></Notices>
+  </>;
+  const totals = issuedConsumptionTotals(issued.notes);
+  return <>
+    <BlockHead title={ISSUED_BLOCK_TITLE}>
+      <strong>{plural(issued.total, "nota de consumo", "notas de consumo")}</strong> · <strong>{money(totals.amountCents)}</strong>
+      {totals.cancelled ? <> · {plural(totals.cancelled, "cancelada")} fora do valor</> : null}
+    </BlockHead>
+    {issued.truncated ? <Notices><InlineNotice tone="warn" title="Muitas notas neste período">
+      A lista mostra as mais recentes: {count(issued.notes.length)} de {count(issued.total)}. Veja todas em <TextLink href={fiscalSectionHref("issued")}>Notas emitidas</TextLink>.</InlineNotice></Notices> : null}
+    <DataTable caption={`Notas de consumo emitidas pela pousada ${periodPhrase(context.period)}`}
+      columns={[{ label: "Data" }, { label: "Número" }, { label: "Reserva" }, { label: "Cliente" }, { label: "Valor", numeric: true }, { label: "Situação" }, { label: "Ações", hidden: true }]}>
+      {issued.notes.map(note => {
+        const number = note.number ?? "—";
+        const cancelled = note.state === "cancelled";
+        const fileName = `nota-consumo-${note.number ?? note.id}`;
+        return <DataRow key={note.id} muted={cancelled}>
+          <DataCell label="Data">{dateOnly(note.date, "Sem data")}</DataCell>
+          <DataCell label="Número" primary><strong>Nota nº {number}</strong>{note.series !== null ? <small>Série {note.series}</small> : null}</DataCell>
+          <DataCell label="Reserva">{note.reservationReference
+            ? <TextLink href={gestaoPath(`/reservas/${encodeURIComponent(note.reservationReference)}#notas`)}>Reserva {note.reservationReference}</TextLink> : "—"}</DataCell>
+          <DataCell label="Cliente">{recipientText({ kind: "nfce", consumerIdentified: note.consumerIdentified, archiveEventId: null })}</DataCell>
+          <DataCell label="Valor" numeric><strong>{money(note.amountCents)}</strong></DataCell>
+          <DataCell label="Situação"><StatusPill state={note.state} wrap />{note.detail ? <small>{note.detail}</small> : null}</DataCell>
+          <DataCell actions><ActionBar align="end" label={`Arquivos da nota de consumo nº ${number}`}>
+            <DocumentPreview path={`/api/fiscal/nfce/${encodeURIComponent(note.id)}/pdf`} title={`Nota de consumo nº ${number}${cancelled ? " (cancelada)" : ""}`}
+              origin="Nota de consumo emitida pela pousada" fileName={`${fileName}.pdf`} xmlAvailable />
+            <ButtonLink size="sm" icon="download" href={gestaoPath(`/api/fiscal/nfce/${encodeURIComponent(note.id)}/xml`)} download={`${fileName}.xml`}
+              aria-label={`Baixar XML: nota de consumo nº ${number}`}>Baixar XML</ButtonLink>
+          </ActionBar></DataCell>
+        </DataRow>;
+      })}
+    </DataTable>
+  </>;
+}
+
+/** Os cupons de compra lançados em Compras, como a aba sempre mostrou. */
+function PurchaseCoupons({ data, context }: { data: CouponListData; context: ListContext }) {
   if (data.state === "unavailable") return <EmptyState tone="bad" title="Não foi possível consultar agora">
-    {data.reason === "configuration" ? NOT_CONNECTED : "Os lançamentos de Compras não puderam ser lidos. Isso não significa que eles não existam; atualize a página em instantes."}
+    {data.reason === "configuration" ? NOT_CONNECTED : COUPONS_READ_FAILED}
   </EmptyState>;
   const filled = data.coupons.length > 0;
   return <>

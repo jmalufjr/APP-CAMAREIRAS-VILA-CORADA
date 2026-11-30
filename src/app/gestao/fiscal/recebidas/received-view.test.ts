@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { nfceDocumentState, type NfceDocumentSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@supabase/supabase-js", () => ({ createClient: vi.fn() }));
@@ -8,7 +9,7 @@ vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server", () => ({ get
 
 import { readServiceNote } from "../fiscal-data.server";
 import {
-  dfeFilterCounts, dfeFilterQuery, dfeMatchesFilter, dfeStatus, dfeTotals, monthStepper, parseMonth, parseReceivedFilter, parseReceivedPeriod,
+  dfeFilterCounts, dfeFilterQuery, dfeMatchesFilter, dfeStatus, dfeTotals, issuedConsumptionNotes, issuedConsumptionTotals, monthStepper, parseMonth, parseReceivedFilter, parseReceivedPeriod,
   parseReceivedTab, periodParam, periodPhrase, receivedHref, RECEIVED_FILTERS, RECEIVED_TABS, shiftMonth, SUMMARY_EXPLANATION,
 } from "./received-view";
 
@@ -164,5 +165,43 @@ describe("leitura da nota de serviço arquivada", () => {
     expect(readServiceNote("não é xml")).toBeNull();
     expect(readServiceNote(`<!DOCTYPE x [<!ENTITY a "b">]>${xml("")}`)).toBeNull();
     expect(readServiceNote(xml("<valores><vLiq>1,50</vLiq></valores>"))?.amountCents).toBeNull();
+  });
+});
+
+/** NFC-e sintética, no formato que a leitura do banco entrega. */
+function nfce(id: string, status: NfceDocumentSummary["status"], number: number, overrides: Partial<NfceDocumentSummary> = {}): NfceDocumentSummary {
+  return {
+    id, environment: "production", series: 1, number, accessKey: `${"3".repeat(36)}${String(number).padStart(8, "0")}`,
+    accountId: "00000000-0000-4000-8000-000000000001", reservationExternalId: "ext-sint", reservationReference: "SINT1", status,
+    state: nfceDocumentState(status, overrides.environment ?? "production"), revision: 1, amountCents: 7600, serviceFeeCents: 0,
+    serviceFeeMode: "excluded", itemCount: 1, itemsHash: "b".repeat(64), accountVersion: 1, consumerIdentified: false,
+    transmissionStartedAt: null, rejectionCode: null, rejectionMessage: null, protocol: null, issuedAt: null, cancelledAt: null,
+    cancellationProtocol: null, cancellationReason: null, numberReleased: false, actor: "teste", requestId: "00000000-0000-4000-8000-000000000002",
+    createdAt: "2026-11-20T12:00:00Z", updatedAt: "2026-11-20T12:00:00Z", ...overrides,
+  };
+}
+
+describe("notas de consumo emitidas pela pousada na aba de cupons", () => {
+  it("só entram as de produção emitidas ou canceladas, da mais recente para a mais antiga", () => {
+    const notes = issuedConsumptionNotes([
+      nfce("doc-a", "issued", 1, { issuedAt: "2026-11-20T15:00:00Z" }),
+      nfce("doc-b", "issued", 2, { environment: "homologation", issuedAt: "2026-11-25T15:00:00Z" }),
+      nfce("doc-c", "rejected", 3, { rejectionMessage: "Recusa sintética" }),
+      nfce("doc-d", "unknown", 4),
+      nfce("doc-e", "cancelled", 5, { issuedAt: "2026-11-21T10:00:00Z", cancelledAt: "2026-11-22T10:00:00Z", cancellationReason: "Motivo sintético de cancelamento" }),
+    ]);
+    // A nota de teste (homologação) nunca entra, nem a recusada, nem a que está sem resposta.
+    expect(notes.map(note => `${note.number}:${note.state}`)).toEqual(["5:cancelled", "1:issued"]);
+    expect(notes[1]).toEqual({
+      id: "doc-a", number: "1", series: 1, date: "2026-11-20T15:00:00Z", reservationReference: "SINT1", amountCents: 7600,
+      state: "issued", detail: null, consumerIdentified: false,
+    });
+    expect(notes[0].detail).toBe("Motivo sintético de cancelamento");
+  });
+
+  it("o valor soma só as emitidas; as canceladas ficam à parte", () => {
+    expect(issuedConsumptionTotals([{ state: "issued", amountCents: 7600 }, { state: "cancelled", amountCents: 1000 }, { state: "issued", amountCents: 400 }]))
+      .toEqual({ count: 2, amountCents: 8000, cancelled: 1 });
+    expect(issuedConsumptionTotals([])).toEqual({ count: 0, amountCents: 0, cancelled: 0 });
   });
 });

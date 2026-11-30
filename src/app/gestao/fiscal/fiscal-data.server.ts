@@ -4,7 +4,7 @@ import { DOMParser, type Element } from "@xmldom/xmldom";
 import { decryptAdnOriginal } from "@/gestao/lib/integrations/fiscal/adn-payload.server";
 import { invoiceCheckoutPassed, type InvoiceSummary } from "@/gestao/lib/integrations/fiscal/invoice";
 import { listInvoices } from "@/gestao/lib/integrations/fiscal/invoice.server";
-import { listDfeDocuments, listReservationNotes } from "@/gestao/lib/integrations/fiscal/notes-read.server";
+import { listDfeDocuments, listNfceDocuments, listReservationNotes } from "@/gestao/lib/integrations/fiscal/notes-read.server";
 import type { DfeDocumentSummary, DfeSource, FiscalCollectionSource, NfceEnvironment, ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { purchaseCouponTotals } from "@/gestao/lib/integrations/fiscal/purchase-coupons";
 import { listPurchaseCoupons, type PurchaseCouponRead } from "@/gestao/lib/integrations/fiscal/purchase-coupons.server";
@@ -12,7 +12,7 @@ import type { StaysReservationCore } from "@/gestao/lib/integrations/stays/stays
 import { getStaysHospitalitySnapshotForPage } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
 import { emissionNeed, type EmissionNeed } from "./emissao/emission-board";
 import { isMonthKey, normalizeText } from "./fiscal-format";
-import { dfeTotals } from "./recebidas/received-view";
+import { dfeTotals, issuedConsumptionNotes, issuedConsumptionTotals, type IssuedConsumptionNote } from "./recebidas/received-view";
 
 /**
  * Leituras próprias das telas fiscais, para o que as leituras compartilhadas (notes-read.server.ts e os
@@ -355,6 +355,35 @@ export function serviceSummary(result: ReceivedServiceNoteList): ReceivedTypeSum
 }
 export function couponSummary(read: PurchaseCouponRead): ReceivedTypeSummary {
   return read.state === "ready" ? { ...purchaseCouponTotals(read.coupons), partial: !read.complete || read.truncated } : null;
+}
+
+/** NFC-e emitidas pela pousada para a aba de cupons. "total" conta todas as do período, mesmo além da leitura. */
+export type IssuedConsumptionRead =
+  | { state: "unavailable" }
+  | { state: "ready"; notes: IssuedConsumptionNote[]; total: number; truncated: boolean };
+
+const ISSUED_CONSUMPTION_LIMIT = 200;
+
+/**
+ * As NFC-e de produção que a pousada emitiu (e as canceladas depois) num mês, ou em todos os meses (month null).
+ * Uma leitura só de nfce_documents, a mesma de Notas emitidas; nota de teste nunca entra. pageSize 1 serve só para contar.
+ */
+export async function listIssuedConsumptionNotes({ month, pageSize = ISSUED_CONSUMPTION_LIMIT }: { month: string | null; pageSize?: number }): Promise<IssuedConsumptionRead> {
+  const lastDay = month && isMonthKey(month) ? new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate() : null;
+  const range = month && lastDay ? { from: `${month}-01`, to: `${month}-${String(lastDay).padStart(2, "0")}` } : null;
+  try {
+    const result = await listNfceDocuments({ environment: "production", statuses: ["issued", "cancelled"], from: range?.from, to: range?.to, pageSize });
+    if (!result.available) return { state: "unavailable" };
+    const notes = issuedConsumptionNotes(result.documents);
+    return { state: "ready", notes, total: Math.max(result.total, notes.length), truncated: result.total > result.documents.length };
+  } catch {
+    return { state: "unavailable" };
+  }
+}
+
+/** Resumo das NFC-e emitidas no mês, para a linha discreta do cartão de cupons. null = não foi possível consultar. */
+export function issuedConsumptionSummary(read: IssuedConsumptionRead): ReceivedTypeSummary {
+  return read.state === "ready" ? { ...issuedConsumptionTotals(read.notes), partial: read.truncated } : null;
 }
 
 export type ReceivedMonthCounts = {

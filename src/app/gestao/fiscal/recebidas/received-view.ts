@@ -1,6 +1,7 @@
 import { gestaoPath } from "@/gestao/lib/base-path";
 import type { PeriodCoverage } from "@/gestao/lib/integrations/fiscal/coverage-periods";
-import type { DfeDocumentSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import type { DfeDocumentSummary, NfceDocumentSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { consumptionRows, type IssuedNoteRow } from "../emitidas/issued-notes";
 import { isMonthKey, monthKey, monthLabel } from "../fiscal-format";
 
 /** Regras puras da seção "Notas recebidas": abas, mês escolhido, filtros, endereços, totais e rótulos. */
@@ -197,6 +198,34 @@ export function dfeTotals(documents: readonly Pick<DfeDocumentSummary, "situatio
       summaries: totals.summaries + Number(document.kind === "summary"),
     };
   }, { count: 0, amountCents: 0, cancelled: 0, summaries: 0 });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Notas de consumo (NFC-e) emitidas pela pousada, mostradas também na aba "Cupons (NFC-e)"
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Uma NFC-e emitida pela pousada, no que a aba de cupons mostra. "state" é a situação real na SEFAZ. */
+export type IssuedConsumptionNote = Pick<IssuedNoteRow,
+  "id" | "number" | "series" | "date" | "reservationReference" | "amountCents" | "state" | "detail" | "consumerIdentified">;
+
+/**
+ * As notas de consumo que entram na aba de cupons: só as de produção (nota de teste nunca entra) e só as que
+ * chegaram a ser emitidas, inclusive as canceladas depois. Recusadas e sem resposta ficam em Notas emitidas.
+ */
+export function issuedConsumptionNotes(documents: readonly NfceDocumentSummary[]): IssuedConsumptionNote[] {
+  return consumptionRows(documents)
+    .filter(row => !row.test && (row.state === "issued" || row.state === "cancelled"))
+    .sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id))
+    .map(row => ({
+      id: row.id, number: row.number, series: row.series, date: row.date, reservationReference: row.reservationReference,
+      amountCents: row.amountCents, state: row.state, detail: row.detail, consumerIdentified: row.consumerIdentified,
+    }));
+}
+
+/** Quantas notas valem (emitidas) e quanto somam; as canceladas ficam fora do valor. */
+export function issuedConsumptionTotals(notes: readonly Pick<IssuedConsumptionNote, "state" | "amountCents">[]): { count: number; amountCents: number; cancelled: number } {
+  const issued = notes.filter(note => note.state === "issued");
+  return { count: issued.length, amountCents: issued.reduce((sum, note) => sum + note.amountCents, 0), cancelled: notes.length - issued.length };
 }
 
 export const ARCHIVE_MODEL_LABELS: Record<string, string> = { NFE: "Compra (NF-e)", CTE: "Frete (CT-e)" };

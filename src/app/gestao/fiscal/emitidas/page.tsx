@@ -11,7 +11,7 @@ import { listInvoices } from "@/gestao/lib/integrations/fiscal/invoice.server";
 import { nfceIssuanceEnabled, nfceIssuanceEnvironment } from "@/gestao/lib/integrations/fiscal/nfce-config.server";
 import type { NfceDocumentSummary, NfceEnvironment } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { listNfceDocuments, nfceReadEnvironment } from "@/gestao/lib/integrations/fiscal/notes-read.server";
-import { getStaysHospitalitySnapshotForPage } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
+import { getCachedPrimaryGuestNames, getStaysHospitalitySnapshotForPage } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
 import {
   ActionBar, ButtonLink, Card, DataCell, DataRow, DataTable, EmptyState, FISCAL_TRAIL, FiscalPage, InlineNotice, Pagination, Tabs, TextLink, Toolbar,
 } from "../_ui";
@@ -20,7 +20,7 @@ import { triggerFiscalCollection } from "../fiscal-collection-trigger.server";
 import { dateTime, pageParam, paginate } from "../fiscal-format";
 import { fiscalSectionHref } from "../fiscal-sections";
 import {
-  consumptionRows, filterIssuedNotes, issuedPeriod, issuedTabCounts, issuedTotals, lodgingRows, parseIssuedFilters, searchesNames,
+  consumptionRows, filterIssuedNotes, guestNameFrom, issuedPeriod, issuedTabCounts, issuedTotals, lodgingRows, parseIssuedFilters, searchesNames,
   type IssuedNoteRow, type IssuedTab,
 } from "./issued-notes";
 import { IssuedNotesView } from "./issued-view";
@@ -57,8 +57,10 @@ async function countTestNotes(period: { from: string | null; to: string | null }
 }
 
 /**
- * Preenche, nas linhas pedidas, o hóspede da reserva e para quem a nota de hospedagem foi emitida. O nome de quem
- * recebeu a nota vem só do arquivo da própria nota (nunca da reserva); CPF e CNPJ não são lidos para a tela.
+ * Preenche, nas linhas pedidas, o hóspede da reserva e para quem a nota de hospedagem foi emitida. O hóspede vem,
+ * nesta ordem, do retrato da Stays, das cobranças gravadas e dos nomes que a lista de reservas e a recepção já
+ * buscaram na Stays (guardados na memória): sem nenhuma chamada nova à Stays. O nome de quem recebeu a nota vem só
+ * do arquivo da própria nota (nunca da reserva); CPF e CNPJ não são lidos para a tela.
  * Linha sem leitura fica com o campo ausente, e a tela diz "indisponível", nunca "sem identificação".
  */
 async function withNames(rows: readonly IssuedNoteRow[], entries: ReadonlyMap<number, InvoiceArchiveEntry>, knownGuests: ReadonlyMap<string, string>): Promise<IssuedNoteRow[]> {
@@ -75,8 +77,9 @@ async function withNames(rows: readonly IssuedNoteRow[], entries: ReadonlyMap<nu
     Promise.all(blocks.map(block => getIssuedInvoiceParticipants(block))),
   ]);
   const recipients = new Map(participantBlocks.flatMap(block => [...block.entries()]));
+  const remembered = getCachedPrimaryGuestNames(unnamed.filter(id => !stored.get(id)?.trim()));
   return rows.map(row => {
-    const guestName = row.reservationExternalId ? knownGuests.get(row.reservationExternalId) ?? stored.get(row.reservationExternalId) ?? null : null;
+    const guestName = guestNameFrom(row.reservationExternalId, [knownGuests, stored, remembered]);
     const participants = row.archiveEventId === null ? undefined : recipients.get(row.archiveEventId);
     return { ...row, guestName, ...(participants ? { recipientName: participants.recipientName } : {}) };
   });

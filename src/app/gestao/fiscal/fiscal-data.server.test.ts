@@ -7,14 +7,17 @@ const state = vi.hoisted(() => ({
   listInvoices: vi.fn(),
   listDfeDocuments: vi.fn(),
   listPurchaseCoupons: vi.fn(),
+  listNfceDocuments: vi.fn(),
 }));
-vi.mock("@/gestao/lib/integrations/fiscal/notes-read.server", () => ({ listReservationNotes: state.listReservationNotes, listDfeDocuments: state.listDfeDocuments }));
+vi.mock("@/gestao/lib/integrations/fiscal/notes-read.server", () => ({
+  listReservationNotes: state.listReservationNotes, listDfeDocuments: state.listDfeDocuments, listNfceDocuments: state.listNfceDocuments,
+}));
 vi.mock("@/gestao/lib/integrations/fiscal/purchase-coupons.server", () => ({ listPurchaseCoupons: state.listPurchaseCoupons }));
 vi.mock("@/gestao/lib/integrations/fiscal/invoice.server", () => ({ listInvoices: state.listInvoices }));
 vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server", () => ({ getStaysHospitalitySnapshotForPage: state.snapshot }));
 vi.mock("@/gestao/lib/integrations/fiscal/adn-payload.server", () => ({ decryptAdnOriginal: vi.fn() }));
 
-import { loadEmissionBoard, receivedMonthCounts } from "./fiscal-data.server";
+import { issuedConsumptionSummary, listIssuedConsumptionNotes, loadEmissionBoard, receivedMonthCounts } from "./fiscal-data.server";
 
 const RESERVATION = { externalId: "reserva-sintetica", reference: "AB12C", status: "booked", checkInDate: "2020-01-01", checkOutDate: "2020-01-03", checkOutTime: "11:00" };
 const summary = { lodging: { state: "pending" }, consumption: { state: "included_in_lodging", count: 1, issuedCount: 0, pendingCount: 0, hasTestNote: false } };
@@ -68,5 +71,40 @@ describe("Visão geral: notas recebidas do mês", () => {
     // As notas de serviço não puderam ser lidas aqui (sem banco): o número delas não é inventado, e a contagem fica incompleta.
     expect(counts.nfse).toBeNull();
     expect(counts).toMatchObject({ total: 14, complete: false });
+  });
+});
+
+describe("Notas recebidas: notas de consumo emitidas pela pousada", () => {
+  const document = (id: string, status: string, environment = "production", amountCents = 7600) => ({
+    id, environment, series: 1, number: 1, accessKey: null, reservationExternalId: "ext-sint", reservationReference: "SINT1", status,
+    amountCents, consumerIdentified: false, rejectionMessage: null, cancellationReason: null, transmissionStartedAt: null, numberReleased: false,
+    rejectionCode: null, issuedAt: "2026-11-20T15:00:00Z", cancelledAt: null, createdAt: "2026-11-20T14:00:00Z",
+  });
+
+  it("lê uma vez só nfce_documents: produção, emitidas e canceladas, dentro do mês", async () => {
+    state.listNfceDocuments.mockResolvedValueOnce({ available: true, documents: [document("doc-1", "issued")], total: 1 });
+    const read = await listIssuedConsumptionNotes({ month: "2026-11" });
+    expect(state.listNfceDocuments).toHaveBeenLastCalledWith({ environment: "production", statuses: ["issued", "cancelled"], from: "2026-11-01", to: "2026-11-30", pageSize: 200 });
+    expect(read).toMatchObject({ state: "ready", total: 1, truncated: false, notes: [{ id: "doc-1", number: "1", reservationReference: "SINT1", state: "issued" }] });
+    expect(issuedConsumptionSummary(read)).toEqual({ count: 1, amountCents: 7600, cancelled: 0, partial: false });
+    // Fevereiro de ano comum termina no dia 28; todos os meses não têm limite de data.
+    state.listNfceDocuments.mockResolvedValue({ available: true, documents: [], total: 0 });
+    await listIssuedConsumptionNotes({ month: "2027-02" });
+    expect(state.listNfceDocuments).toHaveBeenLastCalledWith(expect.objectContaining({ from: "2027-02-01", to: "2027-02-28" }));
+    await listIssuedConsumptionNotes({ month: null, pageSize: 1 });
+    expect(state.listNfceDocuments).toHaveBeenLastCalledWith(expect.objectContaining({ from: undefined, to: undefined, pageSize: 1 }));
+  });
+
+  it("nota de teste que escapar do filtro do banco não entra; leitura cortada avisa; falha não vira zero", async () => {
+    state.listNfceDocuments.mockResolvedValueOnce({ available: true, documents: [document("doc-1", "issued"), document("doc-2", "issued", "homologation")], total: 250 });
+    const read = await listIssuedConsumptionNotes({ month: "2026-11" });
+    expect(read).toMatchObject({ state: "ready", total: 250, truncated: true });
+    expect(read.state === "ready" ? read.notes.map(note => note.id) : null).toEqual(["doc-1"]);
+    expect(issuedConsumptionSummary(read)).toMatchObject({ partial: true });
+    state.listNfceDocuments.mockResolvedValueOnce({ available: false, documents: [], total: 0 });
+    expect(await listIssuedConsumptionNotes({ month: "2026-11" })).toEqual({ state: "unavailable" });
+    state.listNfceDocuments.mockRejectedValueOnce(new Error("synthetic"));
+    expect(await listIssuedConsumptionNotes({ month: "2026-11" })).toEqual({ state: "unavailable" });
+    expect(issuedConsumptionSummary({ state: "unavailable" })).toBeNull();
   });
 });

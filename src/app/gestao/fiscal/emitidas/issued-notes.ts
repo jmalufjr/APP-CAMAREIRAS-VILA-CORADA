@@ -149,6 +149,20 @@ export function issuedRowView(row: Pick<IssuedNoteRow, "state" | "test" | "detai
   return { state: "test", detail: row.detail ? `${situation} · ${row.detail}` : situation };
 }
 
+/**
+ * Nome do hóspede de uma reserva: o primeiro que aparecer, na ordem das fontes dadas (o retrato da Stays que a área
+ * já guarda, os nomes gravados nas cobranças, os que outra tela já buscou na Stays). Nome em branco não conta.
+ * null = nenhuma fonte tem o nome; a tela então diz "Hóspede não informado".
+ */
+export function guestNameFrom(externalId: string | null, sources: readonly ReadonlyMap<string, string>[]): string | null {
+  if (!externalId) return null;
+  for (const source of sources) {
+    const name = source.get(externalId)?.replace(/\s+/g, " ").trim();
+    if (name) return name;
+  }
+  return null;
+}
+
 /** Para quem a nota saiu, em palavras. Nunca mostra CPF nem CNPJ: só o nome ou se houve identificação. */
 export function recipientText(row: Pick<IssuedNoteRow, "kind" | "consumerIdentified" | "recipientName" | "archiveEventId">): string {
   // A nota de consumo aceita CPF ou CNPJ: a lista não sabe qual (nem o número), então diz só que houve identificação.

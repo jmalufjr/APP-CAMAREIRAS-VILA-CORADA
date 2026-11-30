@@ -2,10 +2,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { DfeDocumentSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import type { PurchaseCoupon } from "@/gestao/lib/integrations/fiscal/purchase-coupons";
-import type { ArchiveList, ReceivedServiceNoteList } from "../fiscal-data.server";
+import type { ArchiveList, IssuedConsumptionRead, ReceivedServiceNoteList } from "../fiscal-data.server";
 import type { CouponListData, DfeListData } from "./received-lists";
 import { ReceivedNotesView, type ReceivedListData, type ReceivedNotesViewProps } from "./received-page-view";
-import { dfeFilterCounts } from "./received-view";
+import { dfeFilterCounts, type IssuedConsumptionNote } from "./received-view";
 
 // 29 de novembro de 2026, de tarde, no horário da pousada.
 const NOW = new Date("2026-11-29T18:00:00Z");
@@ -298,7 +298,8 @@ describe("Notas recebidas: cupons (NFC-e)", () => {
     const html = view(couponData());
     expect(html).toContain("A SEFAZ não envia cupons (NFC-e) de compras automaticamente. Aqui aparecem os cupons lançados em Compras.");
     expect(hrefOf(html, "Lançar compra")).toBe("/contabil/compras/nova");
-    expect(html).toContain("Os cupons que a pousada emite para os hóspedes ficam em");
+    expect(html).toContain("Um cupom de compra só aparece aqui quando é lançado em Compras");
+    expect(html).toContain("As notas de consumo que a pousada emite para os hóspedes aparecem no primeiro bloco");
     expect(hrefOf(html, "Notas emitidas")).toBe("/gestao/fiscal/emitidas");
   });
 
@@ -435,5 +436,85 @@ describe("Notas recebidas: serviços e arquivo histórico", () => {
     const html = render({ tab: "arquivo", period: { mode: "all" }, list: { tab: "arquivo", result: { state: "unavailable", reason: "database" }, model: "all", role: "all", monthsOpen: false } });
     expect(html).toContain("Arquivo indisponível agora");
     expect(html).not.toContain("<form");
+  });
+});
+
+describe("Notas recebidas: notas de consumo emitidas pela pousada na aba de cupons", () => {
+  const NOTE_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const issuedNote = (extra: Partial<IssuedConsumptionNote> = {}): IssuedConsumptionNote => ({
+    id: NOTE_ID, number: "1", series: 1, date: "2026-11-20T15:00:00Z", reservationReference: "SINT1", amountCents: 7_600,
+    state: "issued", detail: null, consumerIdentified: false, ...extra,
+  });
+  const issuedRead = (notes: IssuedConsumptionNote[] = [issuedNote()], extra: Partial<Extract<IssuedConsumptionRead, { state: "ready" }>> = {}): IssuedConsumptionRead =>
+    ({ state: "ready", notes, total: notes.length, truncated: false, ...extra });
+  const view = (data: CouponListData, issued: IssuedConsumptionRead, extra: Partial<ReceivedNotesViewProps> = {}) =>
+    render({ tab: "nfce", list: { tab: "nfce", data, issued }, ...extra });
+
+  it("primeiro as emitidas pela pousada, depois os cupons de compras; cada bloco com a sua contagem", () => {
+    const html = view(couponData(), issuedRead());
+    expect(html.indexOf("Emitidas pela pousada")).toBeGreaterThan(-1);
+    expect(html.indexOf("Emitidas pela pousada")).toBeLessThan(html.indexOf("Cupons de compras (lançados em Compras)"));
+    expect(html).toContain("<strong>Emitidas pela pousada</strong> · <strong>1 nota de consumo</strong> · <strong>R$ 76,00</strong>");
+    expect(html).toContain("<strong>Cupons de compras (lançados em Compras)</strong> · <strong>1 cupom</strong> · <strong>R$ 184,90</strong>");
+    expect(html).toContain("<caption>Notas de consumo emitidas pela pousada em novembro de 2026</caption>");
+    expect(html).toContain("<caption>Cupons de compra em novembro de 2026</caption>");
+  });
+
+  it("a linha mostra data, número, reserva com link, cliente sem documento, valor, situação, PDF e XML", () => {
+    const [row] = rows(view(couponData(), issuedRead()));
+    expect(row).toContain("20/11/2026");
+    expect(row).toContain("<strong>Nota nº 1</strong><small>Série 1</small>");
+    expect(hrefOf(row, "Reserva SINT1")).toBe("/gestao/reservas/SINT1#notas");
+    expect(row).toContain("Consumidor sem identificação");
+    expect(row).toContain("<strong>R$ 76,00</strong>");
+    expect(row).toContain("Emitida");
+    expect(row).toContain("Ver PDF");
+    expect(hrefByLabel(row, "Baixar XML: nota de consumo nº 1")).toBe(`/gestao/api/fiscal/nfce/${NOTE_ID}/xml`);
+    const identified = rows(view(couponData(), issuedRead([issuedNote({ consumerIdentified: true })])))[0];
+    expect(identified).toContain("Cliente identificado na nota");
+    // Nunca CPF nem CNPJ na tela.
+    expect(identified).not.toMatch(/\d{3}\.\d{3}\.\d{3}-\d{2}/);
+  });
+
+  it("nota cancelada aparece apagada e fica fora do valor do bloco", () => {
+    const html = view(couponData(), issuedRead([issuedNote(), issuedNote({ id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", number: "2", state: "cancelled", detail: "Motivo sintético" })]));
+    expect(html).toContain("<strong>2 notas de consumo</strong> · <strong>R$ 76,00</strong> · 1 cancelada fora do valor");
+    expect(html).toContain("Motivo sintético");
+  });
+
+  it("sem cupom de compra no mês, mas com nota emitida: nada de estado vazio, só uma linha curta no bloco de compras", () => {
+    const html = view(couponData({ coupons: [], total: 0, amountCents: 0 }), issuedRead());
+    expect(html).not.toContain("Nenhuma nota");
+    expect(html).toContain("Cupons de compras (lançados em Compras)");
+    expect(html).toContain("Nenhum cupom lançado em novembro de 2026.");
+    expect(hrefOf(html, "Lançar compra")).toBe("/contabil/compras/nova");
+    // O estado vazio (com o botão grande) só aparece quando os dois blocos estão vazios.
+    expect(html).not.toMatch(/<a [^>]*data-variant="primary"[^>]*href="\/contabil\/compras\/nova"/);
+    const empty = view(couponData({ coupons: [], total: 0, amountCents: 0 }), issuedRead([]));
+    expect(empty).toMatch(/<a [^>]*data-variant="primary"[^>]*href="\/contabil\/compras\/nova"[^>]*>.*Lançar compra<\/a>/);
+    expect(empty).not.toContain("Emitidas pela pousada");
+  });
+
+  it("a busca por fornecedor vale só para as compras: o bloco das emitidas some e a tela diz isso", () => {
+    const html = view(couponData(), issuedRead(), { search: "mercado" });
+    expect(html).not.toContain("Notas de consumo emitidas pela pousada em");
+    expect(html).toContain("A busca por fornecedor vale só para os cupons de compra.");
+    expect(html).toContain("<strong>1 cupom</strong> em novembro de 2026 para “mercado”");
+  });
+
+  it("leitura das emitidas que falhou é dita na tela, sem esconder os cupons; lista cortada avisa", () => {
+    const failed = view(couponData(), { state: "unavailable" });
+    expect(failed).toContain("As notas de consumo emitidas não puderam ser lidas.");
+    expect(failed).toContain("<caption>Cupons de compra em novembro de 2026</caption>");
+    expect(view(couponData(), issuedRead([issuedNote()], { total: 250, truncated: true }))).toContain("A lista mostra as mais recentes: 1 de 250.");
+  });
+
+  it("o cartão de cupons de compra continua só com compras e ganha uma linha discreta com as notas de consumo emitidas", () => {
+    const html = render({ summary: { ...props().summary, nfceIssued: { count: 1, amountCents: 7_600, cancelled: 0 } } });
+    const card = new RegExp(`<a [^>]*href="([^"]+)"[^>]*>(?:(?!</a>).)*em cupons de compra(?:(?!</a>).)*</a>`).exec(html)?.[0] ?? "";
+    expect(card).toContain("R$ 184,90");
+    expect(card).toContain("1 cupom lançado");
+    expect(card).toContain("+ 1 nota de consumo emitida, R$ 76,00");
+    expect(render({ summary: { ...props().summary, nfceIssued: { count: 0, amountCents: 0 } } })).not.toContain("nota de consumo emitida");
   });
 });

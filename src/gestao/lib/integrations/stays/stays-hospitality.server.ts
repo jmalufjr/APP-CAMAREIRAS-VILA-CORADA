@@ -326,6 +326,26 @@ export async function getVisiblePrimaryGuestNames(
   return names;
 }
 
+/**
+ * Nomes de hóspede que outra tela já buscou na Stays (getVisiblePrimaryGuestNames) e que ainda valem na memória.
+ * Não chama a Stays: o que não estiver guardado simplesmente fica de fora.
+ */
+export function getCachedPrimaryGuestNames(
+  reservationExternalIds: readonly string[],
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+  now = Date.now(),
+): ReadonlyMap<string, string> {
+  const connection = resolveStaysConnection(environment);
+  const names = new Map<string, string>();
+  if (connection.state !== "ready") return names;
+  for (const externalId of new Set(reservationExternalIds)) {
+    const cached = guestNameCache.get(`${connection.accountScope}:${externalId}`);
+    const name = cached && cached.expiresAt > now ? cached.name?.trim() : null;
+    if (name) names.set(externalId, name);
+  }
+  return names;
+}
+
 export async function loadScopedStaysReservationDetail(
   reference: string,
   loadSnapshot: () => Promise<StaysHospitalitySnapshot> = () => getStaysHospitalitySnapshot(),

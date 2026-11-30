@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
 import { gestaoPath } from "@/gestao/lib/base-path";
-import type { ReceivedServiceNoteList, ReceivedTypeSummary } from "../fiscal-data.server";
+import type { IssuedConsumptionRead, ReceivedServiceNoteList, ReceivedTypeSummary } from "../fiscal-data.server";
 import { Card, Field, FilterBar, FiscalPage, Footnote, Section, StatCard, StatGrid, Tabs, TextLink, Toolbar } from "../_ui";
 import { count, money, monthKey, monthLabel, plural } from "../fiscal-format";
 import { fiscalSectionHref } from "../fiscal-sections";
 import { FilterChips, MonthField, SyncLine } from "./received-controls";
 import {
-  ArchiveListView, CouponList, DfeList, ServiceList, archiveMonths, type ArchiveListData, type CouponListData, type DfeListData, type ListContext,
+  ArchiveListView, CouponList, DfeList, ServiceList, archiveMonths, issuedBlockShown, type ArchiveListData, type CouponListData, type DfeListData, type ListContext,
 } from "./received-lists";
 import styles from "./received.module.css";
 import {
@@ -23,12 +23,18 @@ import {
 /** Resumo de um tipo de nota no mês (a mesma conta da Visão geral). null = não foi possível consultar. */
 export type TypeSummary = ReceivedTypeSummary;
 
-export type ReceivedSummary = { month: string; nfe: TypeSummary; cte: TypeSummary; nfse: TypeSummary; nfce: TypeSummary };
+export type ReceivedSummary = {
+  month: string; nfe: TypeSummary; cte: TypeSummary; nfse: TypeSummary;
+  /** Só os cupons de compra lançados em Compras. */
+  nfce: TypeSummary;
+  /** Notas de consumo emitidas pela pousada no mês: uma linha discreta no cartão de cupons, fora do valor dele. */
+  nfceIssued?: TypeSummary;
+};
 
 export type ReceivedListData =
   | DfeListData
   | { tab: "nfse"; result: ReceivedServiceNoteList }
-  | { tab: "nfce"; data: CouponListData }
+  | { tab: "nfce"; data: CouponListData; issued?: IssuedConsumptionRead }
   | ({ tab: "arquivo" } & ArchiveListData);
 
 export type ReceivedNotesViewProps = {
@@ -56,6 +62,12 @@ const SUMMARY_CARDS: ReadonlyArray<{ key: "nfe" | "cte" | "nfse" | "nfce"; label
   { key: "nfce", label: "em cupons de compra", one: "cupom lançado", many: "cupons lançados" },
 ];
 
+/** "+ 1 nota de consumo emitida, R$ 76,00": o que a pousada emitiu no mês, ao lado dos cupons de compra. */
+function issuedHint(issued: TypeSummary | undefined): ReactNode {
+  if (!issued?.count) return null;
+  return <span className={styles.statDetail}>+ {plural(issued.count, "nota de consumo emitida", "notas de consumo emitidas")}, {money(issued.amountCents)}</span>;
+}
+
 function summaryHint(summary: NonNullable<TypeSummary>, one: string, many: string): ReactNode {
   const extras = [
     summary.cancelled ? `${plural(summary.cancelled, "cancelada")} fora do valor` : null,
@@ -72,7 +84,7 @@ const FOOTNOTES: Record<ReceivedTab, ReactNode> = {
   nfe: <>“Só resumo” quer dizer que a SEFAZ liberou apenas os dados principais da nota (fornecedor, valor e data). A nota completa chega depois, sozinha, e então dá para ver o PDF. Nota recebida não é despesa paga: o pagamento é controlado no Financeiro.</>,
   cte: <>“Só resumo” quer dizer que a SEFAZ liberou apenas os dados principais da nota (transportadora, valor e data). A nota completa chega depois, sozinha. Nota recebida não é despesa paga: o pagamento é controlado no Financeiro.</>,
   nfse: <>Nota recebida não é despesa paga: o pagamento é controlado no Financeiro.</>,
-  nfce: <>Uma compra aparece aqui quando o lançamento traz o link do QR code ou os 44 números do cupom, no número da nota ou nas observações. Os cupons que a pousada emite para os hóspedes ficam em <TextLink href={fiscalSectionHref("issued")}>Notas emitidas</TextLink>.</>,
+  nfce: <>Um cupom de compra só aparece aqui quando é lançado em Compras, com o link do QR code ou os 44 números do cupom no número da nota ou nas observações. As notas de consumo que a pousada emite para os hóspedes aparecem no primeiro bloco e, com todas as ações, em <TextLink href={fiscalSectionHref("issued")}>Notas emitidas</TextLink>.</>,
   arquivo: <>Este arquivo não recebe documentos novos: serve para consultar o passado. As notas de agora ficam nas outras abas.</>,
 };
 
@@ -101,7 +113,7 @@ export function ReceivedNotesView({ tab, period, search, filter, summary, counts
         {SUMMARY_CARDS.map(card => {
           const data = summary[card.key];
           return <StatCard key={card.key} size="compact" value={data ? money(data.amountCents) : "—"} label={card.label}
-            hint={data ? summaryHint(data, card.one, card.many) : UNAVAILABLE}
+            hint={<>{data ? summaryHint(data, card.one, card.many) : UNAVAILABLE}{card.key === "nfce" ? issuedHint(summary.nfceIssued) : null}</>}
             href={receivedHref({ tab: card.key, mes: summaryMonthParam })} action="Ver a lista" />;
         })}
       </StatGrid>
@@ -135,7 +147,7 @@ export function ReceivedNotesView({ tab, period, search, filter, summary, counts
           </FilterBar>}
         <ListToolbar list={list} period={period} search={search} filter={filter} link={link} />
         {list.tab === "nfse" ? <ServiceList result={list.result} context={context} />
-          : list.tab === "nfce" ? <CouponList data={list.data} context={context} />
+          : list.tab === "nfce" ? <CouponList data={list.data} issued={list.issued} context={context} />
           : list.tab === "arquivo" ? <ArchiveListView data={list} context={context} />
           : <DfeList data={list} filter={filter} context={context} />}
       </Card>
@@ -154,6 +166,8 @@ function ListToolbar({ list, period, search, filter, link }: {
   if (list.tab === "nfse") {
     if (list.result.state === "ready") { total = list.result.total; amountCents = search ? list.result.totals?.amountCents ?? null : null; }
   } else if (list.tab === "nfce") {
+    // Com o bloco das notas emitidas à vista, cada bloco traz a sua contagem no título.
+    if (list.issued && issuedBlockShown(list.issued, search)) return null;
     noun = ["cupom", "cupons"];
     if (list.data.state === "ready") { total = list.data.total; amountCents = search ? list.data.amountCents : null; }
   } else if (list.tab === "arquivo") {

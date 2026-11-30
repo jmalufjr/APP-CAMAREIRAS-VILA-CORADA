@@ -9,7 +9,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 import { previewErrorText } from "../document-preview";
 import { IssuedNoteRowView } from "./issued-note-row";
 import {
-  ISSUED_STATE_FILTERS, cancelBlockedText, consumptionRows, filterIssuedNotes, issuedPeriod, issuedRowView, issuedTotals, lodgingRows,
+  ISSUED_STATE_FILTERS, cancelBlockedText, consumptionRows, filterIssuedNotes, guestNameFrom, issuedPeriod, issuedRowView, issuedTotals, lodgingRows,
   nfceRowActions, parseIssuedFilters, recipientText, searchesNames, type IssuedNoteRow,
 } from "./issued-notes";
 import { NfceActions } from "./nfce-actions";
@@ -342,5 +342,29 @@ describe("ações da nota de consumo", () => {
     const html = renderToStaticMarkup(<NfceActions id="doc-1" number="7" state="issued" canWrite={false} actions={nfceRowActions(issued, live)} />);
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Cancelar<\/button>/);
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Consultar resultado<\/button>/);
+  });
+});
+
+describe("nome do hóspede nas notas emitidas", () => {
+  const snapshot = new Map([["ext-1", "Hóspede Sintético"]]);
+  const stored = new Map([["ext-2", "  Pessoa   Gravada "], ["ext-3", "   "]]);
+  const remembered = new Map([["ext-3", "Pessoa Lembrada"], ["ext-1", "Outro Nome"]]);
+
+  it("usa a primeira fonte que tiver o nome: retrato da Stays, cobranças gravadas, nomes já buscados por outra tela", () => {
+    expect(guestNameFrom("ext-1", [snapshot, stored, remembered])).toBe("Hóspede Sintético");
+    expect(guestNameFrom("ext-2", [snapshot, stored, remembered])).toBe("Pessoa Gravada");
+    // Nome em branco não conta: passa para a próxima fonte.
+    expect(guestNameFrom("ext-3", [snapshot, stored, remembered])).toBe("Pessoa Lembrada");
+  });
+
+  it("sem reserva ou sem nome em nenhuma fonte, fica sem nome e só aí a linha diz que o hóspede não foi informado", () => {
+    expect(guestNameFrom(null, [snapshot])).toBeNull();
+    expect(guestNameFrom("ext-9", [snapshot, stored, remembered])).toBeNull();
+    const row = rows.find(item => item.key === "nfce:doc-1")!;
+    const view = (guestName: string | null) => renderToStaticMarkup(<table><tbody><IssuedNoteRowView row={{ ...row, guestName }} canWrite={false} /></tbody></table>);
+    const named = view(guestNameFrom("ext-3", [snapshot, stored, remembered]));
+    expect(named).toContain("<strong>Pessoa Lembrada</strong>");
+    expect(named).not.toContain("Hóspede não informado");
+    expect(view(null)).toContain("Hóspede não informado");
   });
 });
