@@ -164,7 +164,7 @@ describe("tabela de notas emitidas", () => {
     const row = renderToStaticMarkup(<table><tbody><IssuedNoteRowView row={consumption} canWrite issuing={{ enabled: true, environment: "production" }} /></tbody></table>);
     const cell = row.match(/<td data-label="" data-actions="true">.*<\/td>/)?.[0] ?? "";
     const [visible, menu] = cell.split(/<div id="[^"]*" popover="auto"/);
-    expect(visible).toMatch(/<button[^>]*>Ver PDF<\/button>/);
+    expect(visible).toMatch(/<button[^>]*data-size="sm"[^>]*>(?:<svg[\s\S]*?<\/svg>)?Ver PDF<\/button>/);
     expect(visible).toMatch(/<a[^>]*href="\/gestao\/api\/fiscal\/nfce\/doc-1\/xml"[^>]*download="nota-consumo-7\.xml"[^>]*>Baixar XML<\/a>/);
     expect(visible).toMatch(/<button[^>]*popoverTarget="[^"]+"[^>]*aria-label="Mais ações: nota de consumo nº 7"[^>]*><span[^>]*>Mais<\/span>/);
     expect(visible).not.toMatch(/Consultar resultado|>Cancelar</);

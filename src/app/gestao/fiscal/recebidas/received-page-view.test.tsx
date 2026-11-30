@@ -236,7 +236,7 @@ describe("Notas recebidas: compras e fretes", () => {
 
   it("PDF só quando a nota completa chegou; XML sempre, com o nome do fornecedor para leitor de tela", () => {
     const [complete, summary] = rows(render());
-    expect(complete).toMatch(/<button [^>]*aria-label="Ver PDF: Atacado Sintético LTDA"[^>]*>Ver PDF<\/button>/);
+    expect(complete).toMatch(/<button [^>]*aria-label="Ver PDF: Atacado Sintético LTDA"[^>]*>(?:<svg[\s\S]*?<\/svg>)?Ver PDF<\/button>/);
     expect(complete).toMatch(/<a href="\/gestao\/api\/fiscal\/recebidas\/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\/xml" download=""[^>]*aria-label="Baixar XML: Atacado Sintético LTDA"[^>]*>.*Baixar XML<\/a>/);
     expect(complete).toMatch(/role="group"[^>]*aria-label="Arquivos da nota de Atacado Sintético LTDA"/);
     expect(summary).not.toContain("Ver PDF");

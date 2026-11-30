@@ -322,7 +322,8 @@ a.stat:focus-visible { outline: 3px solid var(--f-gold); outline-offset: 2px; }
   .productActions { grid-auto-flow: row; justify-items: stretch; }
   .productActions select { max-width: none; }
   .productActions .button, .productActions .buttonSecondary, .productActions .buttonQuiet { width: 100%; }
-  .dialogFoot .button, .dialogFoot .buttonSecondary, .dialogFoot .buttonDanger { flex: 1 1 auto; }
+  /* Todo botão do rodapé da janela ocupa a largura toda no celular: os antigos e os do kit (igual ao ConfirmDialog de Produtos). */
+  .dialogFoot > * { flex: 1 1 auto; }
 }
 @media (max-width: 420px) {
   .stats { grid-template-columns: minmax(0, 1fr); }

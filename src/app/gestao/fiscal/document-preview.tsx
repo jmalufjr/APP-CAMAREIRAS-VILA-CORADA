@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import { Button, ButtonLink } from "./_ui";
 import styles from "./fiscal.module.css";
 
 type PreviewState = "idle" | "loading" | "ready" | "error";
@@ -29,7 +30,8 @@ export function DocumentPreview({ path, title, origin, label = "Ver PDF", fileNa
   xmlAvailable?: boolean;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  /** O botão que abriu a janela: o foco volta para ele ao fechar. */
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const blobUrlRef = useRef<string | null>(null);
   const [state, setState] = useState<PreviewState>("idle");
@@ -48,7 +50,8 @@ export function DocumentPreview({ path, title, origin, label = "Ver PDF", fileNa
     if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
   }, []);
 
-  async function open() {
+  async function open(event: MouseEvent<HTMLButtonElement>) {
+    triggerRef.current = event.currentTarget;
     if (dialogRef.current?.open) return;
     clear();
     setState("loading");
@@ -74,15 +77,16 @@ export function DocumentPreview({ path, title, origin, label = "Ver PDF", fileNa
   }
 
   return <>
-    <button ref={triggerRef} type="button" className={styles.buttonQuiet} onClick={open} aria-label={`${label}: ${title}`}>{label}</button>
+    {/* O mesmo botão do kit que "Baixar XML" e "Mais" usam ao lado, na mesma linha. */}
+    <Button size="sm" icon="file" onClick={open} aria-label={`${label}: ${title}`}>{label}</Button>
     <dialog ref={dialogRef} className={styles.dialog} aria-label={`PDF: ${title}`}
       onClose={() => { clear(); setState("idle"); triggerRef.current?.focus(); }}>
       <div className={styles.dialogHead}>
         <div><span>{origin}</span><strong>{title}</strong></div>
         <div className={styles.actions}>
-          {pdfUrl ? <a className={styles.buttonQuiet} href={pdfUrl} download={fileName ?? "documento-fiscal.pdf"}>Baixar</a> : null}
-          {pdfUrl ? <a className={styles.buttonQuiet} href={pdfUrl} target="_blank" rel="noopener noreferrer">Abrir em outra aba</a> : null}
-          <button type="button" className={styles.buttonQuiet} onClick={() => dialogRef.current?.close()}>Fechar</button>
+          {pdfUrl ? <ButtonLink size="sm" icon="download" href={pdfUrl} download={fileName ?? "documento-fiscal.pdf"}>Baixar</ButtonLink> : null}
+          {pdfUrl ? <ButtonLink size="sm" href={pdfUrl} external>Abrir em outra aba</ButtonLink> : null}
+          <Button size="sm" onClick={() => dialogRef.current?.close()}>Fechar</Button>
         </div>
       </div>
       <div className={styles.dialogFrame}>

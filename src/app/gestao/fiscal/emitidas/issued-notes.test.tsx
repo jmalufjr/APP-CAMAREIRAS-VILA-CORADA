@@ -183,6 +183,19 @@ describe("arquivos da nota de hospedagem", () => {
   const lodging: IssuedNoteRow = { ...rows.find(row => row.key === "nfse:inv-1:11")!, guestName: "Pessoa Teste", recipientName: null };
   const render = (row: IssuedNoteRow, canWrite: boolean) => renderToStaticMarkup(<table><tbody><IssuedNoteRowView row={row} canWrite={canWrite} /></tbody></table>);
 
+  it("'Ver PDF', 'Baixar XML' e 'Mais' saem com o mesmo botão do kit, do mesmo tamanho, lado a lado", () => {
+    const html = render(lodging, true);
+    const buttonTag = (text: string) => new RegExp(`<(?:button|a)([^>]*)>(?:<svg[\\s\\S]*?</svg>)?${text}</(?:button|a)>`).exec(html)?.[1] ?? "";
+    const pdf = buttonTag("Ver PDF");
+    const xml = buttonTag("Baixar XML");
+    expect(pdf).toContain('data-size="sm"');
+    expect(xml).toContain('data-size="sm"');
+    expect(pdf.match(/class="([^"]*)"/)?.[1]).toBe(xml.match(/class="([^"]*)"/)?.[1]);
+    // O botão do PDF tem o ícone de folha, como os demais do kit.
+    expect(html).toMatch(/<svg[^>]*>[\s\S]*?<\/svg>Ver PDF<\/button>/);
+    expect(html).not.toContain("buttonQuiet");
+  });
+
   it("administrador vê Baixar XML da nota em vigor, ao lado do PDF", () => {
     const html = render(lodging, true);
     expect(html).toContain("Ver PDF");
