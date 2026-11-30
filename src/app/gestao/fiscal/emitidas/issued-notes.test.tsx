@@ -168,7 +168,8 @@ describe("para quem a nota saiu e de qual hóspede é", () => {
     expect(recipientText({ ...lodging, recipientName: null })).toBe("Sem identificação de quem recebe");
     // Sem leitura do arquivo da nota: indisponível, nunca "sem identificação".
     expect(recipientText(lodging)).toBe("Nome indisponível agora");
-    expect(recipientText(named[1])).toBe("Consumidor identificado pelo CPF");
+    // Nota de consumo para pessoa ou empresa: o texto não afirma CPF (pode ter sido CNPJ).
+    expect(recipientText(named[1])).toBe("Cliente identificado na nota");
     expect(recipientText(rows.find(row => row.key === "nfce:doc-1")!)).toBe("Consumidor sem identificação");
     expect(recipientText(named[2])).toBe("—");
     const html = renderToStaticMarkup(<table><tbody>{named.map(row => <IssuedNoteRowView key={row.key} row={row} canWrite />)}</tbody></table>);

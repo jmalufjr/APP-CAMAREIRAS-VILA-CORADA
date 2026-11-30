@@ -37,7 +37,7 @@ export type IssuedNoteRow = {
   accessKey: string | null;
   /** Nota de consumo emitida no ambiente de teste, sem valor fiscal. */
   test: boolean;
-  /** Nota de consumo: o consumidor foi identificado com CPF. null na nota de hospedagem. */
+  /** Nota de consumo: o cliente foi identificado na nota (por CPF ou por CNPJ). null na nota de hospedagem. */
   consumerIdentified: boolean | null;
   /**
    * Nota de consumo recusada depois de enviada, cujo número ainda está preso: vale conferir a recusa na SEFAZ,
@@ -151,7 +151,8 @@ export function issuedRowView(row: Pick<IssuedNoteRow, "state" | "test" | "detai
 
 /** Para quem a nota saiu, em palavras. Nunca mostra CPF nem CNPJ: só o nome ou se houve identificação. */
 export function recipientText(row: Pick<IssuedNoteRow, "kind" | "consumerIdentified" | "recipientName" | "archiveEventId">): string {
-  if (row.kind === "nfce") return row.consumerIdentified ? "Consumidor identificado pelo CPF" : "Consumidor sem identificação";
+  // A nota de consumo aceita CPF ou CNPJ: a lista não sabe qual (nem o número), então diz só que houve identificação.
+  if (row.kind === "nfce") return row.consumerIdentified ? "Cliente identificado na nota" : "Consumidor sem identificação";
   if (row.archiveEventId === null) return "—";
   return row.recipientName === undefined ? "Nome indisponível agora" : row.recipientName ?? "Sem identificação de quem recebe";
 }
