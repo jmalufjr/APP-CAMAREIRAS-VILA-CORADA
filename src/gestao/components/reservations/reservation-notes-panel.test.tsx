@@ -817,3 +817,20 @@ describe("peças do painel", () => {
     expect(consumptionCard(data.consumption, data.lodging)).toContain(">Emitir nota de consumo<");
   });
 });
+
+describe("os dois cartões ficam alinhados mesmo com aviso da reserva no consumo", () => {
+  it("o aviso fica dentro da primeira folha, depois do valor e de quem recebe, como no cartão de hospedagem", () => {
+    const html = consumptionCard(consumption([account()], { blocks: [{ code: "SOURCE_UNAVAILABLE", message: "AVISO-DA-RESERVA" }] }));
+    // Entre o cabeçalho do cartão e a primeira folha não há nada: a folha começa na mesma altura da folha da hospedagem.
+    expect(html).toMatch(/<\/header><section class="[^"]*sheet[^"]*"/);
+    const at = html.indexOf("AVISO-DA-RESERVA");
+    expect(at).toBeGreaterThan(html.indexOf("Valor da nota"));
+    expect(at).toBeGreaterThan(html.indexOf("Quem recebe a nota"));
+    // Só uma vez, mesmo com duas contas.
+    const two = consumptionCard(consumption([account(), account({ accountId: "55555555-5555-4555-8555-555555555555", label: "Suíte 04" })],
+      { blocks: [{ code: "SOURCE_UNAVAILABLE", message: "AVISO-DA-RESERVA" }] }));
+    expect(two.split("AVISO-DA-RESERVA").length).toBe(2);
+    // Sem conta nenhuma, o aviso também fica dentro da folha.
+    expect(consumptionCard(consumption([], { blocks: [{ code: "SOURCE_UNAVAILABLE", message: "AVISO-DA-RESERVA" }] }))).toMatch(/<\/header><div class="[^"]*sheet[^"]*">.*AVISO-DA-RESERVA/);
+  });
+});

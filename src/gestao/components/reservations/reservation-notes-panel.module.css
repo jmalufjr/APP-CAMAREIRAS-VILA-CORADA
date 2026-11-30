@@ -22,7 +22,6 @@
 .cardHeader{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:.5rem .8rem;min-height:3.6rem;padding:1.15rem 1.3rem .9rem}
 .eyebrow{margin:0 0 .3rem;color:#9b6653;font:800 .62rem/1.2 ui-monospace,SFMono-Regular,monospace;letter-spacing:.11em;text-transform:uppercase}
 .card h3{margin:0;color:var(--wine);font:400 1.35rem/1.2 Georgia,serif}
-.cardNotes{display:grid;gap:.6rem;padding:0 1.3rem .9rem}
 
 /* Uma nota: no cartão de hospedagem é o cartão inteiro; no de consumo, uma por conta. A barra de ações fica sempre no pé. */
 .sheet{display:flex;flex:1 1 auto;flex-direction:column;gap:.85rem;min-width:0;padding:0 1.3rem 1.2rem}
@@ -212,7 +211,7 @@
 
 @media(max-width:900px){.cards{grid-template-columns:1fr}.emptyState{min-height:6rem}}
 @media(max-width:600px){
-  .cardHeader{padding:1rem 1rem .8rem}.cardNotes{padding:0 1rem .8rem}.sheet{padding:0 1rem 1rem}
+  .cardHeader{padding:1rem 1rem .8rem}.sheet{padding:0 1rem 1rem}
   .card{border-radius:12px}
   .actionBar{align-items:stretch}
   .barMain{flex:1 1 100%}

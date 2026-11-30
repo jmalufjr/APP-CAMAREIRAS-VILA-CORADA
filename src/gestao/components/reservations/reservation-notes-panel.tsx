@@ -300,11 +300,12 @@ export function ConsumptionCancelSentence({ number, amountCents }: { number: str
   return <p className={styles.confirmSentence}>Você vai cancelar a NFC-e {number ?? ""} de {formatCents(amountCents)}. O cancelamento é definitivo e fica registrado na SEFAZ.</p>;
 }
 
-export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback, covered = false, single = false, caption, onIssue, onQuery, onCancel }: CardShell & {
+export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback, covered = false, single = false, caption, notices = null, onIssue, onQuery, onCancel }: CardShell & {
   account: ConsumptionAccountPanel; canWrite: boolean; test: boolean;
   /** A nota de hospedagem já levou o consumo desta reserva: nada de nota de consumo nova. */ covered?: boolean;
   /** Única conta da reserva: a situação já está no cabeçalho do cartão. */ single?: boolean;
   /** Frase do que entra na nota (uma vez por cartão). */ caption?: string | null;
+  /** Avisos da reserva inteira (só na primeira conta), logo depois da frase do que entra na nota. */ notices?: ReactNode;
   /** Abre a confirmação de emissão desta conta. */ onIssue: () => void; onQuery: (documentId: string) => Promise<void>;
   onCancel: (documentId: string, reason: string) => Promise<boolean>;
 }) {
@@ -365,6 +366,7 @@ export function ConsumptionAccountCard({ account, canWrite, test, busy, feedback
     <RecipientBlock value={recipient.value} note={recipient.note}/>
     <IssuedIdentity official={official} cancelled={note?.status === "cancelled"} facts={facts}/>
     {caption ? <p className={styles.caption}>{caption}</p> : null}
+    {notices}
 
     {testNote ? <p className={styles.testWarning} role="note"><strong>{TEST_NOTE_WARNING}.</strong> Esta nota foi emitida no ambiente de teste e não vale como nota do consumo.</p> : null}
     {account.state === "unavailable" ? <p className={styles.notice}>{noteStateDescription("consumption", "unavailable")}. Isso não quer dizer que a nota não existe.</p> : null}
@@ -455,18 +457,21 @@ export function ConsumptionNoteCard({ consumption, lodging, canWrite, busyKey, f
   const coveredNotice = waiting && covered;
   const testNoteNotice = consumption.hasTestNote && !test && shown !== TEST_NOTE_STATE;
   const hasNotes = test || consumption.blocks.length > 0 || coveredNotice || testNoteNotice || consumption.truncated === true;
+  // Avisos da reserva inteira: ficam dentro da primeira folha, logo depois do valor, de quem recebe e da frase do que
+  // entra na nota, na MESMA posição dos avisos do cartão de hospedagem. Assim o cabeçalho da folha, o valor e quem
+  // recebe ficam na mesma altura nos dois cartões, com ou sem aviso.
+  const notices = hasNotes ? <>
+    {test ? <TestWarning/> : null}
+    <NoteBlockList blocks={consumption.blocks}/>
+    {coveredNotice ? <p className={styles.notice} role="note">{COVERED_BY_LODGING_MESSAGE}</p> : null}
+    {testNoteNotice ? <p className={styles.testWarning} role="note"><strong>Há nota de teste para este consumo.</strong> Ela não tem valor fiscal e não conta como nota emitida.</p> : null}
+    {consumption.truncated ? <p className={styles.notice}>Esta reserva tem mais contas de consumo do que cabem aqui. <Link className={styles.textLink} href={gestaoPath("/fiscal/emitidas")}>Ver todas em Notas emitidas <span aria-hidden="true">→</span></Link></p> : null}
+  </> : null;
   return <article className={styles.card} data-kind="consumption" aria-labelledby={titleId}>
     <header className={styles.cardHeader}>
       <div><p className={styles.eyebrow}>Consumo</p><h3 id={titleId}>{NOTE_KIND_DOCUMENT_LABELS.consumption}</h3></div>
       <NoteStateBadge kind="consumption" state={shown} large/>
     </header>
-    {hasNotes ? <div className={styles.cardNotes}>
-      {test ? <TestWarning/> : null}
-      <NoteBlockList blocks={consumption.blocks}/>
-      {coveredNotice ? <p className={styles.notice} role="note">{COVERED_BY_LODGING_MESSAGE}</p> : null}
-      {testNoteNotice ? <p className={styles.testWarning} role="note"><strong>Há nota de teste para este consumo.</strong> Ela não tem valor fiscal e não conta como nota emitida.</p> : null}
-      {consumption.truncated ? <p className={styles.notice}>Esta reserva tem mais contas de consumo do que cabem aqui. <Link className={styles.textLink} href={gestaoPath("/fiscal/emitidas")}>Ver todas em Notas emitidas <span aria-hidden="true">→</span></Link></p> : null}
-    </div> : null}
     {!consumption.accounts.length ? <div className={styles.sheet}>
       <div className={styles.emptyState} data-tone={unavailable ? "warn" : undefined}>
         {unavailable ? <><strong>Consumo indisponível agora</strong>
@@ -474,10 +479,12 @@ export function ConsumptionNoteCard({ consumption, lodging, canWrite, busyKey, f
           : <><strong>Sem consumo nesta reserva</strong><p>Nenhum consumo de bar ou frigobar registrado. Não há nota de consumo a emitir.</p></>}
       </div>
       <p className={styles.caption}>{caption}</p>
+      {notices}
       <ActionBar empty/>
     </div> : null}
     {consumption.accounts.map((entry, index) => <ConsumptionAccountCard key={`${entry.accountId}:${entry.document?.id ?? "nova"}:${entry.state}`} account={entry} canWrite={canWrite} test={test}
       covered={covered} busy={busyKey !== null} feedback={feedback[entry.accountId]} single={consumption.accounts.length === 1} caption={index === 0 ? caption : null}
+      notices={index === 0 ? notices : null}
       onIssue={() => onIssue(entry.accountId)} onQuery={documentId => onQuery(entry.accountId, documentId)}
       onCancel={(documentId, reason) => onCancel(entry.accountId, documentId, reason)}/>)}
   </article>;
