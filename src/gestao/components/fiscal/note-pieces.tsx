@@ -49,7 +49,7 @@ const ICONS = {
 } as const;
 /** Ícone de linha dos botões de ação das notas (decorativo: o texto do botão diz o que ele faz). */
 export function NoteIcon({ name }: { name: keyof typeof ICONS }) {
-  return <svg className={styles.icon} viewBox="0 0 24 24" aria-hidden="true" focusable="false">{ICONS[name]}</svg>;
+  return <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">{ICONS[name]}</svg>;
 }
 
 /** Prévia dos itens que vão na nota de consumo. */

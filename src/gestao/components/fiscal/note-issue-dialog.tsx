@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { parseRecipient } from "@/gestao/lib/integrations/fiscal/invoice";
 import {
   CONSUMPTION_NOTE_CONTENTS, TEST_NOTE_WARNING, UNCERTAIN_MESSAGE, consumptionAmountLines, courtesyLines, formatCents, lodgingBreakdownLines,
@@ -203,8 +203,9 @@ export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, in
   </>;
 }
 
-export function ConsumptionConfirmContent({ account, amountCents, test, nfceProduction = null, identity, lookup = IDLE_LOOKUP, busy, notice, error, onIdentity }: {
+export function ConsumptionConfirmContent({ account, amountCents, test, nfceProduction = null, identity, lookup = IDLE_LOOKUP, busy, notice, error, onIdentity, payment = null }: {
   account: ConsumptionAccountPanel; amountCents: number; test: boolean;
+  /** Campo da forma de pagamento (conta paga sem forma registrada): fica logo abaixo de quem recebe a nota. */ payment?: ReactNode;
   /** A nota de consumo está ligada de verdade: só então a confirmação afirma o que sai em cada nota. */ nfceProduction?: boolean | null;
   /** O que está nos campos de quem recebe a nota. */ identity: NoteIdentity;
   /** Consulta do número que está no campo (sem ela, a pessoa só digita o nome). */ lookup?: TaxIdLookupState;
@@ -219,6 +220,7 @@ export function ConsumptionConfirmContent({ account, amountCents, test, nfceProd
     <IssueConfirmation amountCents={amountCents} target={check.target} test={test}/>
     <NoteLines lines={preview && preview.amountCents === amountCents ? consumptionAmountLines(preview) : []}/>
     <RecipientFields kind="consumption" identity={identity} check={check} lookup={lookup} busy={busy} onIdentity={onIdentity}/>
+    {payment}
     {nfceProduction === true && !test ? <p className={styles.hint}>{CONSUMPTION_NOTE_CONTENTS}. As diárias e os extras lançados na reserva saem na nota de hospedagem.</p> : null}
     {preview ? <p className={styles.hint}>{preview.items.length} {preview.items.length === 1 ? "item" : "itens"} da conta {account.label}
       {paidDay ? `, paga em ${paidDay}${preview.paymentLabel ? ` (${preview.paymentLabel})` : ""}` : ""}. A nota não pode ser editada depois de emitida.</p> : null}
@@ -414,8 +416,8 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
         {lodgingPlan && !lodgingPlan.ready ? <NotReadyContent message={lodgingPlan.message} blocks={lodgingPlan.blocks}/> : null}
         {consumptionPlan?.ready ? <ConsumptionConfirmContent account={consumptionPlan.account} amountCents={consumptionPlan.amountCents} test={consumptionPlan.test}
           nfceProduction={data?.consumption.nfceProduction}
-          identity={identity} lookup={lookup} busy={busy} notice={notice} error={error} onIdentity={setTypedIdentity}/> : null}
-        {consumptionPlan?.ready ? <PaymentChoiceField options={paymentOptions} value={paymentMethod} busy={busy} onChange={setPaymentMethod}/> : null}
+          identity={identity} lookup={lookup} busy={busy} notice={notice} error={error} onIdentity={setTypedIdentity}
+          payment={<PaymentChoiceField options={paymentOptions} value={paymentMethod} busy={busy} onChange={setPaymentMethod}/>}/> : null}
         {consumptionPlan && !consumptionPlan.ready ? (consumptionPlan.choices.length
           ? <AccountChoiceContent message={consumptionPlan.message} choices={consumptionPlan.choices} onChoose={chosen => { setChosenAccount(chosen); setPaymentMethod(""); }}/>
           : <><ChangeNotice message={notice}/><NotReadyContent message={consumptionPlan.message} blocks={consumptionPlan.blocks}/>

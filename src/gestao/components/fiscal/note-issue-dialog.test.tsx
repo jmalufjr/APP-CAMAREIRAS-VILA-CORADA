@@ -407,3 +407,14 @@ describe("quando não há o que emitir e o resultado", () => {
     expect(refused).not.toContain("Nota de teste — sem valor fiscal");
   });
 });
+
+describe("forma de pagamento na confirmação da nota de consumo", () => {
+  it("fica logo abaixo de quem recebe a nota, antes da declaração e dos itens", () => {
+    const html = consumptionConfirm({ payment: <p>CAMPO-DA-FORMA-DE-PAGAMENTO</p> });
+    const at = html.indexOf("CAMPO-DA-FORMA-DE-PAGAMENTO");
+    expect(at).toBeGreaterThan(html.indexOf("Quem recebe a nota"));
+    expect(at).toBeLessThan(html.indexOf("Ao confirmar, você declara"));
+    expect(at).toBeLessThan(html.indexOf("Itens da nota"));
+    expect(consumptionConfirm()).not.toContain("CAMPO-DA-FORMA-DE-PAGAMENTO");
+  });
+});

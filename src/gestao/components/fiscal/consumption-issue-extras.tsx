@@ -13,7 +13,7 @@ export function PaymentChoiceField({ options, value, busy, onChange }: {
 }) {
   const fieldId = useId();
   if (!options.length) return null;
-  return <div className={styles.cpfField}>
+  return <div className={styles.field}>
     <label htmlFor={`${fieldId}-payment`}>Forma de pagamento</label>
     <select id={`${fieldId}-payment`} value={value} disabled={busy} onChange={event => onChange(event.target.value)}
       aria-invalid={!value} aria-describedby={`${fieldId}-payment-help`}>
