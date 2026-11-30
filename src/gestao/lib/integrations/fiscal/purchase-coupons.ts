@@ -6,6 +6,7 @@
  * do cupom ou a chave de 44 números, gravados junto da compra. Este arquivo tem só as regras puras para
  * reconhecer esses cupons (sem banco, sem servidor): serve ao leitor (purchase-coupons.server.ts), à tela e aos testes.
  */
+import { isValidCpf, onlyDigits } from "./tax-id";
 
 /** Tela do sistema principal onde se lança uma compra (fora da área de gestão, por isso sem o prefixo /gestao). */
 export const PURCHASE_ENTRY_PATH = "/contabil/compras/nova";
@@ -192,13 +193,20 @@ export function mergePurchaseCoupons(coupons: readonly PurchaseCoupon[]): Purcha
 
 const plain = (value: string | null | undefined) => (value ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 
-/** Busca por fornecedor (sem acento) ou, com três dígitos ou mais, por CNPJ, número ou chave do cupom. */
+/**
+ * Busca por fornecedor (sem acento) ou, com três dígitos ou mais, por CNPJ, número ou chave do cupom.
+ * CPF nunca entra na busca: a busca vai no endereço da página (formulário GET), e o documento de fornecedor pessoa
+ * física é CPF. Por isso só o CNPJ (14 números) do fornecedor é comparado, e uma busca que é um CPF válido não
+ * compara números com nada: buscar um CPF pelo endereço nunca devolve cupom.
+ */
 export function filterPurchaseCoupons(coupons: readonly PurchaseCoupon[], search: string | null | undefined): PurchaseCoupon[] {
   const text = plain(search);
   if (!text) return [...coupons];
   const digits = text.replace(/\D/g, "");
+  const byDigits = digits.length >= 3 && !(digits.length === 11 && isValidCpf(digits));
+  const cnpjOf = (coupon: PurchaseCoupon) => { const value = onlyDigits(coupon.supplierDocument); return value.length === 14 ? value : ""; };
   return coupons.filter(coupon => plain(coupon.supplierName).includes(text)
-    || (digits.length >= 3 && ((coupon.supplierDocument ?? "").includes(digits) || (coupon.number ?? "").includes(digits) || (coupon.accessKey ?? "").includes(digits))));
+    || (byDigits && (cnpjOf(coupon).includes(digits) || (coupon.number ?? "").includes(digits) || (coupon.accessKey ?? "").includes(digits))));
 }
 
 export function purchaseCouponTotals(coupons: readonly PurchaseCoupon[]): { count: number; amountCents: number } {

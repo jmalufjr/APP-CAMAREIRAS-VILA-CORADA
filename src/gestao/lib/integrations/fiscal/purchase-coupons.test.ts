@@ -124,6 +124,18 @@ describe("lista de cupons", () => {
     expect(filterPurchaseCoupons(all, "  ")).toHaveLength(2);
   });
 
+  it("CPF nunca entra na busca: fornecedor pessoa física não é achado pelo CPF, e uma busca que é um CPF não acha nada", () => {
+    // CPF sintético de exemplo, com os dígitos de conferência certos.
+    const CPF = "52998224725";
+    const person = couponFromPurchaseRow(row({ origin: "purchase", id: PURCHASE, supplierName: "Feirante Sintético", supplierDocument: "529.982.247-25", documentNumber: OTHER_COUPON_KEY, totalAmount: 30 }))!;
+    expect(person.supplierDocument).toBe(CPF);
+    for (const search of [CPF, "529.982.247-25", "52998224", "982247"]) expect(filterPurchaseCoupons([person], search), search).toEqual([]);
+    // Pelo nome, continua achando.
+    expect(filterPurchaseCoupons([person], "feirante")).toEqual([person]);
+    // CNPJ do fornecedor continua valendo.
+    expect(filterPurchaseCoupons([first], "11222333000181")).toEqual([first]);
+  });
+
   it("totais somam os valores conhecidos", () => {
     expect(purchaseCouponTotals([first, second, { ...second, id: "x", amountCents: null }])).toEqual({ count: 3, amountCents: 22490 });
     expect(purchaseCouponTotals([])).toEqual({ count: 0, amountCents: 0 });
