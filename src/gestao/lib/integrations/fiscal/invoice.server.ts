@@ -65,10 +65,10 @@ export function lodgingNoteRecord(row: Pick<InvoiceRow,"sealed_payload"|"propert
     return {textMentionsConsumption:lodgingTextMentionsConsumption(payload.description),sentAt:invoiceSentAt(payload)};
   } catch { return {textMentionsConsumption:null,sentAt:null}; }
 }
-const summaryOf = (row: InvoiceSummary & Pick<InvoiceRow,"sealed_payload"|"property_id">): InvoiceSummary => {
-  const {sealed_payload:_sealed,property_id:_property,...summary} = row;
-  return {...summary,...lodgingNoteRecord(row)};
-};
+/** A linha da lista, sem o conteúdo guardado: só os campos do resumo e o que a nota diz sobre o consumo. */
+const summaryOf = (row: InvoiceSummary & Pick<InvoiceRow,"sealed_payload"|"property_id">): InvoiceSummary =>
+  ({id:row.id,reservation_external_id:row.reservation_external_id,status:row.status,revision:row.revision,amount_cents:row.amount_cents,
+    number:row.number,scope:row.scope,updated_at:row.updated_at,...lodgingNoteRecord(row)});
 export async function listInvoices(ids?: readonly string[]) {
   const invoices = new Map<string, InvoiceSummary>();
   const selected = `${columns},sealed_payload,property_id`;
