@@ -170,10 +170,10 @@ export function lodgingForecastCents(stayTotalCents: number, split: ConsumptionS
  * Diferença entre a nota de hospedagem já emitida e o que a reserva vale hoje (positivo = a reserva vale mais
  * que a nota). Nota antiga que saiu com todo o consumo dentro ("total") é comparada com o total; nota só de
  * hospedagem, com diárias + extras. Nota só de hospedagem ANTIGA, que saiu levando parte do consumo pela regra
- * antiga, não é diferença. null = sem dados confiáveis para comparar.
+ * antiga, não é diferença (nota nova, com oldRule = false, sempre é). null = sem dados confiáveis para comparar.
  */
 export function lodgingDifferenceCents(
-  note: { state: string; amountCents?: number; scope?: string },
+  note: { state: string; amountCents?: number; scope?: string; oldRule?: boolean },
   stayTotalCents: number | null,
   split: ConsumptionSplit,
 ): number | null {
@@ -181,7 +181,8 @@ export function lodgingDifferenceCents(
   if (note.scope !== "total" && note.scope !== "lodging_only") return null;
   if (note.scope === "total") return stayTotalCents - note.amountCents;
   const lodgingOnlyCents = stayTotalCents - split.ownNoteCents;
-  if (oldLodgingNoteAmounts(lodgingOnlyCents, split.consumptionCents).includes(note.amountCents)) return 0;
+  // Nota que o servidor já sabe que é nova (pelo texto e pela data gravados nela) não ganha a folga da regra antiga.
+  if (note.oldRule !== false && oldLodgingNoteAmounts(lodgingOnlyCents, split.consumptionCents).includes(note.amountCents)) return 0;
   return lodgingOnlyCents - note.amountCents;
 }
 

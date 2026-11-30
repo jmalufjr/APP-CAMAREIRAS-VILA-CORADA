@@ -53,7 +53,8 @@ const charge = (accountId: string, extra: Record<string, unknown> = {}) => ({ id
   sourceKey: `consumption-account:${accountId}`, reservationExternalId: "stays-synthetic", amountCents: 7600, sourceAmountCents: 7600, localItems: null, ...extra });
 const editor = (invoice: Record<string, unknown> | null, extra: Record<string, unknown> = {}) => ({
   current: { reservation: { externalId: "stays-synthetic", checkOutDate: "2026-11-01", checkOutTime: "12:00" }, amountCents: 110000, importedConsumptionCents: 7600, scope: "lodging_only" },
-  invoice, recipient: { document: "", name: "", email: "" }, changed: false, history: [], description: "Hospedagem sintética", expectedCents: 110000, ...extra });
+  invoice, recipient: { document: "", name: "", email: "" }, changed: false, history: [], description: "Hospedagem sintética", expectedCents: 110000,
+  oldLodgingNote: { kind: "none" }, ...extra });
 
 beforeEach(() => {
   state.snapshot = { state: "connected", complete: true, reservations: [{ reference: "QA01", externalId: "stays-synthetic" }] };
@@ -229,21 +230,34 @@ describe("reservation notes panel (lodging note + each consumption account)", ()
     expect(panel.consumption.accounts[0]).toMatchObject({ state: "pending", routeReason: "ready", paymentChoiceRequired: true, actions: { issue: true } });
     expect(JSON.stringify(panel.consumption)).not.toContain("sai na nota de hospedagem");
 
-    // R1 histórico: a nota só de hospedagem ANTIGA saiu por mais do que diárias + extras, levando esta conta (a regra
-    // antiga colocava conta sem forma de pagamento dentro dela). O consumo já saiu: nota de consumo bloqueada.
-    state.editor = editor({ id: "inv-1", status: "issued", revision: 3, amount_cents: 117600, number: "42", scope: "lodging_only" }, { expectedCents: 117600 });
+    // R1 histórico: a nota só de hospedagem ANTIGA (texto do serviço com consumo) tem uma sobra que fecha com esta conta
+    // (a regra antiga colocava conta sem forma de pagamento dentro dela). O consumo já saiu: nota de consumo bloqueada.
+    const covers = { kind: "covers", keys: [PAID] };
+    state.editor = editor({ id: "inv-1", status: "issued", revision: 3, amount_cents: 117600, number: "42", scope: "lodging_only",
+      textMentionsConsumption: true, sentAt: "2026-11-29T21:00:00Z" }, { expectedCents: 117600, oldLodgingNote: covers });
     state.previews.set(PAID, preview(PAID, { ...noPayment, canIssue: false, blocks: [{ code: "INCLUDED_IN_LODGING", message: "Incluído na hospedagem (nota antiga): este consumo já saiu na nota de hospedagem nº 42." }] }));
     panel = await getReservationNotesPanel("QA01");
-    expect(panel.lodging).toMatchObject({ amountMismatch: false, includesConsumption: true, todayAmountCents: 110000 });
+    expect(panel.lodging).toMatchObject({ amountMismatch: false, includesConsumption: true, oldRule: true, todayAmountCents: 110000 });
     expect(panel.consumption).toMatchObject({ state: "included_in_lodging", stateLabel: "Incluído na hospedagem (nota antiga)" });
     expect(panel.consumption.accounts[0]).toMatchObject({ state: "included_in_lodging", route: "lodging_note", routeReason: "lodging_note_legacy",
       routeMessage: "Incluído na hospedagem (nota antiga)", actions: { issue: false } });
-    // O valor de hoje da nota só de hospedagem vai junto para a prévia: ela não precisa ler a reserva de novo.
-    expect(seen.options.at(-1)).toEqual({ source: "account", lodgingOnlyTodayCents: 110000 });
-    // Nota só de hospedagem nova (vale só diárias + extras): a conta sem forma de pagamento continua pendente.
-    state.editor = editor({ id: "inv-1", status: "issued", revision: 3, amount_cents: 110000, number: "42", scope: "lodging_only" });
+    // A conferência da nota antiga vai junto para a prévia: ela não precisa ler a reserva de novo.
+    expect(seen.options.at(-1)).toEqual({ source: "account", oldLodgingNote: covers });
+    // Os valores da nota antiga não fecham mais (desconto, extra novo, ajuste desfeito): bloqueado para conferência.
+    state.editor = editor({ id: "inv-1", status: "issued", revision: 3, amount_cents: 117600, number: "42", scope: "lodging_only",
+      textMentionsConsumption: true, sentAt: "2026-11-29T21:00:00Z" }, { expectedCents: 117600, oldLodgingNote: { kind: "check" } });
+    state.previews.set(PAID, preview(PAID, { ...noPayment, canIssue: false, blocks: [{ code: "LODGING_NOTE_CHECK", message: "A nota de hospedagem antiga pode já ter levado este consumo." }] }));
+    panel = await getReservationNotesPanel("QA01");
+    expect(panel.lodging).toMatchObject({ includesConsumption: null, oldRule: true });
+    expect(panel.consumption.accounts[0]).toMatchObject({ state: "pending", routeReason: "lodging_note_check", actions: { issue: false },
+      routeMessage: expect.stringContaining("A nota de hospedagem antiga pode já ter levado este consumo") });
+    // Nota só de hospedagem nova (texto sem consumo, enviada depois da versão de 19:07): a conta continua pendente.
+    state.editor = editor({ id: "inv-1", status: "issued", revision: 3, amount_cents: 110000, number: "42", scope: "lodging_only",
+      textMentionsConsumption: false, sentAt: "2026-11-30T15:00:00Z" });
     state.previews.set(PAID, preview(PAID, noPayment));
-    expect((await getReservationNotesPanel("QA01")).consumption.accounts[0]).toMatchObject({ state: "pending", routeReason: "ready" });
+    panel = await getReservationNotesPanel("QA01");
+    expect(panel.lodging).toMatchObject({ includesConsumption: false, oldRule: false });
+    expect(panel.consumption.accounts[0]).toMatchObject({ state: "pending", routeReason: "ready" });
   });
 
   it("f) consumo lançado à mão tem o seu cartão: pendente sem os produtos, com a frase do aplicativo de consumo e o caminho para a reserva", async () => {
@@ -265,7 +279,7 @@ describe("reservation notes panel (lodging note + each consumption account)", ()
       routeMessage: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão.", paymentChoiceRequired: true, serviceFeeNote: null,
       routeHref: "/gestao/reservas/QA01", actions: { issue: false } });
     // a prévia do consumo lançado à mão é pedida como tal, e as notas são lidas também pela chave dele (a cobrança)
-    expect(seen.options).toEqual([{ source: "account", lodgingOnlyTodayCents: 110000 }, { source: "manual", lodgingOnlyTodayCents: 110000 }]);
+    expect(seen.options).toEqual([{ source: "account", oldLodgingNote: { kind: "none" } }, { source: "manual", oldLodgingNote: { kind: "none" } }]);
     expect(state.documentFilters[1]).toEqual({ environment: "all", accountIds: [PAID, MANUAL], pageSize: 200 });
     // com outro impedimento além dos produtos (nota de consumo desligada), continua sem emissão
     state.previews.set(MANUAL, manualPreview({ blocks: [{ code: "MANUAL_ITEMS_REQUIRED", message: "x" }, { code: "ISSUANCE_DISABLED", message: "desligada" }] }));
@@ -397,7 +411,7 @@ describe("reservation notes panel (lodging note + each consumption account)", ()
       breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0, combined: false } });
     // nota ANTIGA, já emitida, que saiu com R$ 40 de consumo dentro: a composição continua somando o valor dela
     state.editor = editor({ id: "inv-1", status: "issued", revision: 3, amount_cents: 114000, number: "42", scope: "lodging_only" },
-      { current: current(110000, { financial: financial(15000) }), expectedCents: 114000 });
+      { current: current(110000, { financial: financial(15000) }), expectedCents: 114000, oldLodgingNote: { kind: "covers", keys: [PAID] } });
     panel = await getReservationNotesPanel("QA01");
     expect(panel.lodging).toMatchObject({ amountCents: 114000, includesConsumption: true, amountMismatch: false });
     expect(panel.lodging.breakdown).toEqual({ lodgingCents: 95000, extrasCents: 15000, consumptionCents: 4000, combined: false });

@@ -4,9 +4,10 @@ import { listExistingStayChargesByReference, listStayCharges } from "@/gestao/li
 import { listConsumptionBillIdsForReservation } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
 import { getStaysHospitalitySnapshot } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
 import {
-  UNCHARGED_PAID_ACCOUNT_MESSAGE, consumptionAccountState, consumptionNoteKey, consumptionSeparateSince, isImportedConsumption,
-  nfceMode, nfceProductionActive, nfceStartDate, routingBillFacts,
-  type ConsumptionResolve, type ConsumptionRoute, type ConsumptionRouteReason, type RoutingBillFacts, type RoutingCharge,
+  UNCHARGED_PAID_ACCOUNT_MESSAGE, consumptionAccountState, consumptionNoteKey, isImportedConsumption,
+  lodgingNoteMayCarryConsumption, nfceMode, nfceProductionActive, nfceStartDate, oldLodgingNoteCoverage, routingBillFacts,
+  type ConsumptionResolve, type ConsumptionRoute, type ConsumptionRouteReason, type OldLodgingNoteCoverage, type RoutingBillFacts, type RoutingCharge,
+  type RoutingLodgingInvoice,
 } from "./consumption-note-routing";
 import {
   invoiceCheckoutPassed, lodgingInvoiceDiffers, lodgingNoteBreakdown, type InvoiceScope, type InvoiceState, type LodgingNoteBreakdown,
@@ -58,6 +59,11 @@ export type LodgingNoteCard = {
   consumptionOutsideCents: number | null;
   /** Só nota ANTIGA: ela saiu levando consumo dentro. Nota nova nunca leva; null quando não foi possível conferir. */
   includesConsumption: boolean | null;
+  /**
+   * Só nota "lodging_only" enviada: ela pode ser ANTIGA, com consumo dentro, pelo texto e pela data gravados nela
+   * (lodgingNoteMayCarryConsumption). false = nota nova. null quando não há nota enviada ou não foi possível conferir.
+   */
+  oldRule: boolean | null;
   /**
    * Tomador informado na preparação; null = sem tomador identificado. O e-mail vai junto porque o painel da
    * reserva prepara a nota de novo antes de autorizar: sem ele, o e-mail já salvo seria regravado em branco.
@@ -184,7 +190,12 @@ async function resolveExternalId(reference: string): Promise<string> {
   return id;
 }
 
-async function lodgingCard(reference: string, externalId: string): Promise<LodgingNoteCard> {
+/**
+ * O cartão da nota de hospedagem e, só para uso do servidor, o que a nota só de hospedagem antiga levou
+ * (oldLodgingNote): as prévias das notas de consumo usam a mesma conferência, sem ler a reserva de novo.
+ */
+async function lodgingCard(reference: string, externalId: string): Promise<{ card: LodgingNoteCard; oldLodgingNote?: OldLodgingNoteCoverage;
+  /** A nota com o que está gravado nela (texto do serviço e envio), para a regra do consumo. */ routingInvoice: RoutingLodgingInvoice }> {
   const manageHref = gestaoPath(`/fiscal/emissao?reserva=${encodeURIComponent(reference)}`);
   const pdfHref = (id: string) => gestaoPath(`/api/reservations/invoices/${id}/pdf`);
   const xmlHref = (id: string) => gestaoPath(`/api/reservations/invoices/${id}/xml`);
@@ -218,7 +229,7 @@ async function lodgingCard(reference: string, externalId: string): Promise<Lodgi
     const breakdown = financial?.book && financial.split && (!sent || editor.expectedCents === amountCents)
       ? lodgingNoteBreakdown({ noteCents: amountCents, bookTotalCents: financial.book.totalCents, extrasCents: financial.split.extrasCents,
         undifferentiated: financial.split.undifferentiated }) : null;
-    return {
+    return { oldLodgingNote: editor.oldLodgingNote, routingInvoice: invoice, card: {
       available: true, state, stateLabel: NOTE_STATE_LABELS[state],
       invoice: invoice ? { id: invoice.id, status: invoice.status, revision: invoice.revision, number: invoice.number,
         amountCents: Number(invoice.amount_cents), scope: invoice.scope,
@@ -227,13 +238,16 @@ async function lodgingCard(reference: string, externalId: string): Promise<Lodgi
       amountCents, breakdown, todayAmountCents: current.amountCents,
       // Nota antiga (scope "total") já levou o consumo junto: para ela não há consumo "de fora".
       consumptionOutsideCents: sent && invoice!.scope === "total" ? 0 : current.importedConsumptionCents,
-      // Só nota ANTIGA leva consumo dentro: a "total", ou a só de hospedagem que saiu por mais do que diárias + extras.
-      includesConsumption: sent && (invoice!.scope === "total" || (invoice!.status !== "cancelled" && Number(invoice!.amount_cents) > current.amountCents)),
+      // Só nota ANTIGA leva consumo dentro: a "total", ou a só de hospedagem antiga (pelo texto e pela data gravados
+      // nela) cuja sobra fecha com o consumo da regra antiga. Na dúvida (valores que não fecham), não se afirma: null.
+      includesConsumption: !sent ? false : invoice!.scope === "total" ? true
+        : editor.oldLodgingNote.kind === "check" ? null : editor.oldLodgingNote.kind === "covers",
+      oldRule: sent && invoice!.scope === "lodging_only" ? lodgingNoteMayCarryConsumption(invoice) : null,
       recipient: named ? { name: editor.recipient.name, document: editor.recipient.document, email: editor.recipient.email ?? "" } : null,
       description: editor.description, eligible, configured, amountMismatch,
       currentAmountCents: invoice?.status === "issued" ? editor.expectedCents : null,
       blocks, manageHref, pdfHref: downloadable ? pdfHref(invoice!.id) : null, xmlHref: downloadable ? xmlHref(invoice!.id) : null,
-    };
+    } };
   }
   // Sem os valores de hoje (Stays fora do ar, reserva cancelada...), a nota que já existe continua visível.
   const store = await listInvoices([externalId]);
@@ -247,15 +261,16 @@ async function lodgingCard(reference: string, externalId: string): Promise<Lodgi
     ? (recorded === "pending" ? [{ code: "NOT_APPLICABLE", message: editorError === "INVOICE_NO_AMOUNT"
       ? "Esta reserva não tem valor para nota de hospedagem." : `${LODGING_CANCELLED_DESCRIPTION}.` }] : [])
     : [{ code: "SOURCE_UNAVAILABLE", message: "Não foi possível conferir os valores desta reserva agora. Nenhuma emissão foi iniciada." }];
-  return {
+  return { routingInvoice: invoice, card: {
     available: store.available, state, stateLabel: NOTE_STATE_LABELS[state],
     // Sem a leitura completa da nota (Stays fora do ar, reserva cancelada) a data da emissão não é lida: o cartão mostra só o número.
     invoice: invoice ? { id: invoice.id, status: invoice.status, revision: invoice.revision, number: invoice.number,
       amountCents: Number(invoice.amount_cents), scope: invoice.scope, issuedAt: null } : null,
-    amountCents: invoice ? Number(invoice.amount_cents) : null, breakdown: null, todayAmountCents: null, consumptionOutsideCents: null, includesConsumption: null, recipient: null,
+    amountCents: invoice ? Number(invoice.amount_cents) : null, breakdown: null, todayAmountCents: null, consumptionOutsideCents: null, includesConsumption: null,
+    oldRule: invoice && invoice.scope === "lodging_only" && invoice.status !== "draft" && invoice.status !== "rejected" ? lodgingNoteMayCarryConsumption(invoice) : null, recipient: null,
     description: null, eligible: nothingToIssue ? false : null, configured, amountMismatch: false, currentAmountCents: null,
     blocks, manageHref, pdfHref: downloadable ? pdfHref(invoice!.id) : null, xmlHref: downloadable ? xmlHref(invoice!.id) : null,
-  };
+  } };
 }
 
 function serviceFeeNote(preview: NfceIssuePreview): string | null {
@@ -271,7 +286,7 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
   const nfceProduction = nfceProductionActive();
   const enabled = nfceIssuanceEnabled();
   const configuredEnvironment = nfceIssuanceEnvironment();
-  const [lodging, bills, charges, documents] = await Promise.all([
+  const [lodgingRead, bills, charges, documents] = await Promise.all([
     lodgingCard(reference, externalId),
     listConsumptionBillIdsForReservation(externalId),
     listStayCharges(externalId),
@@ -290,6 +305,7 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
       if (!isImportedConsumption(charge)) manualTitles.set(key, charge.description);
     }
   }
+  const lodging = lodgingRead.card;
   // Notas de consumo pela CONTA também (e não só pela reserva gravada na nota): conta movida de reserva continua
   // com a nota dela, e o consumo nunca ganha uma segunda nota.
   const moved = chargeByAccount.size ? await listNfceDocuments({ environment: "all", accountIds: [...chargeByAccount.keys()], pageSize: 200 })
@@ -309,7 +325,7 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
   const previews = await Promise.all(shown.map(async accountId => {
     try {
       return { accountId, previewError: null as ConsumptionAccountCard["previewError"],
-        preview: await previewNfce(accountId, { source: isManual(accountId) ? "manual" : "account", lodgingOnlyTodayCents: lodging.todayAmountCents }) };
+        preview: await previewNfce(accountId, { source: isManual(accountId) ? "manual" : "account", oldLodgingNote: lodgingRead.oldLodgingNote }) };
     }
     catch (error) { return { accountId, preview: null, previewError: nfceErrorMessage(error) as ConsumptionAccountCard["previewError"] }; }
   }));
@@ -317,8 +333,13 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
   // para pedir a forma de pagamento na confirmação e para reconhecer o consumo de nota antiga.
   const billFacts = new Map<string, RoutingBillFacts>(previews.flatMap(({ accountId, preview }) => preview && preview.source !== "manual"
     ? [[accountId, routingBillFacts({ paid: preview.accountStatus === "paid", paidAt: preview.paidAt, paymentMethod: preview.paymentChoice ? null : preview.payment.method })] as [string, RoutingBillFacts]] : []));
-  const routing = { nfceProduction, nfceMode: nfceMode(), lodgingInvoice: lodging.invoice, liveNfceAccountIds, nfceStartDate: nfceStartDate(), billFacts,
-    lodgingOnlyTodayCents: lodging.todayAmountCents, separateSince: consumptionSeparateSince() };
+  const startDate = nfceStartDate();
+  // O que a nota só de hospedagem antiga levou: a conferência do cartão de hospedagem (com o valor de hoje) ou, sem
+  // ela (valores de hoje indisponíveis), a mesma conta com todas as cobranças da reserva e sem o valor de hoje.
+  const oldLodgingNote = lodgingRead.oldLodgingNote ?? oldLodgingNoteCoverage(lodgingRead.routingInvoice, [...chargeByAccount.values()],
+    { billFacts, nfceStartDate: startDate, liveNfceAccountIds, lodgingOnlyTodayCents: null });
+  const routing = { nfceProduction, nfceMode: nfceMode(), lodgingInvoice: lodgingRead.routingInvoice, liveNfceAccountIds, nfceStartDate: startDate, billFacts,
+    lodgingOnlyTodayCents: lodging.todayAmountCents, oldLodgingNote };
   const resolveHref: Record<ConsumptionResolve, string> = { fiscal_status: gestaoPath("/fiscal/situacao"),
     reservation: gestaoPath(`/reservas/${encodeURIComponent(reference)}`) };
   const evaluated = previews.map(({ accountId, preview, previewError }) => {

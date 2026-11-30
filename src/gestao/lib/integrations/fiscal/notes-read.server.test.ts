@@ -110,6 +110,9 @@ function charge(reservation: string, account: string, overrides: Row = {}): Row 
   return { property_id: PROPERTY, reservation_external_id: reservation, source_key: `consumption-account:${account}`,
     status: "active", kind: "consumption", source: "consumption_api", amount_cents: 2500, source_amount_cents: 2500, local_items: null, ...overrides };
 }
+/** Nota da regra antiga (texto do serviço com consumo, enviada em 29/11 antes das 19:30) e nota nova. */
+const OLD_RULE = { textMentionsConsumption: true, sentAt: "2026-11-29T21:00:00Z" };
+const NEW_RULE = { textMentionsConsumption: false, sentAt: "2026-11-30T15:00:00Z" };
 function invoice(reservation: string, status: string, overrides: Row = {}) {
   return { id: uuid(), reservation_external_id: reservation, status, revision: 1, amount_cents: 50000,
     number: status === "issued" || status === "cancelled" ? "77" : null, scope: "lodging_only", updated_at: "2026-11-20T12:00:00Z", ...overrides };
@@ -426,9 +429,10 @@ describe("selos por reserva", () => {
     ] };
     state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([
       // Emitida pela regra antiga, com a conta antiga dentro: R$ 1.025,00 (diárias + extras de R$ 1.000,00 + R$ 25,00 de consumo).
-      ["res-old", invoice("res-old", "issued", { scope: "lodging_only", amount_cents: 102500 })],
-      // Nota só de hospedagem nova: vale só diárias + extras.
-      ["res-new", invoice("res-new", "issued", { scope: "lodging_only", amount_cents: 100000 })],
+      // O texto do serviço gravado nela fala em consumo.
+      ["res-old", invoice("res-old", "issued", { scope: "lodging_only", amount_cents: 102500, ...OLD_RULE })],
+      // Nota só de hospedagem nova: vale só diárias + extras. A última gravação da linha (updated_at) é antiga, mas não conta.
+      ["res-new", invoice("res-new", "issued", { scope: "lodging_only", amount_cents: 100000, ...NEW_RULE })],
     ]) });
     const stayTotalCents = new Map([["res-old", 102500], ["res-new", 102500]]);
     const result = await listReservationNotes(["res-old", "res-new"], { stayTotalCents });
@@ -437,12 +441,17 @@ describe("selos por reserva", () => {
     expect(result.notes.get("res-old")!.lodging).toMatchObject({ expectedAmountCents: 102500, amountMismatch: false });
     expect(result.notes.get("res-new")!.consumption).toMatchObject({ state: "pending", pendingCount: 1 });
     expect(result.notes.get("res-new")!.lodging).toMatchObject({ expectedAmountCents: 100000, amountMismatch: false });
-    // Sem o total da estadia (lista e mapa), vale a data da nota: emitida antes do dia em que o consumo saiu de vez da hospedagem.
-    const byDate = await listReservationNotes(["res-old"]);
-    expect(byDate.notes.get("res-old")!.consumption.state).toBe("included_in_lodging");
-    vi.stubEnv("FISCAL_CONSUMPTION_SEPARATE_SINCE", "2026-11-01");
-    expect((await listReservationNotes(["res-old"])).notes.get("res-old")!.consumption.state).toBe("pending");
-    vi.stubEnv("FISCAL_CONSUMPTION_SEPARATE_SINCE", "");
+    expect(result.notes.get("res-old")!.lodging).toMatchObject({ oldRule: true });
+    expect(result.notes.get("res-new")!.lodging).toMatchObject({ oldRule: false });
+    // Sem o total da estadia (lista e mapa), vale o que está gravado na nota: a antiga cobre o consumo da regra antiga,
+    // a nova não cobre nada, qualquer que seja a data da última gravação da linha.
+    const byRecord = await listReservationNotes(["res-old", "res-new"]);
+    expect(byRecord.notes.get("res-old")!.consumption.state).toBe("included_in_lodging");
+    expect(byRecord.notes.get("res-new")!.consumption.state).toBe("pending");
+    // Nota antiga cuja sobra não fecha mais com o consumo (um extra entrou depois): pendente para conferência, nunca liberada.
+    const changed = await listReservationNotes(["res-old"], { stayTotalCents: new Map([["res-old", 110000]]) });
+    expect(changed.notes.get("res-old")!.consumption).toMatchObject({ state: "pending",
+      detail: expect.stringContaining("A nota de hospedagem antiga pode já ter levado este consumo") });
     // Nota antiga viva e pagamento ilegível: não dá para reconhecer o que ela levou. Indisponível, nunca "pendente".
     state.payments = { state: "unavailable", issue: "database_error" };
     expect((await listReservationNotes(["res-old"])).notes.get("res-old")!.consumption.state).toBe("unavailable");

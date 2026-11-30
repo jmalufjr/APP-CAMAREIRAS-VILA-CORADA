@@ -17,7 +17,7 @@ export type MapNotesDetail = MapNotes & {
   lodgingDiffers?: boolean;
 };
 
-type Summary = { lodging: { state: MapNotes["lodging"]; amountCents?: number; scope?: "total" | "lodging_only" }; consumption: { state: MapNotes["consumption"] } };
+type Summary = { lodging: { state: MapNotes["lodging"]; amountCents?: number; scope?: "total" | "lodging_only"; oldRule?: boolean }; consumption: { state: MapNotes["consumption"] } };
 
 /** Sem leitura (summary ausente), as duas notas ficam "indisponíveis" e nenhuma marca é afirmada. */
 export function mapNotesDetail(summary: Summary | null | undefined,

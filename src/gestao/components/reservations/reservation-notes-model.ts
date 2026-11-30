@@ -181,6 +181,11 @@ export type LodgingNotePanel = {
   consumptionOutsideCents?: number | null;
   /** A nota leva algum consumo DENTRO (lançado à mão, ajustado à mão, conta sem nota de consumo); null quando a rota não informou. */
   includesConsumption?: boolean | null;
+  /**
+   * Nota só de hospedagem que pode ser ANTIGA, pelo texto e pela data gravados nela. false = nota nova: os valores da
+   * regra antiga não servem para conferir diferença. null quando a rota não informou.
+   */
+  oldRule?: boolean | null;
   /** Tomador salvo (campos vazios = sem tomador identificado); null quando a rota não informou. */
   recipient: Recipient | null;
   /** Texto do serviço que vai na nota (área "Detalhes"). */
@@ -425,6 +430,7 @@ function lodging(raw: unknown): LodgingNotePanel {
     invoiceAmountCents: cents(invoice?.amountCents),
     scope: oneOf(field("scope"), ["total", "lodging_only"] as const), consumptionOutsideCents: cents(source.consumptionOutsideCents),
     includesConsumption: typeof source.includesConsumption === "boolean" ? source.includesConsumption : null,
+    oldRule: typeof source.oldRule === "boolean" ? source.oldRule : null,
     recipient: savedRecipient, description: text(source.description, 1000),
     eligible: typeof source.eligible === "boolean" ? source.eligible : null,
     configured: typeof source.configured === "boolean" ? source.configured : null,
@@ -763,7 +769,7 @@ export function lodgingXmlHref(lodging: Pick<LodgingNotePanel, "xmlHref" | "invo
 /** A mesma frase da regra única (consumption-note-routing.ts) para o consumo com valor ajustado à mão. */
 export const HAND_ADJUSTED_MESSAGE = "O valor foi ajustado à mão e não bate com os produtos. Desfaça o ajuste ou corrija os itens.";
 /** Códigos de bloqueio que a frase do motivo (routeMessage) já explica: não aparecem duas vezes no cartão. */
-const BLOCKS_EXPLAINED_BY_ROUTE = ["LOCAL_ADJUSTMENT", "MANUAL_ITEMS_REQUIRED", "ISSUANCE_DISABLED", "INCLUDED_IN_LODGING"];
+const BLOCKS_EXPLAINED_BY_ROUTE = ["LOCAL_ADJUSTMENT", "MANUAL_ITEMS_REQUIRED", "ISSUANCE_DISABLED", "INCLUDED_IN_LODGING", "LODGING_NOTE_CHECK"];
 /** Bloqueios da prévia que o cartão ainda precisa listar, além do motivo já dito em routeMessage. */
 export function blocksBeyondRoute(entry: ConsumptionAccountPanel): NoteBlock[] {
   const all = previewBlocks(entry.preview);

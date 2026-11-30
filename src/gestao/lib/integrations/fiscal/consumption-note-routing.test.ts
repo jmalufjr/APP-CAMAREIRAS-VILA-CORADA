@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  AWAITING_PAYMENT_MESSAGE, CONSUMPTION_SEPARATE_DEFAULT_SINCE, INCLUDED_IN_OLD_LODGING_NOTE, OLD_ACCOUNT_WARNING, consumptionAccountState, consumptionChargeAccountId,
-  consumptionNoteKey, consumptionReasonSentence, consumptionSeparateSince, isHandAdjustedCharge, itemizedConsumptionLines, lodgingNoteAmount, lodgingNoteCoversConsumption,
-  lodgingNoteExpectedCents, lodgingOnlyNoteCarriedConsumption, nfceMode, nfceProductionActive, nfceStartDate, pousadaDay, productAwaitingAccountantMessage,
-  productUnlinkedMessage, routeConsumptionCharge, wasInsideLodgingOnlyNote, type RoutingCharge,
+  AWAITING_PAYMENT_MESSAGE, INCLUDED_IN_OLD_LODGING_NOTE, OLD_ACCOUNT_WARNING, OLD_LODGING_NOTE_CHECK_MESSAGE, consumptionAccountState, consumptionChargeAccountId,
+  consumptionNoteKey, consumptionReasonSentence, isHandAdjustedCharge, itemizedConsumptionLines, lodgingNoteAmount, lodgingNoteCoversConsumption,
+  lodgingNoteExpectedCents, lodgingNoteMayCarryConsumption, lodgingTextMentionsConsumption, nfceMode, nfceProductionActive, nfceStartDate, oldLodgingNoteCoverage,
+  pousadaDay, productAwaitingAccountantMessage, productUnlinkedMessage, routeConsumptionCharge, wasInsideLodgingOnlyNote, type RoutingCharge,
 } from "./consumption-note-routing";
 
 // Dados inventados: nenhum id, valor ou produto daqui existe de verdade.
@@ -92,7 +92,31 @@ describe("R1 histórico: nota de hospedagem antiga que já saiu com o consumo de
 
 describe("R1 histórico: nota SÓ de hospedagem emitida pela regra antiga, que levou consumo dentro", () => {
   const facts = (paidAt: string | null, paymentRecognized = true) => new Map([[ACCOUNT, { paid: true, paidAt, paymentRecognized }]]);
-  const oldNote = (amountCents: number, updatedAt = "2026-11-10T15:00:00Z") => ({ status: "issued" as const, scope: "lodging_only" as const, number: "15", amountCents, updatedAt });
+  // Nota da regra antiga: texto do serviço com consumo (versões até 29/11) ou texto sem consumo enviado antes das 19:30 de 29/11.
+  const oldNote = (amountCents: number, more: Record<string, unknown> = {}) => ({ status: "issued" as const, scope: "lodging_only" as const, number: "15", amountCents,
+    textMentionsConsumption: true as boolean | null, sentAt: "2026-11-29T21:00:00Z" as string | null, ...more });
+  // Nota nova: texto sem consumo, enviada depois que a versão de 29/11 às 19:07 já estava no ar.
+  const newNote = (amountCents: number) => ({ status: "issued" as const, scope: "lodging_only" as const, number: "16", amountCents,
+    textMentionsConsumption: false as boolean | null, sentAt: "2026-11-30T15:00:00Z" as string | null });
+  it("o texto do serviço gravado na nota diz se ela fala em consumo", () => {
+    expect(lodgingTextMentionsConsumption("Serviços de hospedagem da reserva X, incluindo extras e consumo da estadia. Hóspede: Teste")).toBe(true);
+    expect(lodgingTextMentionsConsumption("Serviços de hospedagem da reserva X, incluindo extras da estadia. Hóspede: Teste")).toBe(false);
+    for (const value of [null, undefined, "", "texto qualquer"]) expect(lodgingTextMentionsConsumption(value)).toBeNull();
+  });
+  it("nota antiga se reconhece pelo que está gravado nela: texto e data do envio, nunca a última gravação da linha", () => {
+    expect(lodgingNoteMayCarryConsumption(newNote(LODGING_ONLY))).toBe(false);
+    expect(lodgingNoteMayCarryConsumption(oldNote(LODGING_ONLY))).toBe(true);
+    // Texto sem consumo, mas enviado na versão de 17:40 (que punha consumo à mão dentro com esse mesmo texto).
+    expect(lodgingNoteMayCarryConsumption(oldNote(LODGING_ONLY, { textMentionsConsumption: false }))).toBe(true);
+    // Sem conseguir ler o texto ou a data: pode ser antiga.
+    expect(lodgingNoteMayCarryConsumption({ ...newNote(LODGING_ONLY), textMentionsConsumption: null })).toBe(true);
+    expect(lodgingNoteMayCarryConsumption({ ...newNote(LODGING_ONLY), sentAt: null })).toBe(true);
+    // A última gravação da linha não muda nada.
+    expect(lodgingNoteMayCarryConsumption({ ...newNote(LODGING_ONLY), updated_at: "2026-11-10T15:00:00Z" } as never)).toBe(false);
+    // Cancelada e nota "total" não entram aqui.
+    expect(lodgingNoteMayCarryConsumption({ ...oldNote(LODGING_ONLY), status: "cancelled" as const })).toBe(false);
+    expect(lodgingNoteMayCarryConsumption({ ...oldNote(LODGING_ONLY), scope: "total" as const })).toBe(false);
+  });
   it("o que a regra antiga colocava dentro dela: lançado à mão, ajustado à mão, conta antiga e conta sem forma de pagamento", () => {
     expect(wasInsideLodgingOnlyNote(manual(), {})).toBe(true);
     expect(wasInsideLodgingOnlyNote(imported({ amountCents: 2000 }), {})).toBe(true);
@@ -101,25 +125,68 @@ describe("R1 histórico: nota SÓ de hospedagem emitida pela regra antiga, que l
     expect(wasInsideLodgingOnlyNote(imported(), { billFacts: facts("2026-12-05T12:00:00Z", false) })).toBe(true);
     expect(wasInsideLodgingOnlyNote(lodging, {})).toBe(false);
   });
-  it("com o valor de hoje em mãos, a prova é o valor: nota maior que diárias + extras levou o consumo; nota igual, não", () => {
+  it("nota antiga cuja sobra fecha exatamente com o consumo da regra antiga: esse consumo está nela e a nota de consumo fica bloqueada", () => {
+    const charges = [lodging, extra, imported(), manual()];
     const carried = { ...ON, lodgingInvoice: oldNote(LODGING_ONLY + 700), lodgingOnlyTodayCents: LODGING_ONLY };
-    expect(lodgingOnlyNoteCarriedConsumption(carried.lodgingInvoice, carried)).toBe(true);
-    expect(routeConsumptionCharge(manual(), carried)).toMatchObject({ route: "lodging_note", reason: "lodging_note_legacy", message: INCLUDED_IN_OLD_LODGING_NOTE, nfceBlocked: true });
-    expect(consumptionAccountState({ charge: manual(), documents: [] }, carried).state).toBe("included_in_lodging");
+    expect(oldLodgingNoteCoverage(carried.lodgingInvoice, charges, carried)).toEqual({ kind: "covers", keys: [MANUAL_ID] });
+    const context = { ...carried, oldLodgingNote: oldLodgingNoteCoverage(carried.lodgingInvoice, charges, carried) };
+    expect(routeConsumptionCharge(manual(), context)).toMatchObject({ route: "lodging_note", reason: "lodging_note_legacy", message: INCLUDED_IN_OLD_LODGING_NOTE, nfceBlocked: true });
+    expect(consumptionAccountState({ charge: manual(), documents: [] }, context).state).toBe("included_in_lodging");
     // O consumo do aplicativo sem ajuste nunca entrava em nota só de hospedagem: continua pendente, com a sua nota.
-    expect(routeConsumptionCharge(imported(), carried)).toMatchObject({ route: "consumption_note", reason: "ready" });
-    // Nota só de hospedagem NOVA (vale exatamente diárias + extras): o consumo lançado à mão não está nela.
+    expect(routeConsumptionCharge(imported(), context)).toMatchObject({ route: "consumption_note", reason: "ready" });
+    // Nota antiga que vale exatamente diárias + extras: não levou consumo.
     const clean = { ...ON, lodgingInvoice: oldNote(LODGING_ONLY), lodgingOnlyTodayCents: LODGING_ONLY };
     expect(routeConsumptionCharge(manual(), clean)).toMatchObject({ route: "consumption_note", reason: "manual_without_items" });
   });
-  it("sem o valor de hoje (selos), vale a data: nota anterior ao dia em que o consumo saiu de vez da hospedagem", () => {
-    expect(consumptionSeparateSince({})).toBe(CONSUMPTION_SEPARATE_DEFAULT_SINCE);
-    expect(consumptionSeparateSince({ FISCAL_CONSUMPTION_SEPARATE_SINCE: "2026-12-05" })).toBe("2026-12-05");
-    expect(consumptionSeparateSince({ FISCAL_CONSUMPTION_SEPARATE_SINCE: "05/12/2026" })).toBe(CONSUMPTION_SEPARATE_DEFAULT_SINCE);
-    const before = { ...ON, separateSince: "2026-11-30", lodgingInvoice: { status: "issued" as const, scope: "lodging_only" as const, amount_cents: "11000", updated_at: "2026-11-10T15:00:00Z" } };
-    expect(routeConsumptionCharge(manual(), before).reason).toBe("lodging_note_legacy");
-    const after = { ...before, lodgingInvoice: { ...before.lodgingInvoice, updated_at: "2026-12-02T15:00:00Z" } };
-    expect(routeConsumptionCharge(manual(), after).reason).toBe("manual_without_items");
+  it("nota NOVA seguida de desconto: o consumo lançado à mão continua sem nota e pendente, e a diferença aparece", () => {
+    // Nota nova de 10300 (só diárias + extras). Depois, desconto de 700: hoje diárias + extras valem 9600.
+    const note = newNote(LODGING_ONLY);
+    const discounted = { ...ON, lodgingInvoice: note, lodgingOnlyTodayCents: LODGING_ONLY - 700 };
+    const charges = [lodging, { ...extra, amountCents: -400 }, manual()];
+    expect(oldLodgingNoteCoverage(note, charges, discounted)).toEqual({ kind: "none" });
+    expect(routeConsumptionCharge(manual(), discounted)).toMatchObject({ route: "consumption_note", reason: "manual_without_items" });
+    expect(consumptionAccountState({ charge: manual(), documents: [] }, discounted)).toMatchObject({ state: "pending", reason: "manual_without_items" });
+    // Consumo do aplicativo ajustado à mão com produtos certos: pode emitir.
+    const adjusted = imported({ amountCents: 2000, localItems: [item(PRODUCT_A, 2, 2000)] });
+    expect(routeConsumptionCharge(adjusted, discounted)).toMatchObject({ route: "consumption_note", reason: "ready", nfceBlocked: false });
+    // O desconto igual ao consumo à mão não esconde a diferença: a nota nova vale só diárias + extras de hoje.
+    expect(lodgingNoteExpectedCents("lodging_only", LODGING_ONLY, charges, undefined, { invoiceCents: LODGING_ONLY, mayCarryConsumption: false })).toBe(LODGING_ONLY - 700);
+  });
+  it("nota antiga seguida de um extra novo: os valores não fecham e a nota de consumo fica bloqueada para conferência, nunca liberada", () => {
+    // Nota antiga de 10300 + 2000 (consumo do aplicativo ajustado à mão). Depois entra um extra de 800.
+    const adjusted = imported({ amountCents: 2000, localItems: [item(PRODUCT_A, 2, 2000)] });
+    const note = oldNote(LODGING_ONLY + 2000);
+    const context = { ...ON, lodgingInvoice: note, lodgingOnlyTodayCents: LODGING_ONLY + 800 };
+    const charges = [lodging, extra, { ...extra, amountCents: 800 }, adjusted];
+    expect(oldLodgingNoteCoverage(note, charges, context)).toEqual({ kind: "check" });
+    const decision = routeConsumptionCharge(adjusted, { ...context, oldLodgingNote: oldLodgingNoteCoverage(note, charges, context) });
+    expect(decision).toMatchObject({ route: "consumption_note", reason: "lodging_note_check", nfceBlocked: true, message: OLD_LODGING_NOTE_CHECK_MESSAGE });
+    expect(consumptionAccountState({ charge: adjusted, documents: [] }, { ...context, oldLodgingNote: { kind: "check" } }).state).toBe("pending");
+  });
+  it("nota antiga com o ajuste desfeito depois: o consumo deixa de ser da regra antiga, a sobra não fecha e a nota de consumo fica bloqueada", () => {
+    // A nota levou 2000 (valor ajustado). O ajuste foi desfeito: a cobrança voltou aos 2500 do aplicativo, sem itens próprios.
+    const note = oldNote(LODGING_ONLY + 2000);
+    const context = { ...ON, lodgingInvoice: note, lodgingOnlyTodayCents: LODGING_ONLY };
+    expect(wasInsideLodgingOnlyNote(imported(), {})).toBe(false);
+    expect(oldLodgingNoteCoverage(note, [lodging, extra, imported()], context)).toEqual({ kind: "check" });
+    expect(routeConsumptionCharge(imported(), context)).toMatchObject({ reason: "lodging_note_check", nfceBlocked: true });
+  });
+  it("nota da versão de 19:07 com texto de consumo: sobra zero (um extra cobriu o consumo) não libera nada", () => {
+    const note = oldNote(LODGING_ONLY + 700, { sentAt: "2026-11-30T12:00:00Z" });
+    const context = { ...ON, lodgingInvoice: note, lodgingOnlyTodayCents: LODGING_ONLY + 700 };
+    expect(oldLodgingNoteCoverage(note, [lodging, extra, { ...extra, amountCents: 700 }, manual()], context)).toEqual({ kind: "check" });
+    // A mesma sobra zero numa nota de texto antigo (antes de 17:40) que não levou nada: nada a conferir.
+    const plain = oldNote(LODGING_ONLY, { sentAt: "2026-11-28T12:00:00Z" });
+    expect(oldLodgingNoteCoverage(plain, [lodging, extra, manual()], { lodgingOnlyTodayCents: LODGING_ONLY })).toEqual({ kind: "none" });
+  });
+  it("sem o valor de hoje (selos), nota antiga cobre o consumo da regra antiga; nota nova, nada", () => {
+    expect(routeConsumptionCharge(manual(), { ...ON, lodgingInvoice: oldNote(11000) }).reason).toBe("lodging_note_legacy");
+    expect(routeConsumptionCharge(manual(), { ...ON, lodgingInvoice: newNote(11000) }).reason).toBe("manual_without_items");
+  });
+  it("conta com nota de consumo viva fica fora da conferência", () => {
+    const note = oldNote(LODGING_ONLY + 700);
+    const context = { ...ON, lodgingInvoice: note, lodgingOnlyTodayCents: LODGING_ONLY, liveNfceAccountIds: new Set([ACCOUNT]) };
+    expect(oldLodgingNoteCoverage(note, [lodging, extra, imported({ amountCents: 2000 }), manual()], context)).toEqual({ kind: "covers", keys: [MANUAL_ID] });
   });
   it("se essa nota antiga for cancelada, o consumo volta a pendente", () => {
     const cancelled = { ...ON, lodgingInvoice: { ...oldNote(LODGING_ONLY + 700), status: "cancelled" as const }, lodgingOnlyTodayCents: LODGING_ONLY };
@@ -131,6 +198,8 @@ describe("R1 histórico: nota SÓ de hospedagem emitida pela regra antiga, que l
     expect(lodgingNoteExpectedCents("lodging_only", STAY_TOTAL, charges, undefined, { invoiceCents: LODGING_ONLY })).toBe(LODGING_ONLY);
     // Nota antiga que saiu com o consumo lançado à mão dentro: não é diferença.
     expect(lodgingNoteExpectedCents("lodging_only", STAY_TOTAL, charges, undefined, { invoiceCents: LODGING_ONLY + 700 })).toBe(LODGING_ONLY + 700);
+    // Nota nova com o mesmo valor: é diferença.
+    expect(lodgingNoteExpectedCents("lodging_only", STAY_TOTAL, charges, undefined, { invoiceCents: LODGING_ONLY + 700, mayCarryConsumption: false })).toBe(LODGING_ONLY);
     // Com a conta antiga também dentro dela.
     expect(lodgingNoteExpectedCents("lodging_only", STAY_TOTAL, charges, undefined,
       { invoiceCents: STAY_TOTAL, nfceStartDate: "2026-12-01", billFacts: facts("2026-09-10T15:00:00Z") })).toBe(STAY_TOTAL);

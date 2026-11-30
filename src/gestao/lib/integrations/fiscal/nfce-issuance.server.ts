@@ -6,9 +6,9 @@ import { readConsumptionBillVersion, readRawConsumptionBill } from "@/gestao/lib
 import { listConsumptionExclusions, listConsumptionReviews } from "@/gestao/lib/integrations/consumos/consumption-review.server";
 import { clearReservationMapResponseCache } from "@/gestao/lib/reservations/reservation-map-response-cache.server";
 import {
-  CONSUMPTION_ROUTE_MESSAGES, INCLUDED_IN_OLD_LODGING_NOTE, OLD_ACCOUNT_WARNING, PAYMENT_CHOICE_MESSAGE, itemizedConsumptionLines, lodgingNoteCoversConsumption,
-  lodgingNoteLive, lodgingOnlyNoteCarriedConsumption, nfceStartDate, pousadaDay, routeConsumptionCharge, routingBillFacts, wasInsideLodgingOnlyNote,
-  type RoutingCharge, type RoutingLodgingInvoice,
+  CONSUMPTION_ROUTE_MESSAGES, INCLUDED_IN_OLD_LODGING_NOTE, OLD_ACCOUNT_WARNING, OLD_LODGING_NOTE_CHECK_MESSAGE, PAYMENT_CHOICE_MESSAGE, itemizedConsumptionLines,
+  lodgingNoteCoversConsumption, lodgingNoteMayCarryConsumption, nfceStartDate, pousadaDay, routeConsumptionCharge, routingBillFacts,
+  type OldLodgingNoteCoverage, type RoutingCharge, type RoutingLodgingInvoice,
 } from "./consumption-note-routing";
 import { getInvoiceEditor, listInvoices } from "./invoice.server";
 import { NFCE_PAYMENT_CHOICES } from "./nfce-issue-options";
@@ -141,10 +141,10 @@ export type NfcePreviewOptions = {
   /** d) Forma de pagamento escolhida na confirmação. Só vale quando a conta não tem forma registrada; vai gravada só na nota. */
   paymentMethod?: string | null;
   /**
-   * Quanto a nota só de hospedagem da reserva valeria hoje (diárias + extras), quando quem chama já leu. Só o
+   * O que a nota só de hospedagem antiga da reserva levou (oldLodgingNoteCoverage), quando quem chama já leu. Só o
    * servidor informa (o painel da reserva); as rotas nunca aceitam este valor do navegador.
    */
-  lodgingOnlyTodayCents?: number | null;
+  oldLodgingNote?: OldLodgingNoteCoverage;
 };
 /** recheck: a conta (ou o consumo lançado à mão) continua igual à da conferência? É chamado no instante de enviar. */
 type PreviewContext = { preview: NfceIssuePreview; recheck: () => Promise<"same" | "changed" | "unavailable"> };
@@ -163,14 +163,20 @@ function resolvePayment(recordedMethod: string | null, paid: boolean, chosenMeth
 }
 
 /**
- * Quanto uma nota só de hospedagem valeria hoje. Só é lido quando a reserva tem nota só de hospedagem viva e o
- * consumo é do tipo que a regra antiga colocava dentro dela: é a prova de que a nota antiga levou (ou não) o consumo.
- * Sem conseguir ler, nada é liberado.
+ * O que a nota só de hospedagem antiga da reserva levou. Só é lido quando a nota PODE ser antiga pelo que está gravado
+ * nela (lodgingNoteMayCarryConsumption: texto do serviço e data do envio); a conferência usa todas as cobranças da
+ * reserva e o valor de hoje. Sem conseguir ler, nada é liberado.
  */
-async function lodgingOnlyToday(reference: string, known: number | null | undefined): Promise<number> {
-  if (typeof known === "number") return known;
-  try { return (await getInvoiceEditor(reference)).current.amountCents; }
+async function oldLodgingNote(reference: string, lodging: RoutingLodgingInvoice, known: OldLodgingNoteCoverage | undefined): Promise<OldLodgingNoteCoverage> {
+  if (!lodgingNoteMayCarryConsumption(lodging)) return { kind: "none" };
+  if (known) return known;
+  try { return (await getInvoiceEditor(reference)).oldLodgingNote; }
   catch { throw new NfceError("FISCAL_UNAVAILABLE"); }
+}
+/** R1 histórico: a nota antiga pode ter levado este consumo, mas os valores não fecham. Na dúvida, bloqueia. */
+function oldLodgingNoteCheckBlock(lodging: NonNullable<RoutingLodgingInvoice>, href: string): NfceBlock {
+  return { code: "LODGING_NOTE_CHECK", href, message: `${OLD_LODGING_NOTE_CHECK_MESSAGE} `
+    + `A nota de hospedagem${lodging.number ? ` nº ${lodging.number}` : ""} saiu pela regra antiga e os valores da reserva mudaram depois dela.` };
 }
 /** R1 histórico: frase do bloqueio quando a nota de hospedagem antiga já levou este consumo. */
 function oldLodgingNoteBlock(lodging: NonNullable<RoutingLodgingInvoice>, href: string): NfceBlock {
@@ -260,13 +266,14 @@ async function computePreview(accountInput: string, options: NfcePreviewOptions 
       sourceKey: `consumption-account:${accountId}` };
     const startDate = nfceStartDate();
     const billFacts = new Map([[accountId, routingBillFacts({ paid: bill.status === "paid", paidAt: bill.paidAt, paymentMethod: bill.paymentMethod })]]);
-    // Nota só de hospedagem viva + consumo que a regra antiga colocava dentro dela: a prova é o valor de hoje.
-    const lodgingOnlyTodayCents = lodgingNoteLive(lodging) && lodging!.scope === "lodging_only" && wasInsideLodgingOnlyNote(routingCharge, { billFacts, nfceStartDate: startDate })
-      ? await lodgingOnlyToday(reservation.reference, options.lodgingOnlyTodayCents) : null;
+    // Nota só de hospedagem que pode ser antiga (pelo texto e pela data gravados nela): o que ela levou, conferido
+    // com todas as cobranças da reserva.
+    const old = await oldLodgingNote(reservation.reference, lodging, options.oldLodgingNote);
     // A pergunta aqui é "esta conta pode ter nota de consumo de verdade?": decide-se como se a nota de consumo
     // estivesse ligada em produção (se não estiver, o bloqueio de servidor desligado aparece mais abaixo).
-    const route = routeConsumptionCharge(routingCharge, { nfceProduction: true, lodgingInvoice: lodging, nfceStartDate: startDate, billFacts, lodgingOnlyTodayCents });
+    const route = routeConsumptionCharge(routingCharge, { nfceProduction: true, lodgingInvoice: lodging, nfceStartDate: startDate, billFacts, oldLodgingNote: old });
     if (route.route === "lodging_note") blocks.push(oldLodgingNoteBlock(lodging!, reservationHref));
+    else if (route.reason === "lodging_note_check") blocks.push(oldLodgingNoteCheckBlock(lodging!, reservationHref));
     else if (route.reason === "adjusted_by_hand" && charge)
       blocks.push({ code: "LOCAL_ADJUSTMENT", href: reservationHref, message: `${route.message} `
         + (charge.amountCents !== charge.sourceAmountCents
@@ -378,10 +385,9 @@ async function computeManualPreview(chargeInput: string, options: NfcePreviewOpt
     const invoices = await listInvoices([charge.reservationExternalId]);
     if (!invoices.available) throw new NfceError("FISCAL_UNAVAILABLE");
     const lodging = invoices.invoices.get(charge.reservationExternalId);
-    const lodgingOnlyTodayCents = lodgingNoteLive(lodging) && lodging!.scope === "lodging_only"
-      ? await lodgingOnlyToday(charge.reservationReference, options.lodgingOnlyTodayCents) : null;
-    if (lodgingNoteCoversConsumption(lodging) || lodgingOnlyNoteCarriedConsumption(lodging, { lodgingOnlyTodayCents }))
-      blocks.push(oldLodgingNoteBlock(lodging!, reservationHref));
+    const old = lodgingNoteCoversConsumption(lodging) ? null : await oldLodgingNote(charge.reservationReference, lodging, options.oldLodgingNote);
+    if (!old || (old.kind === "covers" && old.keys.includes(chargeId))) blocks.push(oldLodgingNoteBlock(lodging!, reservationHref));
+    else if (old.kind === "check") blocks.push(oldLodgingNoteCheckBlock(lodging!, reservationHref));
   }
 
   const linkMap = new Map<string, ProductMapEntry>(links.entries.filter(entry => entry.status === "approved")

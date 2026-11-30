@@ -146,6 +146,8 @@ describe("diferença entre a nota de hospedagem emitida e o valor atual da reser
     expect(two).toMatchObject({ totalCents: 110450, lodgingOnlyCents: 100000 });
     expect([...two.oldNoteCents].sort()).toEqual([102000, 108450, 110450]);
     expect(lodgingNoteDiffers({ state: "issued", amountCents: 102000, scope: "lodging_only" }, two)).toBe(false);
+    // Nota que o servidor já sabe que é NOVA (texto e data gravados nela): o mesmo valor é diferença.
+    expect(lodgingNoteDiffers({ state: "issued", amountCents: 102000, scope: "lodging_only", oldRule: false }, two)).toBe(true);
     expect(lodgingNoteDiffers({ state: "issued", amountCents: 100000, scope: "lodging_only" }, two)).toBe(false);
     expect(lodgingNoteDiffers({ state: "issued", amountCents: 101000, scope: "lodging_only" }, two)).toBe(true);
     expect(isHandAdjustedConsumption(charge())).toBe(false);

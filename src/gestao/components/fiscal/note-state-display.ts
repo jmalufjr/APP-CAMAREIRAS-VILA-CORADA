@@ -210,12 +210,13 @@ export type LodgingExpectedAmounts = { totalCents?: number | null; lodgingOnlyCe
 /**
  * A nota emitida vale diferente do que a reserva vale hoje? Só responde "sim" com os dois valores em mãos;
  * sem o valor atual (leitura que falhou) não acusa diferença. Nota só de hospedagem ANTIGA, que saiu levando parte
- * do consumo pela regra antiga, não é diferença: o valor dela bate com um dos valores de oldNoteCents.
+ * do consumo pela regra antiga, não é diferença: o valor dela bate com um dos valores de oldNoteCents. Nota que o
+ * servidor já sabe que é NOVA (oldRule = false, pelo texto e pela data gravados nela) não ganha essa folga.
  */
-export function lodgingNoteDiffers(lodging: { state?: string | null; amountCents?: number | null; scope?: string | null } | null | undefined,
+export function lodgingNoteDiffers(lodging: { state?: string | null; amountCents?: number | null; scope?: string | null; oldRule?: boolean | null } | null | undefined,
   expected: LodgingExpectedAmounts | null | undefined): boolean {
   if (!lodging || lodging.state !== "issued" || typeof lodging.amountCents !== "number" || !expected) return false;
   const current = lodging.scope === "lodging_only" ? expected.lodgingOnlyCents : expected.totalCents;
-  if (lodging.scope === "lodging_only" && expected.oldNoteCents?.includes(lodging.amountCents)) return false;
+  if (lodging.scope === "lodging_only" && lodging.oldRule !== false && expected.oldNoteCents?.includes(lodging.amountCents)) return false;
   return typeof current === "number" && current !== lodging.amountCents;
 }

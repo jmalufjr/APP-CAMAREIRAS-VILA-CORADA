@@ -3,7 +3,23 @@ import { isValidTaxId } from "./tax-id";
 
 export type InvoiceState = "draft" | "submitting" | "unknown" | "rejected" | "issued" | "cancelled";
 export type InvoiceSummary = { id: string; reservation_external_id: string; status: InvoiceState; revision: number;
-  amount_cents: number; number: string | null; scope: "total" | "lodging_only"; updated_at: string };
+  amount_cents: number; number: string | null; scope: "total" | "lodging_only"; updated_at: string;
+  /**
+   * Lidos do conteúdo guardado da nota, só para reconhecer nota antiga com consumo dentro: o texto do serviço fala em
+   * consumo? (lodgingTextMentionsConsumption) e o instante do envio (invoiceSentAt). null = não deu para ler.
+   */
+  textMentionsConsumption?: boolean | null; sentAt?: string | null };
+/**
+ * Instante em que a nota de hospedagem foi enviada: a emissão gravada no XML da nota autorizada (dhProc) ou, antes da
+ * confirmação, a emissão da DPS assinada (dhEmi). null quando nenhum dos dois dá para ler.
+ */
+export function invoiceSentAt(payload: { note?: { xml?: unknown } | null; signedXml?: unknown } | null | undefined): string | null {
+  const read = (xml: unknown, tag: "dhProc" | "dhEmi") => {
+    const value = typeof xml === "string" ? new RegExp(`<${tag}>\\s*([^<\\s]{16,40})\\s*</${tag}>`).exec(xml)?.[1] : undefined;
+    return value && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value) && Number.isFinite(Date.parse(value)) ? value : null;
+  };
+  return read(payload?.note?.xml, "dhProc") ?? read(payload?.signedXml, "dhEmi");
+}
 export type Recipient = { document: string; name: string; email: string };
 type InvoiceStay = {
   reference: string; primaryGuestName: string | null; originName: string | null;

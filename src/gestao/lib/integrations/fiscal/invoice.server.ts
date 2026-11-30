@@ -6,10 +6,10 @@ import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server"
 import { listStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
 import type { InvoiceSummary, Recipient } from "./invoice";
-import { invoiceCheckoutPassed, invoiceIssuedAt, invoiceServiceDescription } from "./invoice";
+import { invoiceCheckoutPassed, invoiceIssuedAt, invoiceSentAt, invoiceServiceDescription } from "./invoice";
 import {
-  consumptionChargeAccountId, consumptionNoteKey, isImportedConsumption, lodgingNoteAmount, lodgingNoteExpectedCents, nfceProductionActive, nfceStartDate,
-  type RoutingBillFacts,
+  consumptionChargeAccountId, consumptionNoteKey, isImportedConsumption, lodgingNoteAmount, lodgingNoteExpectedCents, lodgingNoteMayCarryConsumption,
+  lodgingTextMentionsConsumption, nfceProductionActive, nfceStartDate, oldLodgingNoteCoverage, type OldLodgingNoteCoverage, type RoutingBillFacts,
 } from "./consumption-note-routing";
 import { readConsumptionBillFacts } from "./consumption-bill-facts.server";
 import { parseInvoiceParticipants, type InvoiceParticipants } from "./invoice-participants";
@@ -54,21 +54,38 @@ export function archivedInvoiceParticipants(row: Pick<InvoiceRow,"sealed_payload
   }
 }
 export function issuanceConfigured() { return !!(process.env.FISCAL_NFSE_PFX_BASE64 && process.env.FISCAL_NFSE_PFX_PASSPHRASE && process.env.FISCAL_ISSUANCE_KEY_BASE64 && process.env.FISCAL_NFSE_ISSUANCE_ENABLED === "true"); }
+/**
+ * O que a nota guardada diz sobre o consumo, para reconhecer nota antiga (consumption-note-routing.ts): o texto do
+ * serviço fala em consumo? e quando ela foi enviada. Só nota já enviada; o conteúdo em si nunca sai daqui.
+ */
+export function lodgingNoteRecord(row: Pick<InvoiceRow,"sealed_payload"|"property_id"|"reservation_external_id"|"status">): Pick<InvoiceSummary,"textMentionsConsumption"|"sentAt"> {
+  if (!["submitting","unknown","issued","cancelled"].includes(row.status)) return {textMentionsConsumption:null,sentAt:null};
+  try {
+    const payload = unseal(row);
+    return {textMentionsConsumption:lodgingTextMentionsConsumption(payload.description),sentAt:invoiceSentAt(payload)};
+  } catch { return {textMentionsConsumption:null,sentAt:null}; }
+}
+const summaryOf = (row: InvoiceSummary & Pick<InvoiceRow,"sealed_payload"|"property_id">): InvoiceSummary => {
+  const {sealed_payload:_sealed,property_id:_property,...summary} = row;
+  return {...summary,...lodgingNoteRecord(row)};
+};
 export async function listInvoices(ids?: readonly string[]) {
   const invoices = new Map<string, InvoiceSummary>();
+  const selected = `${columns},sealed_payload,property_id`;
+  type Selected = InvoiceSummary & Pick<InvoiceRow,"sealed_payload"|"property_id">;
   try {
     const {db,property} = await context();
     if (ids) {
       for (let start=0; start<ids.length; start+=150) {
-        const {data,error} = await db.from("reservation_invoices").select(columns).eq("property_id",property).in("reservation_external_id",ids.slice(start,start+150));
+        const {data,error} = await db.from("reservation_invoices").select(selected).eq("property_id",property).in("reservation_external_id",ids.slice(start,start+150));
         if (error) throw error;
-        for (const row of data ?? []) invoices.set(row.reservation_external_id,row as InvoiceSummary);
+        for (const row of (data ?? []) as unknown as Selected[]) invoices.set(row.reservation_external_id,summaryOf(row));
       }
     } else {
       for (let start=0; ;start+=500) {
-        const {data,error} = await db.from("reservation_invoices").select(columns).eq("property_id",property).order("id").range(start,start+499);
+        const {data,error} = await db.from("reservation_invoices").select(selected).eq("property_id",property).order("id").range(start,start+499);
         if (error) throw error;
-        for (const row of data ?? []) invoices.set(row.reservation_external_id,row as InvoiceSummary);
+        for (const row of (data ?? []) as unknown as Selected[]) invoices.set(row.reservation_external_id,summaryOf(row));
         if (!data || data.length<500) break;
       }
     }
@@ -140,7 +157,12 @@ export async function getInvoiceEditor(reference: string) {
   const {current,row,db,property} = await getRow(reference);
   const history = row ? await db.from("reservation_invoice_events").select("number,status,created_at").eq("property_id",property).eq("invoice_id",row.id).in("status",["issued","cancelled"]).order("revision",{ascending:false}).limit(20) : null;
   const payload = row ? unseal(row) : null;
-  return {current,invoice:row ? {id:row.id,status:row.status,revision:row.revision,amount_cents:row.amount_cents,number:row.number,scope:row.scope} : null,
+  const record = row ? lodgingNoteRecord(row) : {textMentionsConsumption:null,sentAt:null};
+  const lodging = row ? {status:row.status,scope:row.scope,amount_cents:row.amount_cents,...record} : null;
+  // Nota só de hospedagem antiga: o que ela levou, conferido com todas as cobranças da reserva e o valor de hoje.
+  const oldLodgingNote: OldLodgingNoteCoverage = oldLodgingNoteCoverage(lodging,current.charges,
+    {...current.legacyFacts,liveNfceAccountIds:current.liveNfceAccountIds,lodgingOnlyTodayCents:current.amountCents});
+  return {current,oldLodgingNote,invoice:row ? {id:row.id,status:row.status,revision:row.revision,amount_cents:row.amount_cents,number:row.number,scope:row.scope,...record} : null,
     recipient:payload ? payload.recipient : {document:"",name:"",email:""}, changed:!!row && ["draft","rejected"].includes(row.status) && (row.snapshot_hash!==current.hash || row.scope!==current.scope),history:history?.data??[],
     // Texto do serviço: o da nota já gravada ou, antes disso, o que seria emitido agora.
     description:payload?.description ?? current.description,
@@ -148,7 +170,8 @@ export async function getInvoiceEditor(reference: string) {
     issuedAt:row && (row.status==="issued" || row.status==="cancelled") ? invoiceIssuedAt(payload?.note?.xml,history?.data,row.number) : null,
     // Valor que a nota JÁ GRAVADA deveria ter hoje, conforme o scope dela (para o aviso de diferença).
     expectedCents:row ? lodgingNoteExpectedCents(row.scope,current.financial.summary.totalCents,current.charges,current.liveNfceAccountIds,
-      {...current.legacyFacts,invoiceCents:["submitting","unknown","issued"].includes(row.status) ? Number(row.amount_cents) : null}) : current.amountCents};
+      {...current.legacyFacts,invoiceCents:["submitting","unknown","issued"].includes(row.status) ? Number(row.amount_cents) : null,
+        mayCarryConsumption:lodgingNoteMayCarryConsumption(lodging)}) : current.amountCents};
 }
 /** O valor que a pessoa confirmou na tela não é mais o valor da nota. amountCents é o valor de agora. */
 export class InvoiceAmountChangedError extends Error {

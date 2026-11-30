@@ -214,7 +214,7 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
   // O XML da nota de hospedagem é só para administrador (a rota recusa os demais).
   const xmlHref = canWrite ? lodgingXmlHref(lodging) : null;
   const issuedCents = lodging.invoiceAmountCents ?? lodging.amountCents;
-  const differs = lodging.status === "issued" && lodgingNoteDiffers({ state: "issued", amountCents: issuedCents, scope: lodging.scope }, expected);
+  const differs = lodging.status === "issued" && lodgingNoteDiffers({ state: "issued", amountCents: issuedCents, scope: lodging.scope, oldRule: lodging.oldRule }, expected);
   const currentCents = lodging.scope === "lodging_only" ? expected?.lodgingOnlyCents : expected?.totalCents;
   const explained = lodging.blocks.map(entry => entry.message);
   const sent = lodging.status === "issued" || lodging.status === "cancelled";

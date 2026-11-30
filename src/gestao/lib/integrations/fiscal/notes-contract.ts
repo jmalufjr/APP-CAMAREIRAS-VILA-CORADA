@@ -96,6 +96,11 @@ export type ReservationLodgingNote = {
   amountMismatch?: boolean;
   /** Valor que a nota deveria ter hoje, quando informado. */
   expectedAmountCents?: number;
+  /**
+   * Só nota "lodging_only": ela pode ser ANTIGA, com consumo dentro, pelo que está gravado nela (texto do serviço e
+   * data do envio). false = nota nova, que vale só diárias + extras; os valores da regra antiga não servem para ela.
+   */
+  oldRule?: boolean;
   /** Frase curta que explica o estado, quando há (ex.: antes do check-out). */
   detail?: string;
   /** Número da NFS-e, quando emitida ou cancelada. */
@@ -450,6 +455,8 @@ export type NfceBlockCode =
   | "TOTAL_MISMATCH"
   | "LOCAL_ADJUSTMENT"
   | "INCLUDED_IN_LODGING"
+  /** Nota de hospedagem antiga em que os valores não fecham: pode já ter levado este consumo. */
+  | "LODGING_NOTE_CHECK"
   | "BEFORE_NFCE_START"
   | "PAYMENT_METHOD_UNSUPPORTED"
   | "MANUAL_ITEMS_REQUIRED"

@@ -9,6 +9,8 @@ const extra = vi.hoisted(() => ({
   manualCharge: null as Record<string, unknown> | null, manualUnavailable: false,
   products: [] as Record<string, unknown>[], productsUnavailable: false,
   lodgingOnlyToday: null as number | null, editorReads: 0,
+  /** O que a leitura da nota de hospedagem diz que a nota antiga levou (oldLodgingNoteCoverage). */
+  oldLodgingNote: { kind: "none" } as { kind: "none" } | { kind: "covers"; keys: string[] } | { kind: "check" },
 }));
 const state = vi.hoisted(() => ({
   docs: [] as Record<string, unknown>[],
@@ -212,11 +214,11 @@ vi.mock("@/gestao/lib/integrations/consumos/consumption-review.server", () => ({
 vi.mock("@/gestao/lib/reservations/reservation-map-response-cache.server", () => ({ clearReservationMapResponseCache: () => state.clearMap() }));
 vi.mock("./nfce-core.server", () => ({ loadNfceCore: async () => state.core }));
 vi.mock("./invoice.server", () => ({ listInvoices: async () => { state.invoiceReads += 1; return state.invoices; },
-  // Só é lido para reconhecer nota só de hospedagem ANTIGA: quanto ela valeria hoje (diárias + extras).
+  // Só é lido quando a nota só de hospedagem PODE ser antiga (texto e data gravados nela): o que ela levou.
   getInvoiceEditor: async () => {
     extra.editorReads += 1;
     if (extra.lodgingOnlyToday === null) throw new Error("SOURCE_UNAVAILABLE");
-    return { current: { amountCents: extra.lodgingOnlyToday } };
+    return { current: { amountCents: extra.lodgingOnlyToday }, oldLodgingNote: structuredClone(extra.oldLodgingNote) };
   } }));
 // As leituras da Base, em cima do mesmo banco em memória (a abertura do conteúdo cifrado é a de verdade).
 vi.mock("./notes-read.server", async () => {
@@ -284,7 +286,7 @@ beforeEach(() => {
   state.links = [link("minibar", WATER, 7), link("pool_bar", SNACK, 12), link("pool_bar", DOUBT, 22)];
   setBill();
   state.clearMap.mockReset();
-  extra.manualCharge = null; extra.manualUnavailable = false; extra.products = []; extra.productsUnavailable = false; extra.lodgingOnlyToday = null; extra.editorReads = 0;
+  extra.manualCharge = null; extra.manualUnavailable = false; extra.products = []; extra.productsUnavailable = false; extra.lodgingOnlyToday = null; extra.editorReads = 0; extra.oldLodgingNote = { kind: "none" };
   for (const mock of Object.values(state.core)) mock.mockReset();
   state.core.buildNfceXml.mockImplementation((input: { number: number }) =>
     ({ xml: `<NFe><infNFe Id="NFe${keyFor(input.number)}"><nNF>${input.number}</nNF></infNFe></NFe>`, accessKey: keyFor(input.number) }));
@@ -462,8 +464,11 @@ describe("NFC-e preview (live account, readable blocks)", () => {
   });
 
   describe("regra única com a nota de consumo em produção: o consumo nunca vai para a hospedagem", () => {
-    const lodging = (status: string, scope: string, number: string | null = "42") => { state.invoices = { available: true,
-      invoices: new Map([["stays-synthetic", { id: "inv-1", reservation_external_id: "stays-synthetic", status, scope, number, revision: 3, amount_cents: 117600 }]]) }; };
+    // Sem dizer o contrário, a nota é da regra antiga: texto do serviço com consumo, enviada em 29/11 antes das 19:30.
+    const OLD_RULE = { textMentionsConsumption: true, sentAt: "2026-11-29T21:00:00Z" };
+    const NEW_RULE = { textMentionsConsumption: false, sentAt: "2026-11-30T15:00:00Z" };
+    const lodging = (status: string, scope: string, number: string | null = "42", record: Record<string, unknown> = OLD_RULE) => { state.invoices = { available: true,
+      invoices: new Map([["stays-synthetic", { id: "inv-1", reservation_external_id: "stays-synthetic", status, scope, number, revision: 3, amount_cents: 117600, ...record }]]) }; };
     beforeEach(() => vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "production"));
 
     it("g) conta paga antes da data de início NÃO vai mais para a hospedagem: pode emitir, só ganha o aviso de conta antiga", async () => {
@@ -516,9 +521,11 @@ describe("NFC-e preview (live account, readable blocks)", () => {
     it("sem nota de hospedagem antiga com o consumo dentro: a nota de consumo pode sair", async () => {
       expect(await previewNfce(ACCOUNT)).toMatchObject({ environment: "production", blocks: [], canIssue: true });
       for (const [status, scope] of [["issued", "lodging_only"], ["draft", "total"], ["rejected", "total"], ["cancelled", "total"]] as const) {
-        lodging(status, scope);
+        lodging(status, scope, "42", NEW_RULE);
         expect((await previewNfce(ACCOUNT)).canIssue, `${status}/${scope}`).toBe(true);
       }
+      // Nota só de hospedagem NOVA (texto sem consumo, enviada depois da versão de 19:07): nem é preciso ler a reserva.
+      expect(extra.editorReads).toBe(0);
     });
 
     it("R1 histórico: nota de hospedagem antiga ('total') emitida com o consumo dentro bloqueia, explica e nada é enviado", async () => {
@@ -542,28 +549,39 @@ describe("NFC-e preview (live account, readable blocks)", () => {
       expect(await issue(REQUEST_B)).toMatchObject({ outcome: "issued", document: { state: "issued", environment: "production" } });
     });
 
-    it("R1 histórico: nota SÓ de hospedagem antiga que levou este consumo (pela regra antiga) também bloqueia; a prova é o valor de hoje", async () => {
+    it("R1 histórico: nota SÓ de hospedagem antiga que levou este consumo (pela regra antiga) também bloqueia; a prova é o que está gravado na nota", async () => {
       // Consumo ajustado à mão: a regra antiga o colocava dentro da nota só de hospedagem.
       state.charges = [{ ...state.charges[0], amountCents: 5000, locallyAdjusted: true }];
       lodging("issued", "lodging_only");
-      // A nota saiu por R$ 1.176,00; hoje diárias + extras somam R$ 1.126,00: ela levou os R$ 50,00 deste consumo.
-      extra.lodgingOnlyToday = 112600;
+      // A sobra da nota antiga fecha com os R$ 50,00 deste consumo: ele já está nela.
+      extra.lodgingOnlyToday = 112600; extra.oldLodgingNote = { kind: "covers", keys: [ACCOUNT] };
       expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "INCLUDED_IN_LODGING", message: expect.stringContaining("Incluído na hospedagem (nota antiga)") }]);
       expect(await code(issue())).toBe("ISSUE_BLOCKED");
-      // Nota só de hospedagem NOVA (vale exatamente diárias + extras): este consumo não está nela; vale a pendência dele.
-      extra.lodgingOnlyToday = 117600;
+      // A sobra não fecha (extra novo, desconto ou ajuste desfeito depois): bloqueia para conferência, nunca libera.
+      extra.oldLodgingNote = { kind: "check" };
+      const checked = await previewNfce(ACCOUNT);
+      expect(checked.canIssue).toBe(false);
+      expect(checked.blocks).toMatchObject([{ code: "LODGING_NOTE_CHECK", href: "/gestao/reservas/QA01",
+        message: expect.stringContaining("A nota de hospedagem antiga pode já ter levado este consumo") }]);
+      // Nota antiga que não levou este consumo: vale a pendência dele.
+      extra.oldLodgingNote = { kind: "none" };
       expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "LOCAL_ADJUSTMENT" }]);
-      // O painel da reserva já leu esse valor e o informa: nada é lido de novo.
-      extra.editorReads = 0;
-      expect((await previewNfce(ACCOUNT, { lodgingOnlyTodayCents: 112600 })).blocks).toMatchObject([{ code: "INCLUDED_IN_LODGING" }]);
+      // Nota NOVA, depois de um desconto: o valor de hoje é menor, mas o texto e a data da nota dizem que ela não levou consumo.
+      lodging("issued", "lodging_only", "42", NEW_RULE); extra.oldLodgingNote = { kind: "covers", keys: [ACCOUNT] }; extra.editorReads = 0;
+      expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "LOCAL_ADJUSTMENT" }]);
       expect(extra.editorReads).toBe(0);
-      // Sem conseguir conferir o valor de hoje, nada é liberado.
+      // O painel da reserva já conferiu e informa: nada é lido de novo.
+      lodging("issued", "lodging_only"); extra.editorReads = 0;
+      expect((await previewNfce(ACCOUNT, { oldLodgingNote: { kind: "covers", keys: [ACCOUNT] } })).blocks).toMatchObject([{ code: "INCLUDED_IN_LODGING" }]);
+      expect(extra.editorReads).toBe(0);
+      // Sem conseguir conferir, nada é liberado.
       extra.lodgingOnlyToday = null;
       expect(await code(previewNfce(ACCOUNT))).toBe("FISCAL_UNAVAILABLE");
-      // Consumo do aplicativo sem ajuste nunca entrava em nota só de hospedagem: nem precisa conferir o valor.
-      setBill(); lodging("issued", "lodging_only"); extra.editorReads = 0;
+      // Consumo do aplicativo sem ajuste com a nota antiga: também conferido (um ajuste desfeito pode tê-lo levado).
+      setBill(); extra.lodgingOnlyToday = 117600; extra.oldLodgingNote = { kind: "check" };
+      expect((await previewNfce(ACCOUNT)).blocks).toMatchObject([{ code: "LODGING_NOTE_CHECK" }]);
+      extra.oldLodgingNote = { kind: "none" };
       expect((await previewNfce(ACCOUNT)).canIssue).toBe(true);
-      expect(extra.editorReads).toBe(0);
       expect(state.docs).toEqual([]);
     });
 
@@ -675,7 +693,7 @@ describe("f) consumo lançado à mão: nota de consumo pela cobrança da reserva
     vi.stubEnv("FISCAL_NFCE_ENVIRONMENT", "production");
     extra.manualCharge = { chargeId: CHARGE, reservationExternalId: "stays-synthetic", reservationReference: "QA01", listingName: "Suíte 07",
       description: "Consumo da piscina", amountCents: 7000, status: "active", revision: 4, localItems: null };
-    extra.manualUnavailable = false; extra.productsUnavailable = false; extra.lodgingOnlyToday = null; extra.editorReads = 0;
+    extra.manualUnavailable = false; extra.productsUnavailable = false; extra.lodgingOnlyToday = null; extra.editorReads = 0; extra.oldLodgingNote = { kind: "none" };
     extra.products = [{ category: "minibar", productId: WATER, name: "Água sem gás", priceCents: 500, active: true, group: null, position: 1 },
       { category: "pool_bar", productId: SNACK, name: "Bolinho", priceCents: 6000, active: true, group: "Petiscos", position: 1 }];
   });
@@ -746,15 +764,23 @@ describe("f) consumo lançado à mão: nota de consumo pela cobrança da reserva
 
   it("R1 histórico: nota de hospedagem antiga que já levou este consumo bloqueia a nota de consumo; cancelada, libera", async () => {
     withStored();
-    const lodging = (status: string, scope: string, amount_cents: number) => { state.invoices = { available: true,
-      invoices: new Map([["stays-synthetic", { id: "inv-1", reservation_external_id: "stays-synthetic", status, scope, number: "42", revision: 3, amount_cents }]]) }; };
+    const lodging = (status: string, scope: string, amount_cents: number, record: Record<string, unknown> = { textMentionsConsumption: true, sentAt: "2026-11-29T21:00:00Z" }) => {
+      state.invoices = { available: true,
+        invoices: new Map([["stays-synthetic", { id: "inv-1", reservation_external_id: "stays-synthetic", status, scope, number: "42", revision: 3, amount_cents, ...record }]]) }; };
     lodging("issued", "total", 117000);
     expect((await previewNfce(CHARGE, manualOptions)).blocks).toMatchObject([{ code: "INCLUDED_IN_LODGING", message: expect.stringContaining("nota antiga") }]);
-    // Nota só de hospedagem antiga, que saiu por mais do que diárias + extras: levou o consumo lançado à mão.
-    lodging("issued", "lodging_only", 117000); extra.lodgingOnlyToday = 110000;
+    // Nota só de hospedagem antiga cuja sobra fecha com o consumo lançado à mão: ele está nela.
+    lodging("issued", "lodging_only", 117000); extra.lodgingOnlyToday = 110000; extra.oldLodgingNote = { kind: "covers", keys: [CHARGE] };
     expect((await previewNfce(CHARGE, manualOptions)).blocks).toMatchObject([{ code: "INCLUDED_IN_LODGING" }]);
-    // Nota só de hospedagem nova (só diárias + extras): o consumo lançado à mão tem a nota dele.
-    extra.lodgingOnlyToday = 117000;
+    // Os valores não fecham: bloqueia para conferência.
+    extra.oldLodgingNote = { kind: "check" };
+    expect((await previewNfce(CHARGE, manualOptions)).blocks).toMatchObject([{ code: "LODGING_NOTE_CHECK" }]);
+    // Nota antiga que não levou este consumo: ele tem a nota dele.
+    extra.oldLodgingNote = { kind: "none" };
+    expect((await previewNfce(CHARGE, manualOptions)).canIssue).toBe(true);
+    // Nota só de hospedagem NOVA (texto sem consumo, enviada depois da versão de 19:07): o consumo à mão tem a nota dele,
+    // qualquer que seja o valor de hoje.
+    lodging("issued", "lodging_only", 117000, { textMentionsConsumption: false, sentAt: "2026-11-30T15:00:00Z" }); extra.oldLodgingNote = { kind: "covers", keys: [CHARGE] };
     expect((await previewNfce(CHARGE, manualOptions)).canIssue).toBe(true);
     // Cancelada, a nota antiga não segura mais nada.
     lodging("cancelled", "total", 117000);

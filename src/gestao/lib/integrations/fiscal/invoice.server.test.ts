@@ -18,6 +18,8 @@ vi.mock("@supabase/supabase-js",()=>({createClient:()=>({from:(table:string)=>{
   const query={select:()=>query,eq:(key:string,value:unknown)=>{filters.set(key,value);return query;},in:()=>query,order:()=>query,limit:()=>query,
     // Leitura em lista: as notas de consumo de produção vivas da reserva (só quando há consumo importado).
     then:(resolve:(result:{data:unknown;error:unknown})=>unknown)=>{
+      // listInvoices lê a linha da nota (a mesma do maybeSingle) em lista.
+      if(table==="reservation_invoices")return Promise.resolve({data:state.row?[structuredClone(state.row)]:[],error:null}).then(resolve);
       if(table!=="nfce_documents")return Promise.resolve({data:[],error:null}).then(resolve);
       state.nfceReads+=1;
       return Promise.resolve(state.nfceError?{data:null,error:{message:"synthetic"}}:{data:state.liveNfce.map(account_id=>({account_id})),error:null}).then(resolve);
@@ -33,7 +35,7 @@ vi.mock("@supabase/supabase-js",()=>({createClient:()=>({from:(table:string)=>{
       return {data:state.row?structuredClone(state.row):null,error:null};
     }};return query;
 }})}));
-import {InvoiceAmountChangedError,authorizeInvoice,checkInvoice,getInvoiceEditor,getInvoiceXmlSource,invoiceSource,prepareInvoice} from "./invoice.server";
+import {InvoiceAmountChangedError,authorizeInvoice,checkInvoice,getInvoiceEditor,getInvoiceXmlSource,invoiceSource,listInvoices,prepareInvoice,sealFiscalPayload} from "./invoice.server";
 const recipient={document:"",name:"",email:""};
 /** Nota de consumo ligada em produção. Não muda a nota de hospedagem: o consumo fica fora dela de qualquer jeito. */
 const nfceInProduction=()=>{vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED","true");vi.stubEnv("FISCAL_NFCE_ENVIRONMENT","production");};
@@ -278,6 +280,41 @@ describe("R1: o consumo nunca entra na nota de hospedagem nova (regra única)",(
     // Cancelada, a nota antiga não segura mais nada: a próxima é só de hospedagem.
     state.row={...state.row!,status:"cancelled",amount_cents:13000};
     expect((await getInvoiceEditor("QA")).expectedCents).toBe(11000);
+  });
+  it("nota antiga se reconhece pelo texto e pela data gravados nela, nunca pelo valor de hoje nem pela última gravação da linha",async()=>{
+    nfceInProduction();
+    const MANUAL="55555555-5555-4555-8555-555555555555";
+    state.charges=[{...manualConsumption,id:MANUAL}];
+    await prepareInvoice("QA",recipient,0,"synthetic-actor");
+    // A nota guardada: texto do serviço e o XML da nota autorizada, com a data da emissão (dhProc).
+    const stored=(description:string,dhProc:string)=>sealFiscalPayload({recipient,description,competence:"2026-09-29",
+      note:{xml:`<NFSe><dhProc>${dhProc}</dhProc></NFSe>`,number:"998",key:"1".repeat(50)}},"property-synthetic:synthetic");
+    const NEW_TEXT="Serviços de hospedagem da reserva QA, incluindo extras da estadia. Hóspede: Teste";
+    const OLD_TEXT="Serviços de hospedagem da reserva QA, incluindo extras e consumo da estadia. Hóspede: Teste";
+    // Nota NOVA de 13000 (diárias + extras daquele dia), com a linha gravada há tempos: hoje diárias + extras valem 11000
+    // (entrou um desconto). O consumo lançado à mão de 2000 NÃO está nela, e a diferença aparece.
+    state.row={...state.row!,status:"issued",revision:3,amount_cents:13000,scope:"lodging_only",number:"998",updated_at:"2026-11-10T12:00:00Z",
+      sealed_payload:stored(NEW_TEXT,"2026-11-30T10:00:00-03:00")};
+    let editor=await getInvoiceEditor("QA");
+    expect(editor.invoice).toMatchObject({textMentionsConsumption:false,sentAt:"2026-11-30T10:00:00-03:00"});
+    expect(editor.oldLodgingNote).toEqual({kind:"none"});
+    expect(editor.expectedCents).toBe(11000);
+    // A lista das notas (selos) lê o mesmo, sem levar o conteúdo guardado para fora.
+    const listed=(await listInvoices(["synthetic"])).invoices.get("synthetic")!;
+    expect(listed).toMatchObject({textMentionsConsumption:false,sentAt:"2026-11-30T10:00:00-03:00"});
+    expect(listed).not.toHaveProperty("sealed_payload");
+    // Nota ANTIGA (texto com consumo) de 13000: a sobra de 2000 fecha com o consumo lançado à mão, que está nela.
+    state.row={...state.row!,sealed_payload:stored(OLD_TEXT,"2026-11-29T18:00:00-03:00")};
+    editor=await getInvoiceEditor("QA");
+    expect(editor.oldLodgingNote).toEqual({kind:"covers",keys:[MANUAL]});
+    expect(editor.expectedCents).toBe(13000);
+    // Depois entrou um extra de 500: a sobra não fecha mais. Na dúvida, conferir (nunca liberar).
+    state.total=11500;
+    expect((await getInvoiceEditor("QA")).oldLodgingNote).toEqual({kind:"check"});
+    // Texto sem consumo, mas enviada na versão de 29/11 às 17:40 (que punha consumo à mão dentro com esse texto): pode ser antiga.
+    state.total=11000;
+    state.row={...state.row!,sealed_payload:stored(NEW_TEXT,"2026-11-29T18:00:00-03:00")};
+    expect((await getInvoiceEditor("QA")).oldLodgingNote).toEqual({kind:"covers",keys:[MANUAL]});
   });
   it("as notas de consumo vivas são lidas pela chave de cada consumo (conta do aplicativo ou cobrança lançada à mão)",async()=>{
     state.charges=[{...manualConsumption,id:"44444444-4444-4444-8444-444444444444"},linked];state.liveNfce=[ACCOUNT];

@@ -3,8 +3,8 @@ import { createClient } from "@supabase/supabase-js";
 import { listUnpaidConsumptionBills } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
 import { readConsumptionBillFacts } from "./consumption-bill-facts.server";
 import {
-  consumptionAccountState, consumptionNoteKey, consumptionReasonSentence, consumptionSeparateSince, isImportedConsumption, lodgingNoteExpectedCents,
-  lodgingNoteLive, nfceMode, nfceProductionActive, nfceStartDate, type RoutingBillFacts, type RoutingCharge,
+  consumptionAccountState, consumptionNoteKey, consumptionReasonSentence, isImportedConsumption, lodgingNoteExpectedCents,
+  lodgingNoteMayCarryConsumption, nfceMode, nfceProductionActive, nfceStartDate, oldLodgingNoteCoverage, type RoutingBillFacts, type RoutingCharge,
 } from "./consumption-note-routing";
 import { lodgingInvoiceDiffers, type InvoiceSummary } from "./invoice";
 import { listInvoices } from "./invoice.server";
@@ -207,7 +207,7 @@ export async function listReservationNotes(externalIds: readonly string[], optio
   const nfceProduction = nfceProductionActive();
   const startDate = nfceStartDate();
   // Regra única: desligada ou em teste, o consumo fica pendente (com a frase própria); nunca vai para a hospedagem.
-  const routingMode = { nfceProduction, nfceMode: nfceMode(), nfceStartDate: startDate, separateSince: consumptionSeparateSince() };
+  const routingMode = { nfceProduction, nfceMode: nfceMode(), nfceStartDate: startDate };
   const mode = { environment: "production" as const, nfceProduction, testMode: nfceIssuanceEnvironment() === "homologation" };
   const notes = new Map<string, ReservationNotesSummary>();
   if (!ids.length) return { available: true, lodgingAvailable: true, consumptionAvailable: true, ...mode, notes };
@@ -228,22 +228,27 @@ export async function listReservationNotes(externalIds: readonly string[], optio
       const stayTotal = options.stayTotalCents?.get(id);
       const expected = typeof stayTotal === "number" && consumption.available
         ? lodgingNoteExpectedCents(invoice.scope, stayTotal, accounts.flatMap(([, entry]) => entry.charge ? [entry.charge] : []), liveNfceAccountIds,
-          { nfceStartDate: startDate, billFacts: consumption.billFacts ?? undefined, invoiceCents: invoice.status === "issued" ? Number(invoice.amount_cents) : null }) : undefined;
+          { nfceStartDate: startDate, billFacts: consumption.billFacts ?? undefined, invoiceCents: invoice.status === "issued" ? Number(invoice.amount_cents) : null,
+            mayCarryConsumption: lodgingNoteMayCarryConsumption(invoice) }) : undefined;
       lodging = { ...shown, status: invoice.status, amountCents: Number(invoice.amount_cents), invoiceId: invoice.id, scope: invoice.scope,
+        // Só a nota só de hospedagem que pode ser antiga (pelo texto e pela data gravados nela) aceita valores da regra antiga.
+        ...(invoice.scope === "lodging_only" ? { oldRule: lodgingNoteMayCarryConsumption(invoice) } : {}),
         ...(invoice.number ? { number: invoice.number } : {}),
         ...(expected !== undefined ? { expectedAmountCents: expected, amountMismatch: lodgingInvoiceDiffers(invoice, expected) } : {}) };
     }
     const empty = { count: 0, issuedCount: 0, pendingCount: 0, hasTestNote: false, includedInLodgingCount: 0, awaitingPaymentCount: 0 };
     let consumptionNote: ReservationNotesSummary["consumption"] = { state: "unavailable", ...empty };
     if (consumption.available) {
-      // Com o total da estadia em mãos, o valor de uma nota só de hospedagem hoje é a prova de nota antiga com
-      // consumo dentro; sem ele, vale a data da nota (consumptionSeparateSince).
+      // Nota antiga se reconhece pelo que está gravado nela (texto do serviço e data do envio), nunca pela última
+      // gravação da linha. Com o total da estadia em mãos, ainda se confere se a sobra fecha com o consumo dela.
       const stayTotalToday = options.stayTotalCents?.get(id);
-      const lodgingOnlyTodayCents = typeof stayTotalToday === "number"
-        ? lodgingNoteExpectedCents("lodging_only", stayTotalToday, accounts.flatMap(([, entry]) => entry.charge ? [entry.charge] : [])) : null;
+      const charges = accounts.flatMap(([, entry]) => entry.charge ? [entry.charge] : []);
+      const lodgingOnlyTodayCents = typeof stayTotalToday === "number" ? lodgingNoteExpectedCents("lodging_only", stayTotalToday, charges) : null;
+      const billFacts = consumption.billFacts ?? undefined;
+      const oldLodgingNote = oldLodgingNoteCoverage(invoice, charges, { billFacts, nfceStartDate: startDate, liveNfceAccountIds, lodgingOnlyTodayCents });
       const evaluated = accounts.map(([, entry]) => ({ entry, result: consumptionAccountState(
         { charge: entry.charge, documents: entry.documents, accountStatus: entry.accountStatus, hasConsumption: entry.hasConsumption },
-        { ...routingMode, lodgingInvoice: invoice, liveNfceAccountIds, billFacts: consumption.billFacts ?? undefined, lodgingOnlyTodayCents }) }));
+        { ...routingMode, lodgingInvoice: invoice, liveNfceAccountIds, billFacts, lodgingOnlyTodayCents, oldLodgingNote }) }));
       const counted = evaluated.filter(item => item.result.state !== null);
       const states = counted.map(item => item.result.state as NoteState);
       const issuedCents = counted.filter(item => item.result.state === "issued")
@@ -258,7 +263,7 @@ export async function listReservationNotes(externalIds: readonly string[], optio
         || (!consumption.unpaidAvailable && !states.length)
         // Nota só de hospedagem viva pode ser nota antiga com consumo dentro: sem o pagamento das contas não dá para
         // reconhecer o consumo que ela levou (conta antiga, conta sem forma de pagamento).
-        || (!consumption.billFacts && lodgingNoteLive(invoice) && invoice!.scope === "lodging_only"
+        || (!consumption.billFacts && lodgingNoteMayCarryConsumption(invoice)
           && counted.some(item => item.result.state === "pending" && !!item.entry.charge && isImportedConsumption(item.entry.charge)));
       const state = undecided ? "unavailable" : consumptionNoteState(states);
       // "Aguardando pagamento" já é o nome do estado: não precisa de frase. Os demais levam o motivo da pendência.

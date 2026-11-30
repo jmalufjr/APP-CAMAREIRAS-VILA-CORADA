@@ -146,6 +146,9 @@ describe("onde o consumo sai e quanto a nota de hospedagem leva", () => {
     // Nota só de hospedagem ANTIGA, que saiu levando parte do consumo pela regra antiga: também não é diferença.
     expect(lodgingDifferenceCents({ state: "issued", amountCents: 106500, scope: "lodging_only" }, 111500, split)).toBe(0);
     expect(lodgingDifferenceCents({ state: "issued", amountCents: 111500, scope: "lodging_only" }, 111500, split)).toBe(0);
+    // Nota NOVA (pelo texto e pela data gravados nela) com esse mesmo valor: é diferença, ela não levou consumo nenhum.
+    expect(lodgingDifferenceCents({ state: "issued", amountCents: 106500, scope: "lodging_only", oldRule: false }, 111500, split)).toBe(-6500);
+    expect(lodgingDifferenceCents({ state: "issued", amountCents: 106500, scope: "lodging_only", oldRule: true }, 111500, split)).toBe(0);
     // Diárias que mudaram depois da emissão: diferença.
     expect(lodgingDifferenceCents({ state: "issued", amountCents: 99000, scope: "lodging_only" }, 111500, split)).toBe(1000);
     expect(lodgingDifferenceCents({ state: "issued", amountCents: 130000, scope: "lodging_only" }, 111500, split)).toBe(-30000);
