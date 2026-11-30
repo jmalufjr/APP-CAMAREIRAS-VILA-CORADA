@@ -3,7 +3,8 @@
  * ../fiscal.module.css, ligados pelo FiscalPage. Nenhuma cor nova.
  */
 
-/* ---------- Grupo (Frigobar, Bar da piscina): faixa de título do cartão ---------- */
+/* ---------- Grupo (Frigobar, Bar da piscina): faixa de título dentro do cartão da lista, logo abaixo das abas ---------- */
+.group + .group { border-top: 1px solid var(--f-line); }
 .groupHead { display: flex; align-items: baseline; justify-content: space-between; gap: 0.4rem 1rem; flex-wrap: wrap; padding: 1rem 1.35rem 0.85rem; border-bottom: 1px solid var(--f-line-soft); }
 .groupHead h3 { margin: 0; color: var(--f-wine); font: 400 1.2rem/1.2 Georgia, "Times New Roman", serif; letter-spacing: -0.01em; }
 .groupHead span { color: var(--f-muted); font-size: 0.8rem; }

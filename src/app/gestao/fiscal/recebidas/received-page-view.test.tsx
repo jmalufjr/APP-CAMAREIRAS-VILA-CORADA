@@ -72,6 +72,11 @@ const hrefOf = (html: string, text: string) => new RegExp(`<a [^>]*href="([^"]+)
 const rows = (html: string) => [...html.matchAll(/<tr(?: [^>]*)?>((?:(?!<\/tr>).)*<td(?:(?!<\/tr>).)*)<\/tr>/g)].map(match => match[0]);
 
 describe("Notas recebidas: página", () => {
+  it("as abas são a primeira faixa dentro do cartão da lista, seguidas dos filtros (o mesmo desenho de Notas emitidas)", () => {
+    const html = render();
+    expect(html).toMatch(/<div class="[^"]*" data-padded="false"><nav class="[^"]*" data-variant="line" aria-label="Tipo de nota recebida">/);
+    expect(html.indexOf('aria-label="Tipo de nota recebida"')).toBeLessThan(html.indexOf("<form"));
+  });
   it("cabeçalho enxuto, dois blocos e nenhum menu de seções repetido", () => {
     const html = render();
     expect(html).toMatch(/<h1[^>]*>Notas recebidas<\/h1>/);

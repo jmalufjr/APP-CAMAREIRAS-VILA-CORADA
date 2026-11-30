@@ -209,24 +209,27 @@ export function ProductsBoard({ views, catalog, filter, canWrite, working, editi
       description="A tela sugere a linha pelo nome. Confira e confirme: só vale para a nota o que uma pessoa confirmou."
       actions={canWrite ? <Button variant="primary" icon="check" disabled={!exact.length || busy}
         onClick={() => onBulk(exact)}>{working === "bulk" ? "Confirmando…" : `Confirmar todos de nome igual (${exact.length})`}</Button> : null}>
-      <InstantTabs label="Situação dos produtos" active={filter}
-        items={PRODUCT_FILTERS.map(item => ({ key: item.key, label: item.label, href: filterHref(item.key), count: productFilterCount(counts, item.key) }))} />
       {feedback ? <InlineNotice tone={feedback.tone}>{feedback.text}</InlineNotice> : null}
-      {!views.length ? <Card><EmptyState title="Nenhum produto cadastrado">Os produtos do frigobar e do bar aparecem aqui assim que existirem no cadastro do sistema.</EmptyState></Card>
-        : !visible.length ? <Card><EmptyState title="Nenhum produto nesta aba" icon="check"
-            action={<ButtonLink href={filterHref("todos")}>Ver todos os produtos</ButtonLink>}>Escolha outra aba para ver os demais.</EmptyState></Card>
-        : CATEGORIES.map((category: ConsumptionCategory) => {
-          const group = visible.filter(view => view.product.category === category);
-          return group.length ? <Card padded={false} key={category}>
-            <div className={styles.groupHead}><h3>{CATEGORY_LABELS[category]}</h3><span>{plural(group.length, "produto")}</span></div>
-            <div className={styles.productTable}><DataTable caption={`Produtos: ${CATEGORY_LABELS[category]}`} columns={columns}>
-              {group.map(view => <ProductRow key={view.key} view={view} catalog={catalog} canWrite={canWrite} busy={busy} saving={working === view.key}
-                editing={editing === view.key} choice={choices[view.key] ?? ""}
-                onEdit={() => onEdit(view)} onCancel={() => onCancel(view)} onChoose={value => onChoose(view, value)}
-                onConfirm={sourceRow => onConfirm(view, sourceRow)} onRemove={() => onRemove(view)} />)}
-            </DataTable></div>
-          </Card> : null;
-        })}
+      {/* Mesmo desenho de Notas emitidas e Notas recebidas: as abas são a primeira faixa dentro do cartão da lista. */}
+      <Card padded={false}>
+        <InstantTabs label="Situação dos produtos" active={filter}
+          items={PRODUCT_FILTERS.map(item => ({ key: item.key, label: item.label, href: filterHref(item.key), count: productFilterCount(counts, item.key) }))} />
+        {!views.length ? <EmptyState title="Nenhum produto cadastrado">Os produtos do frigobar e do bar aparecem aqui assim que existirem no cadastro do sistema.</EmptyState>
+          : !visible.length ? <EmptyState title="Nenhum produto nesta aba" icon="check"
+              action={<ButtonLink href={filterHref("todos")}>Ver todos os produtos</ButtonLink>}>Escolha outra aba para ver os demais.</EmptyState>
+          : CATEGORIES.map((category: ConsumptionCategory) => {
+            const group = visible.filter(view => view.product.category === category);
+            return group.length ? <div className={styles.group} key={category}>
+              <div className={styles.groupHead}><h3>{CATEGORY_LABELS[category]}</h3><span>{plural(group.length, "produto")}</span></div>
+              <div className={styles.productTable}><DataTable caption={`Produtos: ${CATEGORY_LABELS[category]}`} columns={columns}>
+                {group.map(view => <ProductRow key={view.key} view={view} catalog={catalog} canWrite={canWrite} busy={busy} saving={working === view.key}
+                  editing={editing === view.key} choice={choices[view.key] ?? ""}
+                  onEdit={() => onEdit(view)} onCancel={() => onCancel(view)} onChoose={value => onChoose(view, value)}
+                  onConfirm={sourceRow => onConfirm(view, sourceRow)} onRemove={() => onRemove(view)} />)}
+              </DataTable></div>
+            </div> : null;
+          })}
+      </Card>
     </Section>
   </>;
 }

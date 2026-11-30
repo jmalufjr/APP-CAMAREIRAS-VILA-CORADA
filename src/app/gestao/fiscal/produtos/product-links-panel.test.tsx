@@ -117,6 +117,17 @@ describe("Produtos: resumo, aviso da contabilidade e abas", () => {
   });
 });
 
+describe("Produtos: abas dentro do cartão da lista", () => {
+  it("as abas são a primeira faixa do cartão e os grupos (Frigobar, Bar) ficam no mesmo cartão, abaixo delas", () => {
+    const html = board();
+    const card = html.indexOf('data-padded="false"><nav');
+    expect(card).toBeGreaterThan(-1);
+    expect(html.slice(card)).toMatch(/^data-padded="false"><nav class="[^"]*" data-variant="line" aria-label="Situação dos produtos"/);
+    // Um cartão só para a lista: nenhum outro cartão começa depois das abas.
+    expect(html.slice(card + 1).includes('data-padded=')).toBe(false);
+  });
+});
+
 describe("Produtos: lista agrupada e linha de cada produto", () => {
   it("agrupa em Frigobar e Bar da piscina, nessa ordem, com a contagem de cada grupo", () => {
     const html = board();

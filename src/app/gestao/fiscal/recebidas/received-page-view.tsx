@@ -118,9 +118,10 @@ export function ReceivedNotesView({ tab, period, search, filter, summary, counts
     </Section>
 
     <Section title="Lista de notas" surface="plain" id="recebidas-lista" description={current.hint}>
-      <Tabs label="Tipo de nota recebida" active={tab}
-        items={RECEIVED_TABS.map(item => ({ key: item.key, label: item.label, href: tabHref(item.key), count: counts[item.key] ?? undefined }))} />
+      {/* Mesmo desenho de Notas emitidas: as abas são a primeira faixa dentro do cartão, seguidas dos filtros. */}
       <Card padded={false}>
+        <Tabs label="Tipo de nota recebida" active={tab}
+          items={RECEIVED_TABS.map(item => ({ key: item.key, label: item.label, href: tabHref(item.key), count: counts[item.key] ?? undefined }))} />
         {archive ? (archiveReady ? <FilterBar action={gestaoPath("/fiscal/recebidas")} label="Filtrar o arquivo histórico" keep={{ aba: tab }}
           clearHref={search || period.mode === "month" || archive.model !== "all" || archive.role !== "all" ? receivedHref({ tab }) : undefined}>
           <Field label="Buscar por fornecedor" grow><input type="search" name="q" defaultValue={search} placeholder="Nome do fornecedor" /></Field>
