@@ -20,10 +20,9 @@ import {
   emissionActions, issuedInvoiceDifferenceCents, lodgingDifferenceCents, lodgingForecastCents, matchesEmissionFilter, missingSentence,
   parseEmissionFilter, parseEmissionPeriod, selectedInvoiceFailure, splitConsumption, summarizeEmission,
 } from "./emission-board";
-import { EmissionRowActions } from "./emission-row";
+import { EmissionRowActions, InvoiceForm } from "./emission-row";
 import { EMISSION_LEAD, EmissionView, type EmissionListRow } from "./emission-view";
 import styles from "./emission.module.css";
-import { InvoiceForm } from "./InvoiceForm";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -32,7 +31,7 @@ export const metadata: Metadata = { title: "Emitir notas · Vila Corada" };
 type Search = { reserva?: string; q?: string; falta?: string; periodo?: string; pagina?: string };
 const PAGE_SIZE = 25;
 
-/** Preparação e autorização da nota de hospedagem de uma reserva (o caminho que já existia, mantido). */
+/** A nota de hospedagem de uma reserva: a composição do valor, a emissão (pela confirmação compartilhada) e as consultas ao portal. */
 async function SelectedInvoice({ reference }: { reference: string }) {
   const loaded = await getInvoiceEditor(reference).then(editor => ({ editor, failure: "" }),
     (error: unknown) => ({ editor: null, failure: error instanceof Error ? error.message : "" }));
@@ -42,7 +41,7 @@ async function SelectedInvoice({ reference }: { reference: string }) {
     const view = selectedInvoiceFailure(loaded.failure);
     return <InlineNotice tone={view.tone} title={view.title}>{view.text}</InlineNotice>;
   }
-  const { current, invoice, recipient, changed } = editor;
+  const { current, invoice } = editor;
   const identity = getBoundSessionIdentity((await cookies()).getAll());
   const canWrite = await canStartFiscalSync(identity);
   const difference = invoice ? issuedInvoiceDifferenceCents({ status: invoice.status, amountCents: Number(invoice.amount_cents), scope: invoice.scope },
@@ -60,15 +59,13 @@ async function SelectedInvoice({ reference }: { reference: string }) {
       <p className={styles.hint}>Esta nota leva só a hospedagem e os extras. {current.importedConsumptionCents > 0
         ? "O consumo da reserva fica fora dela: cada conta tem a sua nota de consumo, emitida em “Emitir notas” ou na página da reserva."
         : "O consumo nunca entra nesta nota: ele sai em nota de consumo."} A comissão do canal de venda não é descontada do valor da nota.</p>
-      {invoice?.status === "draft" ? <InlineNotice tone="ok">Dados salvos. Confira abaixo e autorize somente quando estiver tudo certo.</InlineNotice> : null}
       {invoice?.status === "issued" ? <InlineNotice tone="ok" title={`Nota de hospedagem nº ${invoice.number} emitida`}>Valor da nota: {money(invoice.amount_cents)}.</InlineNotice> : null}
       {difference ? <InlineNotice tone="warn" title="A nota e a reserva têm valores diferentes">
         A nota saiu por {money(Number(invoice!.amount_cents))} e a reserva hoje vale {money(Math.abs(difference))} {difference > 0 ? "a mais" : "a menos"} do que isso.
         Se a diferença veio de um lançamento feito depois da emissão, veja com a contabilidade se a nota deve ser cancelada no portal e emitida de novo.
       </InlineNotice> : null}
       <InvoiceForm key={`${reference}:${invoice?.revision ?? 0}`} invoiceId={invoice?.id} reference={reference} revision={invoice?.revision ?? 0}
-        status={invoice?.status ?? null} recipient={recipient} changed={changed} amountCents={current.amountCents}
-        eligible={invoiceCheckoutPassed(current.reservation.checkOutDate, current.reservation.checkOutTime)}
+        status={invoice?.status ?? null} eligible={invoiceCheckoutPassed(current.reservation.checkOutDate, current.reservation.checkOutTime)}
         configured={issuanceConfigured()} canWrite={canWrite} />
     </Stack></div>
     {editor.history.length > 0 ? <Disclosure summary="Notas anteriores desta reserva">{editor.history.map((event, index) =>
@@ -81,7 +78,7 @@ export default async function FiscalIssuancePage({ searchParams }: { searchParam
   if (search.reserva) {
     const reference = /^[A-Za-z0-9_-]{1,80}$/.test(search.reserva) ? search.reserva : null;
     return <FiscalPage title="Nota de hospedagem" trail={[...FISCAL_TRAIL, { label: "Emitir notas", href: fiscalSectionHref("issue") }]}
-      lead="Confira a reserva antes de autorizar. Nenhuma nota sai sozinha."
+      lead="Confira a reserva antes de emitir. Nenhuma nota sai sozinha."
       actions={<ButtonLink href={fiscalSectionHref("issue")}>Voltar para as reservas com nota pendente</ButtonLink>}>
       {reference ? <SelectedInvoice reference={reference} /> : <InlineNotice tone="warn" title="Reserva não encontrada">Volte à lista e escolha a reserva de novo.</InlineNotice>}
     </FiscalPage>;

@@ -213,8 +213,8 @@ async function lodgingCard(reference: string, externalId: string): Promise<{ car
     if (recorded === "pending" || recorded === "rejected" || recorded === "cancelled") {
       if (!configured) blocks.push({ code: "ISSUANCE_DISABLED", message: "A emissão de notas de hospedagem ainda não foi ligada no servidor.", href: gestaoPath("/fiscal/situacao") });
       if (!eligible) blocks.push({ code: "CHECKOUT_REQUIRED", message: `${LODGING_BEFORE_CHECKOUT_DESCRIPTION}.` });
-      if (editor.changed) blocks.push({ code: "TOTAL_CHANGED", message: "Os dados da reserva mudaram depois da preparação. Salve a preparação de novo.", href: manageHref });
-      if (recorded === "rejected") blocks.push({ code: "INVOICE_REJECTED", message: "A nota de hospedagem foi recusada. Revise os dados e prepare de novo.", href: manageHref });
+      if (editor.changed) blocks.push({ code: "TOTAL_CHANGED", message: "Os dados da reserva mudaram depois da preparação. Ao emitir, a nota é conferida de novo com os valores de hoje.", href: manageHref });
+      if (recorded === "rejected") blocks.push({ code: "INVOICE_REJECTED", message: "A nota de hospedagem foi recusada. Confira os dados e emita de novo.", href: manageHref });
     }
     if (recorded === "processing") blocks.push({ code: "IN_PROGRESS", message: "A nota de hospedagem foi enviada e aguarda confirmação. Consulte o resultado; não será feito outro envio.", href: manageHref });
     const amountMismatch = lodgingInvoiceDiffers(invoice, editor.expectedCents);

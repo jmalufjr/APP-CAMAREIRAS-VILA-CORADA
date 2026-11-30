@@ -1,46 +1,68 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
-import { InvoiceForm } from "./InvoiceForm";
+import { InvoiceFormView } from "./InvoiceForm";
+import { IssueConfirmation, type IssueDialogProps } from "./emission-row-actions";
 import { invoiceFailure, invoiceRequestBody } from "./invoice-request";
 
-const base = { reference: "SYNTHETIC", revision: 1, recipient: { document: "", name: "", email: "" }, changed: false, eligible: true, configured: true, canWrite: true, amountCents: 123456 };
+/** A confirmação compartilhada, trocada por uma marca: o teste só confere que é ela que abre, com a nota certa. */
+function FakeDialog(props: IssueDialogProps) { return <div data-dialog={props.kind} data-reference={props.reference}>confirmação compartilhada</div>; }
+const base = { reference: "SYNTHETIC", revision: 1, eligible: true, configured: true, canWrite: true, Dialog: FakeDialog };
 
-describe("invoice action clarity", () => {
-  it("explains what a status check does, without offering another active issuance", () => {
-    const html = renderToStaticMarkup(<InvoiceForm {...base} status="issued" />);
+describe("a nota de hospedagem da reserva na área fiscal usa a mesma confirmação do painel da reserva", () => {
+  it("sem nota, rascunho, recusada ou cancelada: um botão 'Emitir nota', sem os campos soltos nem as duas etapas antigas", () => {
+    for (const status of [null, "draft", "rejected", "cancelled"] as const) {
+      const html = renderToStaticMarkup(<InvoiceFormView {...base} status={status} />);
+      expect(html, String(status)).toContain(">Emitir nota<");
+      for (const absent of ["<input", "Salvar preparação", "Autorizar e emitir", "Nome ou razão social", "E-mail", "não existe outra nota ativa"])
+        expect(html, `${status}: ${absent}`).not.toContain(absent);
+      expect(html).not.toMatch(/tomador|NFS-e|SEFIN|DPS|\bAPI\b/i);
+    }
+    expect(renderToStaticMarkup(<InvoiceFormView {...base} status="cancelled" />)).toContain("histórico");
+    expect(renderToStaticMarkup(<InvoiceFormView {...base} status="rejected" />)).toContain("emita de novo");
+  });
+  it("o botão abre a confirmação compartilhada (a do painel da reserva) para a nota de hospedagem desta reserva", () => {
+    // A tela monta a confirmação com a nota de hospedagem, sem conta de consumo.
+    expect(renderToStaticMarkup(<IssueConfirmation Dialog={FakeDialog} reference="SYNTHETIC" target={{ kind: "lodging" }} turn={1} onDone={() => {}} />))
+      .toContain('data-dialog="lodging" data-reference="SYNTHETIC"');
+    const source = readFileSync(path.join(__dirname, "InvoiceForm.tsx"), "utf8");
+    expect(source).toMatch(/<IssueConfirmation Dialog=\{props\.Dialog\} reference=\{props\.reference\} target=\{\{ kind: "lodging" \}\}/);
+    // A página usa a versão ligada ao NoteIssueDialog, o mesmo do painel da reserva e de "Emitir notas".
+    const wiring = readFileSync(path.join(__dirname, "emission-row.tsx"), "utf8");
+    expect(wiring).toMatch(/export function InvoiceForm[\s\S]*<InvoiceFormView \{\.\.\.props\} Dialog=\{NoteIssueDialog\} \/>/);
+    expect(readFileSync(path.join(__dirname, "page.tsx"), "utf8")).toMatch(/import \{ EmissionRowActions, InvoiceForm \} from "\.\/emission-row";/);
+  });
+  it("antes do check-out, com a emissão desligada ou sem acesso de administrador, o botão fica desligado e diz por quê", () => {
+    const disabled = (html: string) => /<button[^>]*disabled=""[^>]*>(?:<[^>]+>)*Emitir nota<\/button>/.test(html);
+    const early = renderToStaticMarkup(<InvoiceFormView {...base} status={null} eligible={false} />);
+    expect(early).toContain("depois do check-out"); expect(disabled(early)).toBe(true);
+    const off = renderToStaticMarkup(<InvoiceFormView {...base} status={null} configured={false} />);
+    expect(off).toContain("não foi ligada no servidor"); expect(disabled(off)).toBe(true);
+    const viewer = renderToStaticMarkup(<InvoiceFormView {...base} status={null} canWrite={false} />);
+    expect(viewer).toContain("exigem um administrador"); expect(disabled(viewer)).toBe(true);
+    expect(disabled(renderToStaticMarkup(<InvoiceFormView {...base} status={null} />))).toBe(false);
+  });
+});
+
+describe("consultas ao portal ficam nesta tela", () => {
+  it("nota emitida: só a consulta do cancelamento, que não cancela nem emite", () => {
+    const html = renderToStaticMarkup(<InvoiceFormView {...base} status="issued" />);
     expect(html).toContain("Verificar cancelamento no portal"); expect(html).toContain("não cancela nem emite notas");
-    expect(html).not.toContain("Atualizar situação na SEFIN"); expect(html).not.toContain("Autorizar e emitir");
+    expect(html).not.toContain(">Emitir nota<");
   });
-  it("offers explicit new preparation after cancellation, not immediate emission", () => {
-    const html = renderToStaticMarkup(<InvoiceForm {...base} status="cancelled" />);
-    expect(html).toContain("Preparar nova nota"); expect(html).toContain("histórico"); expect(html).not.toContain("Autorizar e emitir");
-  });
-  it("asks about another active note so a cancelled predecessor does not block confirmation", () => {
-    expect(renderToStaticMarkup(<InvoiceForm {...base} status="draft" />)).toContain("não existe outra nota ativa");
-  });
-});
-
-describe("texto simples na preparação da nota de hospedagem", () => {
-  it("fala em quem recebe a nota e em nota de hospedagem, sem siglas", () => {
-    const html = renderToStaticMarkup(<InvoiceForm {...base} status="draft" />);
-    expect(html).toContain("Quem recebe a nota");
-    expect(html).toContain("Autorizar e emitir a nota");
-    expect(html).not.toMatch(/tomador|NFS-e|SEFIN|DPS|\bAPI\b/i);
+  it("envio sem resposta: só a consulta do resultado, sem reenviar", () => {
+    for (const status of ["unknown", "submitting"] as const) {
+      const html = renderToStaticMarkup(<InvoiceFormView {...base} status={status} />);
+      expect(html).toContain("Consultar resultado da emissão"); expect(html).toContain("sem reenviar");
+      expect(html).not.toContain(">Emitir nota<");
+    }
   });
 });
 
-describe("confirmação com o valor que a pessoa viu", () => {
-  it("a autorização mostra o valor da nota e só fica disponível com valor conhecido", () => {
-    const html = renderToStaticMarkup(<InvoiceForm {...base} status="draft" />);
-    expect(html).toMatch(/valor da nota R\$\s1\.234,56/);
-    expect(html).toMatch(/Conferi quem recebe a nota e o valor de R\$\s1\.234,56/);
-    const unknown = renderToStaticMarkup(<InvoiceForm {...base} amountCents={null} status="draft" />);
-    expect(unknown).toContain("O valor desta nota não pôde ser conferido agora");
-    expect(unknown).toMatch(/<button[^>]*disabled=""[^>]*>Autorizar e emitir a nota<\/button>/);
-  });
-
-  const input = { invoiceId: "inv", reference: "SYNTHETIC", revision: 4, recipient: base.recipient, authorized: true, notIssuedElsewhere: true };
+describe("pedido e resposta da rota da nota de hospedagem", () => {
+  const input = { invoiceId: "inv", reference: "SYNTHETIC", revision: 4, recipient: { document: "", name: "", email: "" }, authorized: true, notIssuedElsewhere: true };
 
   it("autorizar sempre manda o valor visto; preparar e consultar não mandam", () => {
     expect(invoiceRequestBody({ ...input, action: "authorize", amountCents: 123456 })).toMatchObject({ action: "authorize", revision: 4, expectedAmountCents: 123456, authorized: true, notIssuedElsewhere: true });
