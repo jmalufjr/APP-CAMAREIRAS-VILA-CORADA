@@ -15,6 +15,9 @@ import { isValidCnpj, onlyDigits } from "./tax-id";
  */
 
 export const BRASIL_API_CNPJ_URL = "https://brasilapi.com.br/api/cnpj/v1/";
+/** Reserva: mesma base pública da Receita, mesmo formato de resposta. Usada quando a primeira recusa, cai ou demora. */
+export const MINHA_RECEITA_CNPJ_URL = "https://minhareceita.org/";
+export const CNPJ_LOOKUP_SOURCES = [BRASIL_API_CNPJ_URL, MINHA_RECEITA_CNPJ_URL] as const;
 export const CNPJ_LOOKUP_TIMEOUT_MS = 6_000;
 export const CNPJ_LOOKUP_MAX_BYTES = 256 * 1024;
 export const CNPJ_LOOKUP_CACHE_MS = 24 * 60 * 60 * 1000;
@@ -50,6 +53,8 @@ export type CnpjLookupResult =
 export type CnpjLookupOptions = {
   /** Só para teste: o fetch a usar (padrão: o global). */
   fetchImpl?: typeof fetch;
+  /** Bases a consultar, na ordem. Padrão: todas (CNPJ_LOOKUP_SOURCES); com fetchImpl injetado e sem esta opção, só a primeira. */
+  sources?: readonly string[];
   /** Só para teste: relógio do cache. */
   now?: () => number;
   timeoutMs?: number;
@@ -112,12 +117,12 @@ async function limitedText(response: Response, maxBytes: number): Promise<string
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function request(cnpj: string, options: CnpjLookupOptions): Promise<CnpjLookupResult> {
+async function requestFrom(base: string, cnpj: string, options: CnpjLookupOptions): Promise<CnpjLookupResult> {
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, options.timeoutMs ?? CNPJ_LOOKUP_TIMEOUT_MS);
   try {
-    const response = await (options.fetchImpl ?? fetch)(`${BRASIL_API_CNPJ_URL}${cnpj}`, {
+    const response = await (options.fetchImpl ?? fetch)(`${base}${cnpj}`, {
       method: "GET", headers: { Accept: "application/json" }, signal: controller.signal, redirect: "error", cache: "no-store",
     });
     // 404 = a base não conhece o CNPJ; 400 = a base não aceitou o número. Nos dois casos não há empresa a mostrar.
@@ -135,6 +140,17 @@ async function request(cnpj: string, options: CnpjLookupOptions): Promise<CnpjLo
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Tenta cada base na ordem; só passa para a próxima quando a anterior não respondeu (recusa, erro, demora). */
+async function request(cnpj: string, options: CnpjLookupOptions): Promise<CnpjLookupResult> {
+  let last: CnpjLookupResult = { state: "unavailable", reason: "network" };
+  const sources = options.sources ?? (options.fetchImpl ? [BRASIL_API_CNPJ_URL] : CNPJ_LOOKUP_SOURCES);
+  for (const base of sources) {
+    last = await requestFrom(base, cnpj, options);
+    if (last.state !== "unavailable") return last;
+  }
+  return last;
 }
 
 /**

@@ -122,21 +122,23 @@ describe("consulta de CNPJ: dígitos locais e dados públicos da empresa", () =>
 
   it("serviço fora do ar, lento ou com resposta estranha: válido, sem dados, e nada de erro cru", async () => {
     const fallback = { kind: "cnpj", valid: true, formatted: "11.222.333/0001-81", ...blank, message: "Não foi possível buscar os dados agora. Preencha o nome e siga." };
-    fetchMock.mockRejectedValueOnce(new TypeError("fetch failed: getaddrinfo ENOTFOUND brasilapi.com.br"));
+    // as duas bases (a principal e a reserva) falham do mesmo jeito em cada caso
+    fetchMock.mockRejectedValueOnce(new TypeError("fetch failed: getaddrinfo ENOTFOUND brasilapi.com.br")).mockRejectedValueOnce(new TypeError("fetch failed: getaddrinfo ENOTFOUND minhareceita.org"));
     const offline = await lookupTaxId(CNPJ);
     expect(offline).toEqual(fallback);
     expect(JSON.stringify(offline)).not.toContain("ENOTFOUND");
-    fetchMock.mockResolvedValueOnce(json({ erro: "limite de consultas" }, 429));
+    fetchMock.mockResolvedValueOnce(json({ erro: "limite de consultas" }, 429)).mockResolvedValueOnce(json({ erro: "limite de consultas" }, 429));
     expect(await lookupTaxId(CNPJ)).toEqual(fallback);
-    fetchMock.mockResolvedValueOnce(new Response("<html>manutenção</html>", { status: 200 }));
+    fetchMock.mockResolvedValueOnce(new Response("<html>manutenção</html>", { status: 200 })).mockResolvedValueOnce(new Response("<html>manutenção</html>", { status: 200 }));
     expect(await lookupTaxId(CNPJ)).toEqual(fallback);
     // demora: a resposta sai em 6 s, válida e sem dados
     vi.useFakeTimers();
-    fetchMock.mockImplementationOnce((_url, init) => new Promise<Response>((_resolve, reject) => {
+    const hang = (_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
       init?.signal?.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "AbortError")));
-    }));
+    });
+    fetchMock.mockImplementationOnce(hang).mockImplementationOnce(hang);
     const slow = lookupTaxId(CNPJ);
-    await vi.advanceTimersByTimeAsync(6_000);
+    await vi.advanceTimersByTimeAsync(12_000);
     expect(await slow).toEqual(fallback);
     vi.useRealTimers();
     // a falha não ficou guardada: na próxima, com o serviço de volta, os dados aparecem

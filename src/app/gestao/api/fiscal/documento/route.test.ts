@@ -87,7 +87,8 @@ describe("POST /gestao/api/fiscal/documento (o documento vai no corpo, nunca no 
   });
 
   it("serviço fora do ar: continua 200, válido, sem dados e sem repassar o erro", async () => {
-    fetchMock.mockRejectedValueOnce(new Error("connect ETIMEDOUT 203.0.113.7:443"));
+    // a base principal e a reserva caem do mesmo jeito
+    fetchMock.mockRejectedValueOnce(new Error("connect ETIMEDOUT 203.0.113.7:443")).mockRejectedValueOnce(new Error("connect ETIMEDOUT 203.0.113.8:443"));
     const response = await POST(post({ valor: CNPJ }));
     expect(response.status).toBe(200);
     const body = await response.json();
@@ -98,7 +99,8 @@ describe("POST /gestao/api/fiscal/documento (o documento vai no corpo, nunca no 
     expect(await (await POST(post({ valor: CNPJ }))).json()).toMatchObject({ ok: true, valid: true, name: null, source: null,
       message: "CNPJ válido, mas a empresa não foi encontrada na Receita. Preencha o nome e siga." });
     expect(await (await POST(post({ valor: "11222333000180" }))).json()).toMatchObject({ ok: true, kind: "cnpj", valid: false, message: "CNPJ inválido. Confira os números." });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // 2 (as duas bases fora do ar) + 1 ("não encontrado" na primeira encerra a busca); o CNPJ inválido nem consulta
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("pedido que não é CPF nem CNPJ, ou com reserva fora do formato: 400, sem repetir o que foi digitado", async () => {

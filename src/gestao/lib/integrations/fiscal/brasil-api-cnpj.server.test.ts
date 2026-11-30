@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import {
+  CNPJ_LOOKUP_SOURCES,
   BRASIL_API_CNPJ_URL, CNPJ_LOOKUP_CACHE_MS, CNPJ_LOOKUP_MAX_BYTES, CNPJ_LOOKUP_MISS_CACHE_MS, CNPJ_LOOKUP_TIMEOUT_MS, clearCnpjLookupCache, lookupCnpj,
 } from "./brasil-api-cnpj.server";
 
@@ -190,5 +191,28 @@ describe("consulta de CNPJ na base pública (BrasilAPI), sempre com fetch falso"
       expect(await lookupCnpj(value as string, { fetchImpl }), String(value)).toEqual({ state: "unavailable", reason: "invalid_request" });
     }
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe("base reserva de CNPJ", () => {
+  it("quando a primeira base recusa (429), consulta a segunda com o mesmo CNPJ e aproveita a resposta", async () => {
+    const cnpj = "11222333000181";
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      calls.push(String(url));
+      if (calls.length === 1) return new Response("Too Many Requests", { status: 429 });
+      return new Response(JSON.stringify({ cnpj, razao_social: "EMPRESA FICTICIA LTDA", nome_fantasia: "FICTICIA", descricao_situacao_cadastral: "ATIVA", municipio: "NATAL", uf: "RN" }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const result = await lookupCnpj(cnpj, { fetchImpl, sources: CNPJ_LOOKUP_SOURCES });
+    expect(calls).toEqual([`${CNPJ_LOOKUP_SOURCES[0]}${cnpj}`, `${CNPJ_LOOKUP_SOURCES[1]}${cnpj}`]);
+    expect(result).toMatchObject({ state: "found", company: { name: "EMPRESA FICTICIA LTDA" } });
+  });
+
+  it("'não encontrado' na primeira base é resposta definitiva: não consulta a segunda", async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string) => { calls.push(String(url)); return new Response("", { status: 404 }); }) as unknown as typeof fetch;
+    const result = await lookupCnpj("11444777000161", { fetchImpl, sources: CNPJ_LOOKUP_SOURCES });
+    expect(calls).toHaveLength(1);
+    expect(result).toEqual({ state: "not_found" });
   });
 });
