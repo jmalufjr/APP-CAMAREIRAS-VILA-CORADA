@@ -6,11 +6,11 @@ import {
   syncStaysChannelStats,
   syncStaysGuestReviews,
   syncStaysIndicators,
-  syncWorkloadIndex,
 } from "@/lib/actions/stays-sync";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { generateRecurringExpenses } from "@/lib/recurring";
 import { regenerateWorkSchedule } from "@/lib/work-schedule/generate";
+import { syncWorkloadIndex } from "@/lib/workload-sync";
 
 // Sincronização automática (Vercel Cron, ver vercel.json) do Planejamento
 // Diário, Chegadas & Saídas e Mesas do Café — as três, hoje+amanhã, na
