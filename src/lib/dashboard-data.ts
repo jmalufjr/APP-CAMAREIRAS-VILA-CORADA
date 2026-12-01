@@ -15,11 +15,11 @@ export interface RankedItem {
   quantity: number;
 }
 
-// Item mais consumido no mês corrente, com a quantidade do mês anterior ao lado.
+// Item entre os mais consumidos do período (mês corrente + meses anteriores), com a quantidade de cada mês, na mesma
+// ordem de `monthLabels.months` (o mês corrente primeiro, depois do mais recente ao mais antigo).
 export interface MonthlyRankedItem {
   name: string;
-  current: number;
-  previous: number;
+  perMonth: number[];
 }
 
 export interface ConsumptionBlock {
@@ -44,7 +44,8 @@ export interface OperationalDashboard {
     checkoutClosed: { count: number; total: number };
   };
   top: { frigobar: ConsumptionBlock; petiscos: ConsumptionBlock; drinks: ConsumptionBlock; bebidas: ConsumptionBlock };
-  monthLabels: { current: string; previous: string };
+  // months: mês corrente primeiro e depois os anteriores, do mais recente ao mais antigo (até 12 meses, desde out/2026).
+  monthLabels: { current: string; previous: string; months: string[] };
 }
 
 // Busca todas as linhas de uma consulta, página a página (o limite padrão do banco é 1000 linhas).
@@ -71,20 +72,48 @@ function add(map: Map<string, number>, name: string, qty: number) {
   map.set(name, (map.get(name) ?? 0) + qty);
 }
 
-// Os 5 mais consumidos do mês corrente (com o mês anterior ao lado) e, à parte, os 5 maiores desde o início.
-function buildBlock(allTime: Map<string, number>, cur: Map<string, number>, prev: Map<string, number>): ConsumptionBlock {
-  return {
-    monthly: topN(cur).map((i) => ({ name: i.name, current: i.quantity, previous: prev.get(i.name) ?? 0 })),
-    pie: topN(allTime),
-  };
+// Primeiro mês dos gráficos de consumo do Resumo executivo (antes disso não há registro mês a mês).
+const CONSUMPTION_CHART_START = "2026-10";
+
+// Meses dos gráficos: o corrente e os anteriores, do mais recente ao mais antigo, até 12 meses atrás (nunca antes de
+// CONSUMPTION_CHART_START).
+function consumptionMonths(month: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i <= 12; i++) {
+    const m = shiftMonth(month, -i);
+    if (m < CONSUMPTION_CHART_START && i > 0) break;
+    out.push(m);
+  }
+  return out;
+}
+
+// Os 5 mais consumidos no período mostrado (somando os meses), com a quantidade de cada mês — assim o gráfico nunca
+// fica vazio no começo do mês: o mês corrente aparece com zero e os anteriores com o que foi consumido. À parte, os 5
+// maiores desde o início (pizza).
+function buildBlock(allTime: Map<string, number>, byMonth: Map<string, Map<string, number>>, months: string[]): ConsumptionBlock {
+  const total = new Map<string, number>();
+  months.forEach((m) => byMonth.get(m)?.forEach((q, name) => add(total, name, q)));
+  const current = byMonth.get(months[0]) ?? new Map<string, number>();
+  const monthly = topN(total)
+    .map((i) => ({ name: i.name, perMonth: months.map((m) => byMonth.get(m)?.get(i.name) ?? 0) }))
+    .sort((a, b) => (current.get(b.name) ?? 0) - (current.get(a.name) ?? 0) || (total.get(b.name) ?? 0) - (total.get(a.name) ?? 0));
+  return { monthly, pie: topN(allTime) };
+}
+
+function addMonth(byMonth: Map<string, Map<string, number>>, month: string, name: string, qty: number) {
+  const m = byMonth.get(month) ?? new Map<string, number>();
+  add(m, name, qty);
+  byMonth.set(month, m);
 }
 
 // Consumo: frigobar (desde o início pelo total de cada conta; por mês pelo registro de lançamentos) e bar da
 // piscina por categoria (comandas não canceladas, pelo dia em que a comanda foi lançada).
-async function getTopConsumption(month: string, prevMonth: string): Promise<OperationalDashboard["top"]> {
+async function getTopConsumption(months: string[]): Promise<OperationalDashboard["top"]> {
   const supabase = await createClient();
+  const month = months[0];
+  const oldest = months[months.length - 1];
   const nextMonth = shiftMonth(month, 1);
-  const fromIso = startOfDayBrasiliaUtc(`${prevMonth}-01`);
+  const fromIso = startOfDayBrasiliaUtc(`${oldest}-01`);
   const toIso = startOfDayBrasiliaUtc(`${nextMonth}-01`);
 
   type MiniRow = { quantity: number; minibar_items: { name: string } | null };
@@ -99,14 +128,13 @@ async function getTopConsumption(month: string, prevMonth: string): Promise<Oper
     supabase
       .from("minibar_launches")
       .select("delta, launched_on, minibar_items(name)")
-      .gte("launched_on", `${prevMonth}-01`)
+      .gte("launched_on", `${oldest}-01`)
       .lt("launched_on", `${nextMonth}-01`)
       .order("id")
       .range(from, to)
   );
-  const frigCur = new Map<string, number>();
-  const frigPrev = new Map<string, number>();
-  launches.forEach((r) => add(r.launched_on.slice(0, 7) === month ? frigCur : frigPrev, r.minibar_items?.name ?? "—", r.delta));
+  const frigByMonth = new Map<string, Map<string, number>>();
+  launches.forEach((r) => addMonth(frigByMonth, r.launched_on.slice(0, 7), r.minibar_items?.name ?? "—", r.delta));
 
   type BarRow = {
     quantity: number;
@@ -122,9 +150,9 @@ async function getTopConsumption(month: string, prevMonth: string): Promise<Oper
       .range(from, to)
   );
   const cats = {
-    petiscos: { all: new Map<string, number>(), cur: new Map<string, number>(), prev: new Map<string, number>() },
-    drinks: { all: new Map<string, number>(), cur: new Map<string, number>(), prev: new Map<string, number>() },
-    bebidas: { all: new Map<string, number>(), cur: new Map<string, number>(), prev: new Map<string, number>() },
+    petiscos: { all: new Map<string, number>(), byMonth: new Map<string, Map<string, number>>() },
+    drinks: { all: new Map<string, number>(), byMonth: new Map<string, Map<string, number>>() },
+    bebidas: { all: new Map<string, number>(), byMonth: new Map<string, Map<string, number>>() },
   };
   bar.forEach((r) => {
     const item = r.poolbar_items;
@@ -132,18 +160,14 @@ async function getTopConsumption(month: string, prevMonth: string): Promise<Oper
     const c = item.category === "Petiscos" ? cats.petiscos : item.category === "Drinks" ? cats.drinks : cats.bebidas;
     add(c.all, item.name, r.quantity);
     const created = r.bar_comandas.created_at;
-    if (created >= fromIso && created < toIso) {
-      const m = dateKeyInBrazil(created).slice(0, 7);
-      if (m === month) add(c.cur, item.name, r.quantity);
-      else if (m === prevMonth) add(c.prev, item.name, r.quantity);
-    }
+    if (created >= fromIso && created < toIso) addMonth(c.byMonth, dateKeyInBrazil(created).slice(0, 7), item.name, r.quantity);
   });
 
   return {
-    frigobar: buildBlock(frigAll, frigCur, frigPrev),
-    petiscos: buildBlock(cats.petiscos.all, cats.petiscos.cur, cats.petiscos.prev),
-    drinks: buildBlock(cats.drinks.all, cats.drinks.cur, cats.drinks.prev),
-    bebidas: buildBlock(cats.bebidas.all, cats.bebidas.cur, cats.bebidas.prev),
+    frigobar: buildBlock(frigAll, frigByMonth, months),
+    petiscos: buildBlock(cats.petiscos.all, cats.petiscos.byMonth, months),
+    drinks: buildBlock(cats.drinks.all, cats.drinks.byMonth, months),
+    bebidas: buildBlock(cats.bebidas.all, cats.bebidas.byMonth, months),
   };
 }
 
@@ -179,7 +203,7 @@ export async function getOperationalDashboard(): Promise<OperationalDashboard> {
     supabase.from("daily_breakfast_room_assignments").select("date, table_id, guest_count").in("date", [today, tomorrow]),
     getAvailableSuites(supabase),
     getRoomBillsOverview(),
-    getTopConsumption(month, prevMonth),
+    getTopConsumption(consumptionMonths(month)),
   ]);
 
   type TaskRow = DailyRoomTask & { rooms: { number: string } | null; chooser: { name: string } | null; extra_cleaning: boolean };
@@ -227,7 +251,7 @@ export async function getOperationalDashboard(): Promise<OperationalDashboard> {
       checkoutClosed: sum(former.filter((b) => b.status === "fechada")),
     },
     top,
-    monthLabels: { current: month, previous: prevMonth },
+    monthLabels: { current: month, previous: prevMonth, months: consumptionMonths(month) },
   };
 }
 

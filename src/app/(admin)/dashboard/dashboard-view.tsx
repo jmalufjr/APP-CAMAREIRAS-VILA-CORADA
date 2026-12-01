@@ -145,36 +145,38 @@ function monthName(ym: string) {
   return `${names[Number(m) - 1]}/${y.slice(2)}`;
 }
 
-// Cinco mais consumidos do mês corrente: uma barra para o mês corrente e outra (mais clara) para o anterior.
-function MonthlyRankList({ title, items, current, previous, accent }: { title: string; items: MonthlyRankedItem[]; current: string; previous: string; accent: Accent }) {
-  const max = Math.max(1, ...items.flatMap((i) => [i.current, i.previous]));
+// Cinco mais consumidos no período: para cada item, a barra do mês corrente (em destaque, mesmo que zero) e, abaixo,
+// uma barra por mês anterior, do mais recente ao mais antigo.
+function MonthlyRankList({ title, items, months, accent }: { title: string; items: MonthlyRankedItem[]; months: string[]; accent: Accent }) {
+  const max = Math.max(1, ...items.flatMap((i) => i.perMonth));
+  const oldest = months[months.length - 1];
   return (
     <Panel fill title={title} href="/frigobar" accent={accent}>
       {items.length === 0 ? (
-        <p className="text-base text-muted-foreground">Sem consumo registrado em {monthName(current)}.</p>
+        <p className="text-base text-muted-foreground">
+          Sem consumo registrado de {monthName(oldest)} a {monthName(months[0])}.
+        </p>
       ) : (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           {items.map((i, idx) => (
-            <div key={i.name} className="space-y-0.5">
-              <div className="flex items-baseline justify-between gap-2 text-base">
-                <span className="min-w-0 truncate">
-                  <span className="text-muted-foreground">{idx + 1}.</span> {i.name}
-                </span>
-                <span className="shrink-0 tabular-nums text-muted-foreground">
-                  <span className="font-semibold text-foreground">{i.current}</span> · ant. {i.previous}
-                </span>
-              </div>
-              <div className="h-1.5 rounded-full bg-muted">
-                <div className="h-1.5 rounded-full bg-[var(--chart-1)] dark:bg-[#E8B85C]" style={{ width: `${(i.current / max) * 100}%` }} />
-              </div>
-              <div className="h-1.5 rounded-full bg-muted">
-                <div className="h-1.5 rounded-full bg-muted-foreground/50" style={{ width: `${(i.previous / max) * 100}%` }} />
-              </div>
+            <div key={i.name} className="space-y-1">
+              <p className="min-w-0 truncate text-base">
+                <span className="text-muted-foreground">{idx + 1}.</span> {i.name}
+              </p>
+              {months.map((m, mi) => (
+                <div key={m} className="flex items-center gap-2 text-sm">
+                  <span className={`w-12 shrink-0 tabular-nums ${mi === 0 ? "font-semibold" : "text-muted-foreground"}`}>{monthName(m)}</span>
+                  <div className="h-2 min-w-0 flex-1 rounded-full bg-muted">
+                    <div
+                      className={`h-2 rounded-full ${mi === 0 ? "bg-[var(--chart-1)] dark:bg-[#E8B85C]" : "bg-muted-foreground/50"}`}
+                      style={{ width: `${(i.perMonth[mi] / max) * 100}%` }}
+                    />
+                  </div>
+                  <span className={`w-8 shrink-0 text-right tabular-nums ${mi === 0 ? "font-semibold" : "text-muted-foreground"}`}>{i.perMonth[mi]}</span>
+                </div>
+              ))}
             </div>
           ))}
-          <p className="text-sm text-muted-foreground">
-            Barra de cima: {monthName(current)} · barra de baixo: {monthName(previous)}.
-          </p>
         </div>
       )}
     </Panel>
@@ -401,11 +403,11 @@ function OperationalView({ d }: { d: OperationalDashboard }) {
 
       <div>
         <p className="mb-2 text-base font-medium text-muted-foreground">
-          Mais consumidos no mês corrente ({monthName(d.monthLabels.current)}), com o mês anterior ao lado
+          Mais consumidos: mês corrente ({monthName(d.monthLabels.current)}) e, abaixo, os meses anteriores, do mais recente ao mais antigo
         </p>
-        <div className="grid auto-rows-fr gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 sm:auto-rows-fr sm:grid-cols-2 lg:grid-cols-4">
           {CONSUMPTION_GROUPS(d).map(([title, block, accent]) => (
-            <MonthlyRankList key={title} title={title} items={block.monthly} current={d.monthLabels.current} previous={d.monthLabels.previous} accent={accent} />
+            <MonthlyRankList key={title} title={title} items={block.monthly} months={d.monthLabels.months} accent={accent} />
           ))}
           {CONSUMPTION_GROUPS(d).map(([title, block, accent]) => (
             <TopPie key={title} title={`${title} · desde o início`} items={block.pie} accent={accent} />

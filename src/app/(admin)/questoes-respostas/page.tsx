@@ -520,9 +520,10 @@ export default function QuestoesRespostasPage() {
                     as chegadas (suíte, primeiro nome do hóspede e horário previsto) e as saídas (suíte e primeiro nome) de
                     hoje; as mesas e os hóspedes do café de hoje e de amanhã; as suítes vagas, limpas e sujas; a
                     manutenção; as contas em aberto, as contas de quem já saiu e ainda está em aberto e as contas de quem
-                    já saiu e está fechada, aguardando pagamento. Por fim, os 5 itens mais consumidos no mês corrente em
-                    cada grupo (frigobar, petiscos, drinks e outras bebidas), com uma barra do mês corrente e outra do
-                    mês anterior, e abaixo uma pizza com a participação dos 5 mais consumidos desde o início (somando
+                    já saiu e está fechada, aguardando pagamento. Por fim, os 5 itens mais consumidos em
+                    cada grupo (frigobar, petiscos, drinks e outras bebidas), somando o mês corrente e os meses anteriores
+                    (até 12 meses, desde out/2026): para cada item, a barra do mês corrente em destaque (mesmo que ainda
+                    esteja em zero, como no dia 1º) e, abaixo, uma barra por mês anterior, do mais recente ao mais antigo; e abaixo uma pizza com a participação dos 5 mais consumidos desde o início (somando
                     100% entre eles). O consumo de frigobar por mês vem do registro de lançamentos, que só existe desde nov/2026.
                   </>,
                   <>
