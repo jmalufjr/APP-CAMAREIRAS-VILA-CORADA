@@ -245,13 +245,100 @@ function CONSUMPTION_GROUPS(d: OperationalDashboard): [string, ConsumptionBlock,
   ];
 }
 
+const fmt1 = (n: number | null) => (n === null ? "—" : n.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
+
+// Índice de carga de trabalho diário (índice 4): para cada dia da semana, a média do mês corrente, do mesmo mês do ano
+// anterior e dos 12 meses anteriores.
+function WorkloadDailyCard({ w, className }: { w: OperationalDashboard["workload"]; className?: string }) {
+  const max = Math.max(1, ...w.weekday.flatMap((d) => [d.current ?? 0, d.sameMonthLastYear ?? 0, d.last12 ?? 0]));
+  const series = [
+    { key: "current" as const, label: `${monthName(w.month)} (mês corrente)`, bar: "bg-[var(--chart-1)] dark:bg-[#E8B85C]", strong: true },
+    { key: "sameMonthLastYear" as const, label: `${monthName(w.lastYearMonth)} (mesmo mês do ano anterior)`, bar: "bg-sky-600/70 dark:bg-sky-400/70", strong: false },
+    { key: "last12" as const, label: "média dos 12 meses anteriores", bar: "bg-muted-foreground/50", strong: false },
+  ];
+  return (
+    <Panel title="Índice de carga de trabalho diário das camareiras" accent="teal" className={className}>
+      {!w.hasData ? (
+        <p className="text-base text-muted-foreground">Ainda sem dados: rode a Sincronização para calcular o índice.</p>
+      ) : (
+        <div className="space-y-3">
+          <ul className="space-y-0.5 text-sm text-muted-foreground">
+            {series.map((x) => (
+              <li key={x.key} className="flex items-center gap-2">
+                <span className={`inline-block h-2 w-4 shrink-0 rounded-full ${x.bar}`} /> {x.label}
+              </li>
+            ))}
+          </ul>
+          {w.weekday.map((d) => (
+            <div key={d.label} className="space-y-1">
+              <p className="text-base font-medium">{d.label}</p>
+              {series.map((x) => {
+                const v = d[x.key];
+                return (
+                  <div key={x.key} className="flex items-center gap-2 text-sm">
+                    <div className="h-2 min-w-0 flex-1 rounded-full bg-muted">
+                      <div className={`h-2 rounded-full ${x.bar}`} style={{ width: `${((v ?? 0) / max) * 100}%` }} />
+                    </div>
+                    <span className={`w-9 shrink-0 text-right tabular-nums ${x.strong ? "font-semibold" : "text-muted-foreground"}`}>{fmt1(v)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+          <p className="text-sm text-muted-foreground">
+            Média por dia. Pesos: saída com chegada 1,2 · somente saída 1 · troca 0,75 · arrumação 0,5 · somente chegada 0,3 ·
+            hóspede no café 0,1. O mês corrente inclui os dias à frente com as reservas já feitas.
+            {w.suitesLastYear !== w.suitesNow && ` Em ${monthName(w.lastYearMonth)} a pousada tinha ${w.suitesLastYear} suítes (hoje ${w.suitesNow}).`}
+          </p>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+// Índice de carga de trabalho mensal (índice 4): soma dos índices diários de cada mês, do corrente aos 12 anteriores.
+function WorkloadMonthlyCard({ w, className }: { w: OperationalDashboard["workload"]; className?: string }) {
+  const max = Math.max(1, ...w.monthly.map((m) => m.total));
+  return (
+    <Panel title="Índice de carga de trabalho mensal das camareiras" accent="teal" className={className}>
+      {!w.hasData ? (
+        <p className="text-base text-muted-foreground">Ainda sem dados: rode a Sincronização para calcular o índice.</p>
+      ) : (
+        <div className="space-y-1.5">
+          {w.monthly.map((m, i) => (
+            <div key={m.month} className="flex items-center gap-2 text-sm">
+              <span className={`w-12 shrink-0 tabular-nums ${i === 0 ? "font-semibold" : "text-muted-foreground"}`}>{monthName(m.month)}</span>
+              <div className="h-2.5 min-w-0 flex-1 rounded-full bg-muted">
+                <div
+                  className={`h-2.5 rounded-full ${i === 0 ? "bg-[var(--chart-1)] dark:bg-[#E8B85C]" : "bg-muted-foreground/50"}`}
+                  style={{ width: `${(m.total / max) * 100}%` }}
+                />
+              </div>
+              <span className={`w-12 shrink-0 text-right tabular-nums ${i === 0 ? "font-semibold" : "text-muted-foreground"}`}>
+                {m.days > 0 ? Math.round(m.total).toLocaleString("pt-BR") : "—"}
+              </span>
+            </div>
+          ))}
+          <p className="pt-1 text-sm text-muted-foreground">
+            Soma do índice de todos os dias do mês. O mês corrente ({monthName(w.month)}) usa as reservas já feitas.
+            {w.monthly
+              .map((m, i, arr) => (i > 0 && arr[i - 1].suites !== m.suites ? ` A pousada passou de ${m.suites} para ${arr[i - 1].suites} suítes em ${monthName(arr[i - 1].month)}.` : ""))
+              .join("")}
+          </p>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 function OperationalView({ d }: { d: OperationalDashboard }) {
   const bk = d.breakfast;
   return (
     <div className="space-y-4">
-      <div className="grid items-stretch gap-3 lg:grid-cols-3">
-        <div className="flex flex-col gap-3">
-        <Panel fill title="Suítes de hoje" href="/dashboard/servicos-suites" accent="amber">
+      {/* Celular: um card embaixo do outro, na ordem de "order-N". Computador: 3 colunas. */}
+      <div className="flex flex-col gap-3 lg:grid lg:grid-cols-3 lg:items-stretch">
+        <div className="contents lg:flex lg:flex-col lg:gap-3">
+        <Panel fill title="Suítes de hoje" href="/dashboard/servicos-suites" accent="amber" className="order-1 lg:order-none">
           {d.todaySuites.length === 0 ? (
             <p className="text-base text-muted-foreground">Nenhuma suíte planejada para hoje.</p>
           ) : (
@@ -276,9 +363,10 @@ function OperationalView({ d }: { d: OperationalDashboard }) {
             Ver todos os serviços
           </span>
         </Panel>
+        <WorkloadDailyCard w={d.workload} className="order-5 lg:order-none" />
         </div>
-        <div className="flex flex-col gap-3">
-        <Panel title="Chegadas e saídas de hoje" href="/chegadas-saidas/gerenciar" accent="blue">
+        <div className="contents lg:flex lg:flex-col lg:gap-3">
+        <Panel title="Chegadas e saídas de hoje" href="/chegadas-saidas/gerenciar" accent="blue" className="order-2 lg:order-none">
           <div className="space-y-3 text-base">
             <div>
               <p className="mb-1 flex items-center gap-1.5 font-medium">
@@ -318,7 +406,8 @@ function OperationalView({ d }: { d: OperationalDashboard }) {
             </span>
           </div>
         </Panel>
-        <Panel fill title="Contas de consumo" href="/frigobar" accent="violet">
+        <WorkloadMonthlyCard w={d.workload} className="order-6 lg:order-none" />
+        <Panel fill title="Contas de consumo" href="/frigobar" accent="violet" className="order-8 lg:order-none">
           <ul className="divide-y divide-border">
             {(
               [
@@ -338,8 +427,8 @@ function OperationalView({ d }: { d: OperationalDashboard }) {
           </ul>
         </Panel>
         </div>
-        <div className="flex flex-col gap-3">
-        <Panel title="Mesas do café da manhã" href="/mesas/gerenciar" accent="orange">
+        <div className="contents lg:flex lg:flex-col lg:gap-3">
+        <Panel title="Mesas do café da manhã" href="/mesas/gerenciar" accent="orange" className="order-3 lg:order-none">
           <div className="space-y-3 text-base">
             {(
               [
@@ -361,7 +450,7 @@ function OperationalView({ d }: { d: OperationalDashboard }) {
             </span>
           </div>
         </Panel>
-        <Panel title="Suítes vagas, disponíveis para alugar" href="/dashboard/suites-disponiveis" accent="emerald">
+        <Panel title="Suítes vagas, disponíveis para alugar" href="/dashboard/suites-disponiveis" accent="emerald" className="order-4 lg:order-none">
           <div className="space-y-3">
             <div>
               <p className="mb-1 flex items-center gap-1.5 text-base font-medium">
@@ -378,7 +467,7 @@ function OperationalView({ d }: { d: OperationalDashboard }) {
             </span>
           </div>
         </Panel>
-        <Panel fill title="Manutenção" href="/ocorrencias" accent="rose">
+        <Panel fill title="Manutenção" href="/ocorrencias" accent="rose" className="order-7 lg:order-none">
           <div className="space-y-2 text-base">
             <div className="flex items-baseline justify-between">
               <span className="text-muted-foreground">Ocorrências hoje</span>

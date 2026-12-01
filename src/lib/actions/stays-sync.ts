@@ -7,6 +7,7 @@ import {
   getStaysClientName,
   getStaysListingCalendar,
   getStaysReservationsForStats,
+  type StaysStatsReservationRaw,
   getStaysGuestReviews,
   getStaysIndicatorData,
   type StaysReservationRaw,
@@ -45,6 +46,7 @@ import {
 } from "@/lib/extra-cleaning";
 import { revalidatePath } from "next/cache";
 import { regenerateWorkSchedule } from "@/lib/work-schedule/generate";
+import { countWorkload, shiftMonthKey } from "@/lib/workload-index";
 
 // Existe algum lançamento de verdade (frigobar ou bar) numa conta? Usado
 // só pra decidir se uma conta órfã (ver abaixo) pode ser apagada sozinha
@@ -1037,7 +1039,7 @@ export async function syncStaysAll(options?: SyncOptions) {
   const denied = await requireRole(options?.force ? ["admin"] : ["admin", "gerente_operacional"]);
   if (denied) {
     const e = { error: denied.error };
-    return { planning: e, arrivalsDepartures: e, breakfastTables: e, channelStats: e, guestReviews: e, indicators: e, workSchedule: e };
+    return { planning: e, arrivalsDepartures: e, breakfastTables: e, channelStats: e, guestReviews: e, indicators: e, workSchedule: e, workload: e };
   }
   const planning = await syncStaysPlanning(options);
   const arrivalsDepartures = await syncStaysArrivalsDepartures(options);
@@ -1047,9 +1049,11 @@ export async function syncStaysAll(options?: SyncOptions) {
   const indicators = await syncStaysIndicators();
   // Escala de Trabalho: a Parcial preserva as edições do admin/gerente; a Total recalcula tudo de hoje em diante.
   const workSchedule = await regenerateWorkSchedule({ force: options?.force ?? false });
+  const workload = await syncWorkloadIndex();
+  revalidatePath("/dashboard");
   revalidatePath("/operacional/escala");
   revalidatePath("/escala");
-  return { planning, arrivalsDepartures, breakfastTables, channelStats, guestReviews, indicators, workSchedule };
+  return { planning, arrivalsDepartures, breakfastTables, channelStats, guestReviews, indicators, workSchedule, workload };
 }
 
 // Ticket médio de canais de venda (tela "Ticket médio de canais de venda"): busca na
@@ -1269,5 +1273,44 @@ export async function syncStaysIndicators(options?: { full?: boolean }) {
     return { success: true, months: months.length, full };
   } catch (e) {
     return { error: e instanceof Error ? e.message : "Erro ao sincronizar os indicadores." };
+  }
+}
+
+// Índice de carga de trabalho das camareiras (Resumo executivo): grava, para cada dia, quantos serviços de cada tipo
+// as suítes tiveram (mesma regra do Planejamento Diário) e quantos hóspedes tomaram café, de 12 meses antes do início
+// do mês corrente até o fim do mês corrente (os dias à frente usam as reservas já feitas). Na primeira vez refaz o
+// período inteiro; nas seguintes, só do começo do mês anterior em diante (os dias mais antigos não mudam). Roda no cron
+// diário e nas duas sincronizações.
+export async function syncWorkloadIndex(): Promise<{ success: true; days: number } | { error: string }> {
+  try {
+    const supabase = createAdminClient();
+    const month = todayKey().slice(0, 7);
+    const start = `${shiftMonthKey(month, -12)}-01`;
+    const [y, m] = month.split("-").map(Number);
+    const end = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+    const { data: first } = await supabase.from("workload_index_daily").select("date").gte("date", start).order("date").limit(1);
+    const from = first?.[0]?.date === start ? `${shiftMonthKey(month, -1)}-01` : start;
+
+    const reservations = new Map<string, StaysStatsReservationRaw>();
+    for (let w = addDaysKey(from, -1); w <= end; ) {
+      const wEnd = addDaysKey(w, 180) < end ? addDaysKey(w, 180) : end;
+      (await getStaysReservationsForStats(w, wEnd)).forEach((r) => {
+        if (r.type === "booked" || r.type === "contract") reservations.set(r._id, r);
+      });
+      w = addDaysKey(wEnd, 1);
+      await new Promise((r) => setTimeout(r, 300)); // a Stays limita chamadas seguidas
+    }
+
+    const dates: string[] = [];
+    for (let d = from; d <= end; d = addDaysKey(d, 1)) dates.push(d);
+    const counts = countWorkload([...reservations.values()], dates);
+    const rows = dates.map((date) => ({ date, ...counts.get(date)!, updated_at: new Date().toISOString() }));
+    for (let i = 0; i < rows.length; i += 200) {
+      const { error } = await supabase.from("workload_index_daily").upsert(rows.slice(i, i + 200), { onConflict: "date" });
+      if (error) return { error: error.message };
+    }
+    return { success: true, days: rows.length };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Erro ao calcular o índice de carga de trabalho." };
   }
 }

@@ -9,6 +9,8 @@ import { loadIndicators } from "@/lib/indicators-load";
 import { channelAverage, type ItemAverage } from "@/lib/stays/reviews";
 import { taskTypeLabel } from "@/lib/task-type";
 import { taskStatusLabel, type ChecklistType, type DailyRoomTask } from "@/lib/types";
+import { monthlyTotals, shiftMonthKey, weekdayAverages, workloadValue, type MonthlyWorkload, type WeekdayWorkload, type WorkloadCounts } from "@/lib/workload-index";
+import { suitesInMonth } from "@/lib/stays/indicators";
 
 export interface RankedItem {
   name: string;
@@ -44,6 +46,16 @@ export interface OperationalDashboard {
     checkoutClosed: { count: number; total: number };
   };
   top: { frigobar: ConsumptionBlock; petiscos: ConsumptionBlock; drinks: ConsumptionBlock; bebidas: ConsumptionBlock };
+  // Índice de carga de trabalho das camareiras (índice 4): médias por dia da semana e soma de cada mês.
+  workload: {
+    hasData: boolean;
+    month: string;
+    lastYearMonth: string;
+    weekday: WeekdayWorkload[];
+    monthly: (MonthlyWorkload & { suites: number })[];
+    suitesNow: number;
+    suitesLastYear: number;
+  };
   // months: mês corrente primeiro e depois os anteriores, do mais recente ao mais antigo (até 12 meses, desde out/2026).
   monthLabels: { current: string; previous: string; months: string[] };
 }
@@ -191,6 +203,7 @@ export async function getOperationalDashboard(): Promise<OperationalDashboard> {
     suites,
     bills,
     top,
+    workload,
   ] = await Promise.all([
     supabase.from("daily_room_tasks").select("*, rooms(number), chooser:profiles!daily_room_tasks_assigned_to_fkey(name)").eq("date", today),
     supabase
@@ -204,6 +217,7 @@ export async function getOperationalDashboard(): Promise<OperationalDashboard> {
     getAvailableSuites(supabase),
     getRoomBillsOverview(),
     getTopConsumption(consumptionMonths(month)),
+    getWorkload(month),
   ]);
 
   type TaskRow = DailyRoomTask & { rooms: { number: string } | null; chooser: { name: string } | null; extra_cleaning: boolean };
@@ -251,7 +265,34 @@ export async function getOperationalDashboard(): Promise<OperationalDashboard> {
       checkoutClosed: sum(former.filter((b) => b.status === "fechada")),
     },
     top,
+    workload,
     monthLabels: { current: month, previous: prevMonth, months: consumptionMonths(month) },
+  };
+}
+
+// Índice de carga de trabalho das camareiras: contagens diárias gravadas pela sincronização (workload_index_daily),
+// de 12 meses antes do mês corrente até o fim dele.
+async function getWorkload(month: string): Promise<OperationalDashboard["workload"]> {
+  const supabase = await createClient();
+  const start = `${shiftMonthKey(month, -12)}-01`;
+  const rows = await fetchAll<WorkloadCounts & { date: string }>((from, to) =>
+    supabase
+      .from("workload_index_daily")
+      .select("date, preparacao, somente_saida, somente_chegada, troca, arrumacao, breakfast_guests")
+      .gte("date", start)
+      .order("date")
+      .range(from, to)
+  );
+  const values = new Map(rows.map((r) => [r.date, workloadValue(r)]));
+  const lastYearMonth = shiftMonthKey(month, -12);
+  return {
+    hasData: rows.length > 0,
+    month,
+    lastYearMonth,
+    weekday: weekdayAverages(values, month),
+    monthly: monthlyTotals(values, month).map((m) => ({ ...m, suites: suitesInMonth(m.month) })),
+    suitesNow: suitesInMonth(month),
+    suitesLastYear: suitesInMonth(lastYearMonth),
   };
 }
 
