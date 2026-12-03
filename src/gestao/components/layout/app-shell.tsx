@@ -16,7 +16,7 @@ const shellStyle: CSSProperties = { display: "block", minHeight: 0 };
 // Telas que ja usam as cores do site principal (claro, escuro bordo e escuro azul, conforme o seletor de tema do menu).
 // As cores vem de src/gestao/styles/gestao-tema.css (gerado por scripts/tema-gestao/gerar.mjs); as demais telas
 // continuam com a paleta antiga da area ate entrarem nesta lista.
-const TELAS_COM_TEMA_DO_SITE = ["/reservas"];
+const TELAS_COM_TEMA_DO_SITE = ["/reservas", "/recepcao"];
 
 function usaTemaDoSite(pathname: string): boolean {
   return TELAS_COM_TEMA_DO_SITE.some((tela) => {

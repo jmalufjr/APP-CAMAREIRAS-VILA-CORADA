@@ -126,7 +126,10 @@ export function papelDaPropriedade(prop) {
 // suítes). Num botão, o vinho vira o claro do site no escuro (--primary do escuro); numa faixa isso daria um bloco
 // claro enorme na tela, então ela vira o tom mais fundo da barra lateral do site e o texto dela continua claro.
 // Por arquivo, para um .hero de outra tela não virar faixa sem querer.
-const FAIXAS = { "reservation-map.module.css": /\.(hero|kicker|unitHeading)\b/ };
+const FAIXAS = {
+  "reservation-map.module.css": /\.(hero|kicker|unitHeading)\b/,
+  "reception.module.css": /\.(dayboard|dayboardTop|metrics|occupancy|occupancyTrack)\b/, // painel do dia da Recepção
+};
 const PAPEL_DA_FAIXA = { bg: "fb", fg: "ff", bd: "fd" };
 
 /** A regra é de uma faixa? Todos os seletores da lista precisam ser da faixa. */
@@ -329,7 +332,12 @@ function traduzirFaixa(cor, chave, papel, tema) {
   const o = paraOklch(cor);
   const fam = familia(o, chave);
   if (fam === "ouro" || OURO_BASE.has(chave.slice(0, 6))) return { ...lerCor(OURO_ESCURO), a: cor.a };
-  if (o.L < 0.6) return papel === "fb" ? { ...lerCor(t.faixa), a: cor.a } : deOklch(0.94, 0.012, t.matiz, cor.a);
+  if (o.L < 0.6 && papel === "fb") {
+    // fundo escuro da faixa: tom da barra lateral; degradês mantêm a diferença de claridade entre as paradas
+    const f = paraOklch(lerCor(t.faixa));
+    return deOklch(f.L + clamp((o.L - 0.32) * 0.6, -0.06, 0.06), f.C, f.H, cor.a);
+  }
+  if (o.L < 0.6) return deOklch(0.94, 0.012, t.matiz, cor.a);
   if (fam === "neutra" || fam === "vinho") return deOklch(Math.max(o.L, 0.86), Math.min(o.C, 0.03), t.matiz, cor.a);
   return cor;
 }
