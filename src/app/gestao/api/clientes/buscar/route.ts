@@ -16,7 +16,7 @@ export async function POST(request: NextRequest) {
   if (!body || (body.busca !== undefined && typeof body.busca !== "string") || (body.reserva !== undefined && typeof body.reserva !== "string"))
     return clientsFailure("INVALID_INPUT", "Pedido inválido. Atualize a página e tente de novo.", 400);
   const reference = typeof body.reserva === "string" && body.reserva ? body.reserva : null;
-  const result = await listClients({ search: body.busca, reference, limit: reference ? 40 : 20 });
+  const result = await listClients({ search: body.busca, reference, limit: reference ? 40 : 30, withActivity: !reference });
   if (result.state !== "ready") return clientsUnavailable(result.state);
   return clientsJson({ ok: true, clients: result.clients, truncated: result.truncated, ...(result.incomplete ? { incomplete: true } : {}) });
 }

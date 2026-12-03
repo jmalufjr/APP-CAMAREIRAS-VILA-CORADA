@@ -1,6 +1,5 @@
 import "server-only";
 import { createClient } from "@supabase/supabase-js";
-import type { StaysReservationDetail } from "@/gestao/lib/integrations/stays/stays-contract";
 import {
   clientDigitsFilter, clientListItem, clientsFromStaysReservation, isClientsSchemaMissing, parseClientSearch, sortClients,
   type ClientContact, type ClientFields, type ClientListItem, type ClientNoteKind, type ClientRecord, type ClientRole, type ClientSource,
@@ -44,16 +43,116 @@ export type ClientListResult = { state: "ready"; clients: ClientListItem[]; trun
  * Clientes da propriedade: sem busca, os mais recentes; com busca, pelo nome (parte dele) ou pelos números do CPF,
  * CNPJ ou telefone. reference = só os clientes daquela reserva (titular, acompanhantes e quem já recebeu nota).
  */
-export async function listClients(options: { search?: unknown; reference?: string | null; limit?: number } = {}): Promise<ClientListResult> {
+const ROLE_ORDER: Record<ClientRole, number> = { titular: 0, acompanhante: 1, tomador: 2 };
+type Db = Awaited<ReturnType<typeof context>>["client"];
+
+/** Última estadia, quantas reservas e quantas notas de cada cliente da página (melhor esforço: sem a leitura, fica sem). */
+async function withActivity(client: Db, property: string, items: ClientListItem[]): Promise<ClientListItem[]> {
+  const ids = items.map(item => item.id);
+  const [stays, notes] = await Promise.all([
+    client.from("client_reservations").select("client_id,check_in_date").eq("property_id", property).in("client_id", ids).limit(5000),
+    client.from("client_notes").select("client_id").eq("property_id", property).in("client_id", ids).limit(5000),
+  ]);
+  const activity = new Map<string, { lastStay: string | null; reservations: number; notes: number }>(ids.map(id => [id, { lastStay: null, reservations: 0, notes: 0 }]));
+  for (const row of (stays.error ? [] : stays.data ?? []) as { client_id: string; check_in_date: string | null }[]) {
+    const entry = activity.get(row.client_id);
+    if (!entry) continue;
+    entry.reservations += 1;
+    if (row.check_in_date && (!entry.lastStay || row.check_in_date > entry.lastStay)) entry.lastStay = row.check_in_date;
+  }
+  for (const row of (notes.error ? [] : notes.data ?? []) as { client_id: string }[]) {
+    const entry = activity.get(row.client_id);
+    if (entry) entry.notes += 1;
+  }
+  return items.map(item => ({ ...item, ...(stays.error || notes.error ? {} : activity.get(item.id)) }));
+}
+
+export type ClientsOverview = { state: "ready"; clients: number; withDocument: number; withReservations: number; notes: number } | Unavailable;
+
+/** Os números do topo da tela de clientes. */
+export async function clientsOverview(): Promise<ClientsOverview> {
+  try {
+    const { client, property } = await context();
+    const head = { count: "exact" as const, head: true };
+    const [all, documented, notes, stays] = await Promise.all([
+      client.from("clients").select("id", head).eq("property_id", property),
+      client.from("clients").select("id", head).eq("property_id", property).or("cpf.not.is.null,cnpj.not.is.null,passport.not.is.null"),
+      client.from("client_notes").select("document_id", head).eq("property_id", property),
+      client.from("client_reservations").select("reservation_external_id", head).eq("property_id", property).eq("role", "titular"),
+    ]);
+    const error = all.error ?? documented.error ?? notes.error ?? stays.error;
+    if (error) return unavailable(error);
+    return { state: "ready", clients: all.count ?? 0, withDocument: documented.count ?? 0, withReservations: stays.count ?? 0, notes: notes.count ?? 0 };
+  } catch {
+    return { state: "unavailable" };
+  }
+}
+
+export type PendingNote = { kind: ClientNoteKind; id: string; externalId: string; reference: string | null };
+export type PendingNotesCursor = { kind: ClientNoteKind; after: string | null };
+export type PendingNotesResult = { state: "ready"; notes: PendingNote[]; scanned: number; next: PendingNotesCursor | null } | Unavailable;
+
+/**
+ * Notas JÁ EMITIDAS que ainda não estão no cadastro de ninguém (para a importação), em ordem de id: primeiro as de
+ * hospedagem, depois as de consumo (só as de produção). reference da nota de hospedagem = a reserva dela, achada nas
+ * contas, nas notas de consumo ou no cadastro vindo da Stays (null = ainda não se sabe).
+ */
+export async function pendingIssuedNotes(cursor: PendingNotesCursor, limit = 20): Promise<PendingNotesResult> {
+  try {
+    const { client, property } = await context();
+    const lodging = cursor.kind === "lodging";
+    let query = lodging
+      ? client.from("reservation_invoices").select("id,reservation_external_id").eq("property_id", property).eq("status", "issued")
+      : client.from("nfce_documents").select("id,reservation_external_id,reservation_reference").eq("property_id", property).eq("status", "issued").eq("environment", "production");
+    if (cursor.after) query = query.gt("id", cursor.after);
+    const { data, error } = await query.order("id", { ascending: true }).limit(limit);
+    if (error) return unavailable(error);
+    const rows = data as unknown as { id: string; reservation_external_id: string; reservation_reference?: string }[];
+    const next: PendingNotesCursor | null = rows.length === limit ? { kind: cursor.kind, after: rows[rows.length - 1].id }
+      : lodging ? { kind: "consumption", after: null } : null;
+    if (!rows.length) return { state: "ready", notes: [], scanned: 0, next };
+    const linked = await client.from("client_notes").select("document_id").eq("property_id", property).eq("note_kind", cursor.kind).in("document_id", rows.map(row => row.id));
+    if (linked.error) return unavailable(linked.error);
+    const done = new Set((linked.data as { document_id: string }[]).map(row => row.document_id));
+    const pending = rows.filter(row => !done.has(row.id));
+    const references = new Map<string, string>();
+    if (lodging && pending.length) {
+      const externals = [...new Set(pending.map(row => row.reservation_external_id))];
+      const [charges, nfce, people] = await Promise.all([
+        client.from("stay_charges").select("reservation_external_id,reservation_reference").eq("property_id", property).in("reservation_external_id", externals).limit(1000),
+        client.from("nfce_documents").select("reservation_external_id,reservation_reference").eq("property_id", property).in("reservation_external_id", externals).limit(1000),
+        client.from("client_reservations").select("reservation_external_id,reservation_reference").eq("property_id", property).in("reservation_external_id", externals).limit(1000),
+      ]);
+      for (const answer of [charges, nfce, people]) {
+        for (const row of (answer.error ? [] : answer.data ?? []) as { reservation_external_id: string; reservation_reference: string }[])
+          if (!references.has(row.reservation_external_id)) references.set(row.reservation_external_id, row.reservation_reference);
+      }
+    }
+    return {
+      state: "ready", scanned: rows.length, next,
+      notes: pending.map(row => ({ kind: cursor.kind, id: row.id, externalId: row.reservation_external_id,
+        reference: lodging ? references.get(row.reservation_external_id) ?? null : row.reservation_reference ?? null })),
+    };
+  } catch {
+    return { state: "unavailable" };
+  }
+}
+
+export async function listClients(options: { search?: unknown; reference?: string | null; limit?: number; withActivity?: boolean } = {}): Promise<ClientListResult> {
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
   try {
     const { client, property } = await context();
     let ids: string[] | null = null;
+    const roles = new Map<string, ClientRole>();
     if (options.reference) {
       if (!/^[A-Za-z0-9_-]{1,80}$/.test(options.reference)) return { state: "ready", clients: [], truncated: false };
-      const linked = await client.from("client_reservations").select("client_id").eq("property_id", property).eq("reservation_reference", options.reference).limit(100);
+      const linked = await client.from("client_reservations").select("client_id,role").eq("property_id", property).eq("reservation_reference", options.reference).limit(100);
       if (linked.error) return unavailable(linked.error);
-      ids = [...new Set((linked.data as { client_id: string }[]).map(row => row.client_id))];
+      for (const row of linked.data as { client_id: string; role: ClientRole }[]) {
+        const before = roles.get(row.client_id);
+        if (!before || ROLE_ORDER[row.role] < ROLE_ORDER[before]) roles.set(row.client_id, row.role);
+      }
+      ids = [...roles.keys()];
       if (!ids.length) return { state: "ready", clients: [], truncated: false };
     }
     const search = parseClientSearch(options.search);
@@ -68,7 +167,15 @@ export async function listClients(options: { search?: unknown; reference?: strin
     const rows = (data as unknown as ClientRow[]).map(mapClient);
     const page = rows.slice(0, limit);
     // Para o navegador só sai a linha da lista (documento e telefone em parte).
-    return { state: "ready", clients: (search.name || search.digits || ids ? sortClients(page) : page).map(clientListItem), truncated: rows.length > limit };
+    let items = (search.name || search.digits || ids ? sortClients(page) : page).map(clientListItem);
+    if (ids) {
+      // Na reserva: titular primeiro, depois acompanhantes, depois quem só recebeu nota.
+      items = items.map(item => ({ ...item, role: roles.get(item.id) ?? "tomador" }))
+        .sort((a, b) => ROLE_ORDER[a.role!] - ROLE_ORDER[b.role!]);
+    } else if (options.withActivity && items.length) {
+      items = await withActivity(client, property, items);
+    }
+    return { state: "ready", clients: items, truncated: rows.length > limit };
   } catch {
     return { state: "unavailable" };
   }
@@ -184,7 +291,7 @@ export async function saveClient(input: { id?: string | null; revision?: number 
  * Cria ou completa o cadastro do titular e dos acompanhantes de uma reserva lida da Stays. Melhor esforço: nunca
  * lança e nunca atrapalha a tela que chamou (o banco sem o 07, a Stays sem os hóspedes ou qualquer falha só não gravam).
  */
-export async function syncReservationClients(detail: StaysReservationDetail, actor = "stays"): Promise<{ state: "saved"; count: number } | { state: "skipped" } | Unavailable> {
+export async function syncReservationClients(detail: Parameters<typeof clientsFromStaysReservation>[0], actor = "stays"): Promise<{ state: "saved"; count: number } | { state: "skipped" } | Unavailable> {
   const payload = clientsFromStaysReservation(detail);
   if (!payload) return { state: "skipped" };
   try {

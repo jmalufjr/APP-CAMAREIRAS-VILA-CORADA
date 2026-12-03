@@ -21,7 +21,8 @@ const fromClient = (client: ClientRecord | null): Values => ({
  * e-mail, quando vêm, são conferidos aqui e de novo no servidor. Novo cliente com documento que já existe: avisa e
  * leva ao cadastro de antes, sem criar outro.
  */
-export function ClientForm({ client, readOnly = false }: { client: ClientRecord | null; readOnly?: boolean }) {
+export function ClientForm({ client, readOnly = false, onCancel, stacked = false }: { client: ClientRecord | null; readOnly?: boolean;
+  /** No diálogo de cliente novo: botão "Cancelar". */ onCancel?: () => void; /** Campos um embaixo do outro (coluna estreita). */ stacked?: boolean }) {
   const router = useRouter();
   const fieldId = useId();
   const [values, setValues] = useState<Values>(() => fromClient(client));
@@ -55,8 +56,11 @@ export function ClientForm({ client, readOnly = false }: { client: ClientRecord 
   </div>;
 
   return <form className={styles.card} onSubmit={event => void submit(event)} noValidate>
-    <h2>{client ? "Dados do cliente" : "Novo cliente"}</h2>
-    <div className={styles.form}>
+    <div className={styles.cardHead}><div>
+      <h2>{client ? "Dados do cadastro" : "Novo cliente"}</h2>
+      <p>{client ? "Corrigir aqui vale para as próximas notas. A Stays nunca troca o que foi corrigido." : "Só o nome é obrigatório. Com o CPF/CNPJ, as notas emitidas para ele entram neste cadastro."}</p>
+    </div></div>
+    <div className={styles.form} data-layout={stacked ? "stack" : undefined}>
       {input("name", "Nome", { maxLength: 150, required: true })}
       {input("document", "CPF ou CNPJ (opcional)", { inputMode: "numeric", maxLength: 24, placeholder: "Só os números",
         onChange: event => { setValues(current => ({ ...current, document: formatTaxId(event.target.value) })); setDone(null); } })}
@@ -69,6 +73,7 @@ export function ClientForm({ client, readOnly = false }: { client: ClientRecord 
     {done ? <p className={styles.hint} role="status">{done}</p> : null}
     {readOnly ? <p className={styles.hint}>Seu acesso é somente leitura.</p> : <div className={styles.actions}>
       <button type="submit" className={styles.button} disabled={saving}>{saving ? "Salvando…" : client ? "Salvar alterações" : "Cadastrar cliente"}</button>
+      {onCancel ? <button type="button" className={styles.ghost} disabled={saving} onClick={onCancel}>Cancelar</button> : null}
     </div>}
   </form>;
 }

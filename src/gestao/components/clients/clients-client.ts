@@ -15,8 +15,14 @@ export function normalizeClientItem(raw: unknown): ClientListItem | null {
   if (!isRecord(raw) || typeof raw.id !== "string" || !UUID.test(raw.id)) return null;
   const name = text(raw.name, 150);
   if (!name) return null;
-  return { id: raw.id.toLowerCase(), name, documentLabel: text(raw.documentLabel, 60) ?? "Sem documento", phoneLabel: text(raw.phoneLabel, 30),
+  const count = (value: unknown) => typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+  const item: ClientListItem = { id: raw.id.toLowerCase(), name, documentLabel: text(raw.documentLabel, 60) ?? "Sem documento", phoneLabel: text(raw.phoneLabel, 30),
     source: raw.source === "manual" ? "manual" : "stays", updatedAt: text(raw.updatedAt, 40) ?? "" };
+  if (raw.role === "titular" || raw.role === "acompanhante" || raw.role === "tomador") item.role = raw.role;
+  if (typeof raw.lastStay === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.lastStay)) item.lastStay = raw.lastStay;
+  if (count(raw.reservations) !== undefined) item.reservations = count(raw.reservations);
+  if (count(raw.notes) !== undefined) item.notes = count(raw.notes);
+  return item;
 }
 /** O cliente escolhido, com os dados inteiros (só pela rota de escolher um cliente). */
 export function normalizeClientContact(raw: unknown): ClientContact | null {
@@ -85,4 +91,25 @@ export async function linkNoteRequest(input: { reference: string; kind: ClientNo
   const answer = await post("/api/clientes/notas", input);
   if (answer?.status === 200 && answer.body?.ok === true) return { ok: true, value: { linked: answer.body.linked === true } };
   return failure(answer, CLIENTS_UNAVAILABLE_MESSAGE);
+}
+
+export type ImportStep = "stays" | "notas";
+export type ImportBatch = {
+  done: boolean; cursor: unknown;
+  /** Etapa "stays": reservas lidas, pessoas gravadas, reservas que não deu para ler e em que mês está. */
+  reservations?: number; people?: number; failed?: number; progress?: { step: number; total: number; label: string };
+  /** Etapa "notas": notas ligadas a um cliente, notas que ficaram de fora (sem CPF/CNPJ, sem reserva) e notas olhadas. */
+  linked?: number; skipped?: number; scanned?: number;
+};
+/** Um lote da importação do cadastro; cursor null = começar a etapa. */
+export async function importClientsRequest(input: { step: ImportStep; period?: "full" | "recent"; cursor: unknown }, signal?: AbortSignal): Promise<ClientsCall<ImportBatch>> {
+  const answer = await post("/api/clientes/importar", { etapa: input.step, ...(input.period ? { periodo: input.period } : {}), cursor: input.cursor ?? null }, signal);
+  const body = answer?.body;
+  if (answer?.status === 200 && body?.ok === true) {
+    const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : 0;
+    const progress = isRecord(body.progress) ? { step: number(body.progress.step), total: number(body.progress.total), label: text(body.progress.label, 20) ?? "" } : undefined;
+    return { ok: true, value: { done: body.state === "done", cursor: body.next ?? null, reservations: number(body.reservations), people: number(body.people),
+      failed: number(body.failed), linked: number(body.linked), skipped: number(body.skipped), scanned: number(body.scanned), ...(progress ? { progress } : {}) } };
+  }
+  return failure(answer, "A importação parou. Tente continuar em instantes.");
 }

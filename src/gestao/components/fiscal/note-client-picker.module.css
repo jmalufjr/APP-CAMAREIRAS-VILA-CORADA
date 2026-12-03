@@ -1,0 +1,52 @@
+/* "Cliente da nota" na confirmação de emissão (dentro do diálogo da nota: usa as variáveis dele). */
+.box{display:grid;gap:.85rem;padding:1rem 1.05rem 1.05rem;border:1px solid var(--line);border-radius:14px;background:var(--white,#fff);box-shadow:0 1px 2px #2b1d1a0d}
+.head{display:flex;align-items:flex-start;justify-content:space-between;gap:.75rem}
+.head p{margin:0}
+.title{color:var(--ink);font-size:.9375rem;font-weight:750;line-height:1.3}
+.sub{margin-top:.15rem !important;color:var(--muted);font-size:.78rem;line-height:1.45}
+.label{margin:0 0 .45rem;color:var(--muted);font-size:.6875rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase}
+
+.avatar{display:inline-grid;flex:none;place-items:center;width:2.35rem;height:2.35rem;border-radius:50%;background:#f3e7e4;color:var(--wine);font-size:.78rem;font-weight:800;letter-spacing:.02em}
+.avatar[data-size="lg"]{width:2.75rem;height:2.75rem;font-size:.875rem;background:var(--wine);color:#fff}
+
+/* Hóspedes da reserva: um clique escolhe. */
+.people{display:grid;grid-template-columns:1fr;gap:.45rem;max-height:17rem;overflow-y:auto;margin:0;padding:0;list-style:none}
+.person{display:flex;align-items:center;gap:.65rem;width:100%;min-height:3.4rem;padding:.55rem .7rem;border:1px solid var(--line);border-radius:12px;background:var(--paper);color:var(--ink);font:inherit;text-align:left;cursor:pointer;transition:border-color .15s ease,background-color .15s ease,box-shadow .15s ease}
+.person:hover:not(:disabled){border-color:#cdbfb3;background:#fff;box-shadow:0 2px 8px #2b1d1a12}
+.person:disabled{cursor:progress;opacity:.7}
+.person[aria-busy="true"]{border-color:var(--wine)}
+.personText{display:grid;gap:.1rem;min-width:0}
+.nameRow{display:flex;align-items:center;gap:.35rem;min-width:0}
+.personText strong{overflow:hidden;font-size:.84rem;font-weight:700;line-height:1.25;text-overflow:ellipsis;white-space:nowrap}
+.meta{overflow:hidden;color:var(--muted);font-size:.72rem;line-height:1.3;text-overflow:ellipsis;white-space:nowrap}
+.role{flex:none;display:inline-block;padding:.05rem .4rem;border-radius:999px;background:#efe6e2;color:var(--wine);font-size:.65rem;font-weight:800;letter-spacing:.02em;vertical-align:1px}
+.role[data-role="titular"]{background:var(--wine);color:#fff}
+
+/* Busca de outro cliente. */
+.search{position:relative;display:grid;gap:.4rem}
+.searchField{position:relative}
+.searchField svg{position:absolute;top:50%;left:.8rem;width:1rem;height:1rem;transform:translateY(-50%);fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round;pointer-events:none}
+.box .searchField input{padding-left:2.35rem}
+.results{display:grid;max-height:15.5rem;margin:0;padding:.3rem;overflow-y:auto;border:1px solid var(--line);border-radius:12px;background:#fff;list-style:none;box-shadow:0 8px 24px #2b1d1a14}
+.result{display:flex;align-items:center;gap:.65rem;width:100%;padding:.5rem .55rem;border:0;border-radius:9px;background:transparent;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.result:hover:not(:disabled),.result:focus-visible{background:var(--paper)}
+.result:disabled{cursor:progress;opacity:.7}
+.result .avatar{width:2rem;height:2rem;font-size:.7rem}
+.status{margin:0;padding:.55rem .2rem;color:var(--muted);font-size:.78rem;line-height:1.45}
+
+/* Cliente escolhido. */
+.selected{display:flex;align-items:center;gap:.8rem;padding:.75rem .85rem;border:1px solid #b9d3bf;border-radius:12px;background:#f1f8f3}
+.selectedText{display:grid;flex:1;gap:.12rem;min-width:0}
+.selectedText strong{overflow:hidden;color:var(--ink);font-size:.9375rem;line-height:1.25;text-overflow:ellipsis;white-space:nowrap}
+.selectedText span{color:#3d6b4c;font-size:.75rem;font-weight:600;line-height:1.35}
+.check{display:inline-grid;flex:none;place-items:center;width:1.2rem;height:1.2rem;margin-right:.3rem;border-radius:50%;background:#2f6b45;vertical-align:-4px}
+.check svg{width:.7rem;height:.7rem;fill:none;stroke:#fff;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.box .change{min-height:36px;padding:.35rem .8rem;font-size:.78rem}
+
+.foot{margin:0;padding-top:.7rem;border-top:1px dashed var(--line);color:var(--muted);font-size:.75rem;line-height:1.5}
+.warn{margin:0;color:#77531e;font-size:.78rem;font-weight:600;line-height:1.45}
+.skeleton{display:grid;grid-template-columns:1fr;gap:.5rem}
+.skeleton span{display:block;height:3.4rem;border-radius:12px;background:linear-gradient(90deg,var(--paper) 20%,#ece5da 50%,var(--paper) 80%);background-size:200% 100%;animation:picker-load 1.5s linear infinite}
+@keyframes picker-load{to{background-position:-200% 0}}
+@media (prefers-reduced-motion:reduce){.person{transition:none}.skeleton span{animation:none}}
+

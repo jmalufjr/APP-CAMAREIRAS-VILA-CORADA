@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { clientListItem } from "@/gestao/lib/clients/clients";
-import { activePickedClient, canRegisterClient, clientOptionLabel, identityFromClient, noteLinkRequest, pickedFromClient } from "./note-client";
+import { activePickedClient, clientOptionLabel, identityFromClient, noteLinkRequest, pickedDocumentLabel, pickedFromClient } from "./note-client";
 
 // Dados sintéticos: o CPF 52998224725 é um número de exemplo (dígitos válidos, de ninguém).
 const CPF = "52998224725";
@@ -20,10 +20,10 @@ describe("cliente na confirmação da nota", () => {
     expect(activePickedClient({ document: "111.444.777-35", name: "Ana Teste", email: "" }, picked)).toBeNull();
     expect(activePickedClient({ document: "", name: "", email: "" }, null)).toBeNull();
   });
-  it("cadastrar só com nome e documento válidos; a lista mostra o documento em parte", () => {
-    expect(canRegisterClient(okCheck)).toBe(true);
-    expect(canRegisterClient({ ...okCheck, document: null })).toBe(false);
-    expect(canRegisterClient({ ok: false, field: "document", message: "x", target: "" })).toBe(false);
+  it("o escolhido e a lista mostram o documento só em parte", () => {
+    expect(pickedDocumentLabel(pickedFromClient(client))).toBe("CPF ***.982.247-**");
+    expect(pickedDocumentLabel(pickedFromClient(client))).not.toContain(CPF);
+    expect(okCheck.document).toBe(CPF);
     const item = clientListItem({ ...client, source: "manual", revision: 1, createdAt: "", updatedAt: "" });
     expect(clientOptionLabel(item)).not.toContain(CPF);
     // A linha da lista (o que vai para o navegador) não leva o documento nem o telefone inteiros.

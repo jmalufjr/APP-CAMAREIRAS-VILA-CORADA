@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  CLIENT_DOCUMENT_INVALID, CLIENT_NAME_REQUIRED, CLIENT_PASSPORT_INVALID, checkClientInput, cleanPassport, clientDocumentLabel,
+  CLIENT_DOCUMENT_INVALID, CLIENT_NAME_REQUIRED, CLIENT_PASSPORT_INVALID, checkClientInput, cleanPassport, clientDocumentLabel, clientInitials,
   clientDigitsFilter, clientsFromStaysReservation, comparableName, isClientsSchemaMissing, nameDigest, parseClientSearch, sortClients,
 } from "./clients";
 
@@ -146,5 +146,14 @@ describe("busca e ordem", () => {
     expect(sortClients([{ name: "Érica" }, { name: "bruno" }, { name: "Ana" }]).map(client => client.name)).toEqual(["Ana", "bruno", "Érica"]);
     expect(comparableName("  JOSÉ  da Silva ")).toBe("jose da silva");
     expect(nameDigest("José")).toBe(nameDigest("jose"));
+  });
+});
+
+describe("clientInitials", () => {
+  it("primeira e última palavra, sem acento e sem \"da/de/dos\"", () => {
+    expect(clientInitials("Ana Maria Teste")).toBe("AT");
+    expect(clientInitials("José da Silva")).toBe("JS");
+    expect(clientInitials("Érica")).toBe("ER");
+    expect(clientInitials("  ")).toBe("?");
   });
 });

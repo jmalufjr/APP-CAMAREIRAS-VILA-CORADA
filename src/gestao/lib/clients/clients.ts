@@ -101,9 +101,21 @@ export const maskPhone = (phone: string) => `(**) *****-${phone.slice(-4)}`;
  * Um cliente como sai nas listas e na busca (para o navegador): documento e telefone só em parte. O cadastro inteiro
  * só sai para a página do próprio cliente e para quem escolhe esse cliente na confirmação da nota.
  */
-export type ClientListItem = { id: string; name: string; documentLabel: string; phoneLabel: string | null; source: ClientSource; updatedAt: string };
+export type ClientListItem = {
+  id: string; name: string; documentLabel: string; phoneLabel: string | null; source: ClientSource; updatedAt: string;
+  /** Na lista de uma reserva: como o cliente está nela (titular, acompanhante ou quem recebeu a nota). */ role?: ClientRole;
+  /** Na tela de clientes: a estadia mais recente (check-in), quantas reservas e quantas notas. */
+  lastStay?: string | null; reservations?: number; notes?: number;
+};
 export const clientListItem = (client: ClientRecord): ClientListItem => ({ id: client.id, name: client.name, documentLabel: clientDocumentLabel(client),
   phoneLabel: client.phone ? maskPhone(client.phone) : null, source: client.source, updatedAt: client.updatedAt });
+/** Iniciais para o avatar: "Ana Maria Teste" → "AT"; um nome só → as duas primeiras letras. */
+export function clientInitials(name: string): string {
+  const words = name.normalize("NFD").replace(/[̀-ͯ]/g, "").split(/[^A-Za-z0-9]+/).filter(word => word.length > 0 && !/^(da|de|do|das|dos|e)$/i.test(word));
+  if (!words.length) return "?";
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return (words[0][0] + words[words.length - 1][0]).toUpperCase();
+}
 /** O que a confirmação da nota recebe do cliente escolhido, para preencher "Quem recebe a nota". */
 export type ClientContact = Pick<ClientRecord, "id" | "name" | "cpf" | "cnpj" | "phone" | "email">;
 

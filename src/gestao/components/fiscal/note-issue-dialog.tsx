@@ -389,8 +389,8 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
   const canConfirm = ready && check.ok && (kind === "lodging" ? lodgingAmount !== null : paymentChosen);
   const busy = phase === "sending";
   const clientsTransport = transport.clients;
-  const clientPicker = clientsTransport ? <NoteClientPicker reference={reference} identity={identity} check={check} busy={busy} transport={clientsTransport}
-    picked={pickedClient} onRegistered={setPickedClient}
+  const clientPicker = clientsTransport ? <NoteClientPicker reference={reference} identity={identity} busy={busy} transport={clientsTransport}
+    picked={pickedClient} onClear={() => setPickedClient(null)}
     onPick={client => { setTypedIdentity(identityFromClient(kind, client)); setPickedClient(pickedFromClient(client)); }}/> : null;
 
   // A consulta do CPF ou CNPJ: espera a pessoa parar de digitar, cancela a anterior e nunca trava a emissão.

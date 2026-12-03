@@ -1,11 +1,10 @@
 /**
  * Cliente da nota na confirmação de emissão (as duas notas): escolher um cliente já cadastrado (os da reserva
- * aparecem primeiro, ou busca pelo nome/CPF) preenche "Quem recebe a nota"; ou cadastrar ali mesmo um cliente básico
- * com o que está nos campos (nome e CPF/CNPJ, telefone e e-mail opcionais). Depois da nota emitida, ela fica
+ * aparecem primeiro, ou busca pelo nome/CPF) preenche "Quem recebe a nota". Depois da nota emitida, ela fica
  * vinculada a esse cliente; sem escolha, ao cliente com o CPF/CNPJ de quem recebeu a nota (achado ou criado).
  * Sem React e sem fetch direto: a rede entra pelo transport, para a regra ser testada.
  */
-import type { ClientContact, ClientListItem, ClientNoteKind } from "@/gestao/lib/clients/clients";
+import { clientDocumentLabel, type ClientContact, type ClientListItem, type ClientNoteKind } from "@/gestao/lib/clients/clients";
 import { formatPhone } from "@/gestao/lib/integrations/fiscal/contact";
 import type { ReservationNotesPanelData } from "@/gestao/components/reservations/reservation-notes-model";
 import type { ClientSearchValue, ClientsCall, SavedClient } from "@/gestao/components/clients/clients-client";
@@ -43,8 +42,9 @@ export function activePickedClient(identity: NoteIdentity, picked: PickedClient 
   return taxIdDigits(identity.document) === picked.document ? picked : null;
 }
 
-/** "Cadastrar cliente com estes dados" só com nome e CPF/CNPJ válidos nos campos. */
-export const canRegisterClient = (check: IdentityCheck): boolean => check.ok && !!check.document && !!check.name;
+/** O documento do cliente escolhido, só em parte: "CPF ***.982.247-**". */
+export const pickedDocumentLabel = (picked: PickedClient) =>
+  clientDocumentLabel({ cpf: picked.document.length === 11 ? picked.document : null, cnpj: picked.document.length === 14 ? picked.document : null, passport: null });
 
 /** Linha da lista de clientes: "Nome · CPF ***.982.247-**". */
 export const clientOptionLabel = (client: Pick<ClientListItem, "name" | "documentLabel">) => `${client.name} · ${client.documentLabel}`;

@@ -10,6 +10,7 @@ import {
   parseStaysPaymentsPartial,
   parseStaysReservations,
   withStaysExtrasBreakdown,
+  StaysContractError,
   type StaysReservationDetail,
   type StaysListingCore,
   type StaysReservationCore,
@@ -210,6 +211,60 @@ export class StaysReadOnlyClient {
 
   async getListings() {
     return this.listListings();
+  }
+
+  /**
+   * Uma página (até 20) das reservas com chegada no período, para a importação do cadastro de clientes. Reserva que
+   * não deu para ler fica de fora (não derruba a página); more = pode haver outra página depois desta.
+   */
+  async listReservationsByArrival(window: { from: string; to: string }, skip: number): Promise<{ records: StaysReservationCore[]; more: boolean }> {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(window.from) || !/^\d{4}-\d{2}-\d{2}$/.test(window.to) || !Number.isInteger(skip) || skip < 0) {
+      throw new StaysApiError("STAYS_HTTP_ERROR", 400);
+    }
+    const payload = await this.getJson(`/external/v1/booking/reservations?from=${window.from}&to=${window.to}&dateType=arrival&skip=${skip}&limit=20`);
+    if (!Array.isArray(payload)) throw new StaysContractError();
+    if (payload.length > 20) throw new StaysApiError("STAYS_PAGINATION_ERROR");
+    const records = payload.flatMap((item) => {
+      try {
+        return parseStaysReservations([item]);
+      } catch {
+        return [];
+      }
+    });
+    return { records, more: payload.length === 20 };
+  }
+
+  /**
+   * Só o que o cadastro de clientes usa de uma reserva: a lista de hóspedes e o cadastro do titular (sem pagamentos e
+   * extras). clients = cache por cadastro do titular, para o mesmo cliente não ser lido duas vezes no mesmo lote.
+   */
+  async getReservationPeople(
+    reservation: StaysReservationCore,
+    clients: Map<string, Promise<ReturnType<typeof parseStaysClient> | null>>,
+  ): Promise<Pick<StaysReservationDetail, "externalId" | "reference" | "clientId" | "client" | "guestsList" | "primaryGuestName" | "checkInDate" | "checkOutDate">> {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(reservation.reference)) throw new StaysApiError("STAYS_HTTP_ERROR", 400);
+    const payload = await this.getJson(`/external/v1/booking/reservations/${encodeURIComponent(reservation.reference)}`);
+    let client: ReturnType<typeof parseStaysClient> | null = null;
+    if (reservation.clientId) {
+      let pending = clients.get(reservation.clientId);
+      if (!pending) {
+        pending = this.getJson(`/external/v1/booking/clients/${encodeURIComponent(reservation.clientId)}`)
+          .then((value) => parseStaysClient(value))
+          .catch(() => null);
+        clients.set(reservation.clientId, pending);
+      }
+      client = await pending;
+    }
+    return {
+      externalId: reservation.externalId,
+      reference: reservation.reference,
+      clientId: reservation.clientId,
+      primaryGuestName: reservation.primaryGuestName,
+      checkInDate: reservation.checkInDate,
+      checkOutDate: reservation.checkOutDate,
+      guestsList: parseStaysGuestsPartial(payload),
+      client,
+    };
   }
 
   async getReservationDetail(
