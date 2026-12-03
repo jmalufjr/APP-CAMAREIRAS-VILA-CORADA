@@ -49,7 +49,7 @@ import {
   type NfceDocumentStatus, type NfceEnvironment, type NfceServiceFeeMode,
 } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { gestaoPath } from "@/gestao/lib/base-path";
-import { isValidCpf } from "@/gestao/lib/integrations/fiscal/tax-id";
+import { isValidCnpj, isValidCpf } from "@/gestao/lib/integrations/fiscal/tax-id";
 import {
   AWAITING_PAYMENT_STATE, INCLUDED_IN_LODGING_STATE, TEST_NOTE_STATE, type ShownNoteState,
 } from "@/gestao/components/fiscal/note-state-display";
@@ -213,6 +213,8 @@ export type ReservationGuest = {
   foreignDocument: boolean;
   /** Telefone do cadastro da Stays, só os números; null = não tem. */
   phone?: string | null;
+  /** Veio da ficha que o hóspede enviou pelo link (aí o "cpf" pode ser o CNPJ de quem ele indicou para a nota). */
+  fromGuestForm?: boolean;
 };
 export type ReservationNotesPanelData = {
   /** false = a sessão só consulta. Ausente na resposta = true (a rota de emissão recusa quem não pode). */
@@ -469,10 +471,11 @@ export function reservationGuest(raw: unknown): ReservationGuest | null {
   const name = text(raw.name, 150);
   if (!name) return null;
   const email = text(raw.email, 80);
-  const cpf = typeof raw.cpf === "string" && isValidCpf(raw.cpf) ? raw.cpf : null;
+  const fromGuestForm = raw.fromGuestForm === true;
+  const cpf = typeof raw.cpf === "string" && (isValidCpf(raw.cpf) || (fromGuestForm && isValidCnpj(raw.cpf))) ? raw.cpf : null;
   const phone = typeof raw.phone === "string" && /^\d{10,15}$/.test(raw.phone) ? raw.phone : null;
   return { name, email: email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null, cpf, foreignDocument: !cpf && raw.foreignDocument === true,
-    ...(phone ? { phone } : {}) };
+    ...(phone ? { phone } : {}), ...(fromGuestForm ? { fromGuestForm } : {}) };
 }
 
 /**

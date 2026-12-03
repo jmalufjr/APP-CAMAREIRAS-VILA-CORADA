@@ -154,7 +154,8 @@ function targetLabel(document: string | null | undefined, name: string | null | 
  * em branco. A única exceção (03/12/2026, até a contabilidade decidir como identificar estrangeiros): hóspede
  * estrangeiro só com passaporte, marcado no switch "Só passaporte"; aí a nota sai sem dados.
  */
-export type NoteGuest = { name: string; email: string | null; cpf: string | null; foreignDocument?: boolean; /** Só os números. */ phone?: string | null };
+export type NoteGuest = { name: string; email: string | null; cpf: string | null; foreignDocument?: boolean; /** Só os números. */ phone?: string | null;
+  /** Veio da ficha do hóspede: "cpf" pode ser o CNPJ que ele indicou para a nota. */ fromGuestForm?: boolean };
 
 /**
  * Identificação inicial com o titular da reserva: CPF, nome, telefone e e-mail da Stays, todos editáveis. Sem CPF
@@ -162,7 +163,7 @@ export type NoteGuest = { name: string; email: string | null; cpf: string | null
  */
 export function identityFromGuest(kind: IdentityNoteKind, guest: NoteGuest | null | undefined): NoteIdentity {
   if (!guest) return EMPTY_IDENTITY;
-  const cpf = guest.cpf && isValidTaxId(guest.cpf) && guest.cpf.length === 11 ? guest.cpf : null;
+  const cpf = guest.cpf && isValidTaxId(guest.cpf) && (guest.cpf.length === 11 || (guest.fromGuestForm === true && guest.cpf.length === 14)) ? guest.cpf : null;
   const name = cleanText(guest.name);
   const fitted = name.slice(0, NAME_MAX[kind]).trim();
   const email = guest.email?.trim() ?? "";

@@ -24,6 +24,8 @@ import {
   type NfceBlock, type NfceDocumentSummary, type NfceEnvironment, type NfceIssuePreview, type NoteState,
 } from "./notes-contract";
 import { listNfceConsumers, listNfceDocuments, nfceReadEnvironment } from "./notes-read.server";
+import { latestGuestForm } from "@/gestao/lib/guest-form/guest-form.server";
+import { guestFormInvoiceRecipient, type GuestFormData } from "@/gestao/lib/guest-form/guest-form";
 
 /**
  * Resumo completo das notas de UMA reserva, para o painel "Notas fiscais" do detalhe da reserva:
@@ -145,7 +147,8 @@ export type ConsumptionAccountCard = {
  * a nota sai com os dados de quem se hospedou, o beneficiário do serviço). cpf null = a Stays não tem CPF válido.
  * Vai só para a sessão que abre a confirmação de emissão; o CPF nunca entra em log nem em lista.
  */
-export type ReservationGuestForNote = { name: string; email: string | null; cpf: string | null; foreignDocument: boolean; phone?: string | null };
+export type ReservationGuestForNote = { name: string; email: string | null; cpf: string | null; foreignDocument: boolean; phone?: string | null;
+  /** Veio da ficha do hóspede: "cpf" pode ser o CNPJ que ele indicou para as notas. */ fromGuestForm?: true };
 export type ReservationNotesPanel = {
   reference: string;
   reservationExternalId: string;
@@ -300,12 +303,14 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
   const nfceProduction = nfceProductionActive();
   const enabled = nfceIssuanceEnabled();
   const configuredEnvironment = nfceIssuanceEnvironment();
-  const [lodgingRead, bills, charges, documents] = await Promise.all([
+  const [lodgingRead, bills, charges, documents, guestForm] = await Promise.all([
     lodgingCard(reference, externalId),
     listConsumptionBillIdsForReservation(externalId),
     listStayCharges(externalId),
     // Todos os ambientes: produção define o estado; o ambiente configurado é o que o cartão mostra e opera.
     listNfceDocuments({ environment: "all", reservationExternalId: externalId, pageSize: 200 }),
+    // Ficha que o hóspede enviou pelo link: em nome de quem ele pediu as notas (vale mais que o cadastro da Stays).
+    latestGuestForm(externalId).catch(() => null),
   ]);
   // Todo consumo ativo da reserva tem o seu cartão: o do aplicativo (pela conta) e o lançado à mão (pela cobrança).
   const chargeByAccount = new Map<string, RoutingCharge>();
@@ -418,11 +423,20 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
   // Conta que não deu para ler agora: sem nenhuma outra conta que conte, não se afirma "não se aplica".
   const state: NoteState = decided === "not_applicable" && evaluated.some(item => item.unread) ? "unavailable" : decided;
   return {
-    reference, reservationExternalId: externalId, guest: lodgingRead.guest ?? null, lodging,
+    reference, reservationExternalId: externalId, guest: (guestForm ? guestFormNoteGuest(guestForm) : null) ?? lodgingRead.guest ?? null, lodging,
     consumption: { available, environment, testMode: configuredEnvironment === "homologation", nfceProduction,
       issuanceReady: nfceIssuanceReadiness().ready, state, stateLabel: NOTE_STATE_LABELS[state],
       hasTestNote: accounts.some(account => account.hasTestNote), accounts, truncated: accountIds.length > shown.length },
   };
+}
+
+/** Quem o hóspede indicou na ficha para receber as notas (ele mesmo, outra pessoa ou empresa). */
+export function guestFormNoteGuest(data: GuestFormData): ReservationGuestForNote | null {
+  const recipient = guestFormInvoiceRecipient(data);
+  const name = recipient.name.replace(/\s+/g, " ").trim();
+  if (!name) return null;
+  return { name: name.slice(0, 150), email: data.email || null, cpf: recipient.document, foreignDocument: !recipient.document && !!data.passport,
+    ...(data.phone ? { phone: data.phone } : {}), fromGuestForm: true };
 }
 
 /** O titular da reserva para a nota; null sem cadastro lido. */

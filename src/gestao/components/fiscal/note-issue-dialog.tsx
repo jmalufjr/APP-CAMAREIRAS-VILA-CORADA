@@ -163,7 +163,7 @@ export function RecipientFields({ kind, identity, check, lookup = IDLE_LOOKUP, b
         aria-invalid={documentError !== null} aria-describedby={documentHelp ? `${fieldId}-doc-help` : undefined}/>
       {documentHelp ? <p id={`${fieldId}-doc-help`} className={documentError ? styles.inlineError : documentWarn ? styles.inlineWarn : styles.hint}
         role={documentError ? "alert" : documentWarn ? "status" : undefined}>{documentHelp}</p> : null}
-      {guestDocument ? <p className={styles.hint}>CPF do titular da reserva, do cadastro da Stays.</p> : null}
+      {guestDocument ? <p className={styles.hint}>{guest?.fromGuestForm ? "Indicado pelo hóspede na ficha enviada pelo link." : "CPF do titular da reserva, do cadastro da Stays."}</p> : null}
     </div>
     {foreignSwitch}
     {showLookup ? <>

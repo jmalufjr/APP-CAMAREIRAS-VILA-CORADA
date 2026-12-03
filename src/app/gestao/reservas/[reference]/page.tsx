@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { after } from "next/server";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
@@ -35,6 +35,9 @@ import { reservationClients, syncReservationClients } from "@/gestao/lib/clients
 import { isPlaceholderGuestName, reservationGuestSlots } from "@/gestao/lib/clients/clients";
 import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { ReservationClients } from "@/gestao/components/clients/reservation-clients";
+import { GuestFormLinkControl } from "@/gestao/components/guest-form/guest-form-link-control";
+import { GuestFormSubmissions } from "@/gestao/components/guest-form/guest-form-submissions";
+import { guestFormLink, guestFormLinkForScreen, guestFormSubmissionItems, guestFormSubmissions } from "@/gestao/lib/guest-form/guest-form.server";
 import styles from "./reservation-detail.module.css";
 
 export const dynamic = "force-dynamic";
@@ -93,12 +96,12 @@ function DetailNavigation() {
 }
 
 function ReservationHero({
-  title, reference, financial, stayStage, origin, listing, guestCount, checkInDate, checkInTime, checkOutDate, checkOutTime, nights, notes, notesContext, notesEnvironment, partial = false,
+  title, reference, financial, stayStage, origin, listing, guestCount, checkInDate, checkInTime, checkOutDate, checkOutTime, nights, notes, notesContext, notesEnvironment, partial = false, guestForm,
 }: {
   title: string; reference: string; financial: ReturnType<typeof reservationFinancialSnapshot>; stayStage: ReservationStayStage; origin: string; listing: string;
   notes: ReservationNotesSummary | undefined; notesContext: ReservationNotesContext; notesEnvironment: string;
   guestCount: number; checkInDate: string; checkInTime: string | null; checkOutDate: string; checkOutTime: string | null;
-  nights: number; partial?: boolean;
+  nights: number; partial?: boolean; guestForm?: ReactNode;
 }) {
   const progress = financial.ready && financial.summary.expectedCents !== null && financial.summary.expectedCents > 0
     ? Math.max(0, Math.min(100, Math.round(financial.summary.receivedCents / financial.summary.expectedCents * 100))) : null;
@@ -108,6 +111,7 @@ function ReservationHero({
       <h1>{title}</h1>
       <p>{listing} <i aria-hidden="true">·</i> {guestCount} hóspede{guestCount === 1 ? "" : "s"} <i aria-hidden="true">·</i> {origin}</p>
       <div className="reservationHeroCode"><span>Código da reserva</span><strong>{reference}</strong></div>
+      {guestForm}
       <div className="reservationHeroFinancial" data-state={financial.status.state} role="status">
         <div><span>Recebido nesta reserva</span><strong>{financial.chargesAvailable ? money(financial.summary.receivedCents) : "A conferir"}</strong></div>
         <div><span>Previsto em conta</span><strong>{financial.ready && financial.summary.expectedCents !== null ? money(financial.summary.expectedCents) : "A definir"}</strong></div>
@@ -190,13 +194,17 @@ export default async function ReservationDetailPage({ params }: { params: Promis
     const receivables = mapReservationReceivables(detail, detail.payments, listings, result.syncedAt.slice(0, 10), primaryGuest);
     const completePaymentRead = detail.paymentsState === "available" && (detail.paymentsRejectedCount ?? 0) === 0 && receivables.conflictCount === 0;
     after(() => synchronizeStaysReservationTransactions(receivables.items, { reconcileStale: completePaymentRead }));
-    const [receivableStore, chargeStore, prices, commissionStore, noteStore] = await Promise.all([
+    const [receivableStore, chargeStore, prices, commissionStore, noteStore, guestLink, guestForms] = await Promise.all([
       listReservationReceivables({ reservationExternalId: detail.externalId, pageSize: 100 }),
       listStayCharges(detail.externalId),
       listPriceBooks([detail.externalId]),
       listReservationCommissions([detail.externalId]),
       listReservationNotes([detail.externalId]),
+      guestFormLink(detail.externalId),
+      guestFormSubmissions({ externalId: detail.externalId }),
     ]);
+    const requestHeaders = await headers();
+    const siteOrigin = `${requestHeaders.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https"}://${requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host") ?? ""}`;
     const notes = noteStore.notes.get(detail.externalId);
     const charges = chargeStore.state === "connected" ? chargeStore.charges : [];
     const currentReceivables = receivableStore.state === "connected" ? receivableStore.receivables : [];
@@ -205,7 +213,9 @@ export default async function ReservationDetailPage({ params }: { params: Promis
 
     return <section className="reservationDetailWorkspace reservationCaseFile"><PagePerformanceReporter routeKey="reservation_detail"/>
       <div className="reservationDetailUtility"><BackToReservations/><DetailSync syncedAt={result.syncedAt}/></div>
-      <ReservationHero title={primaryGuest} reference={detail.reference} financial={financial} stayStage={reservationStayStage(detail.status, detail.checkInDate, detail.checkOutDate, asOfDate)} origin={reservationOriginLabel(detail.originName)} listing={listingName} guestCount={detail.guestCount} checkInDate={detail.checkInDate} checkInTime={detail.checkInTime} checkOutDate={detail.checkOutDate} checkOutTime={detail.checkOutTime} nights={nights} notes={notes} notesContext={notesContext} notesEnvironment={noteStore.environment}/>
+      <ReservationHero title={primaryGuest} reference={detail.reference} financial={financial} stayStage={reservationStayStage(detail.status, detail.checkInDate, detail.checkOutDate, asOfDate)} origin={reservationOriginLabel(detail.originName)} listing={listingName} guestCount={detail.guestCount} checkInDate={detail.checkInDate} checkInTime={detail.checkInTime} checkOutDate={detail.checkOutDate} checkOutTime={detail.checkOutTime} nights={nights} notes={notes} notesContext={notesContext} notesEnvironment={noteStore.environment}
+        guestForm={<GuestFormLinkControl reference={detail.reference} readOnly={readOnly}
+          initial={guestLink.state === "ready" ? guestLink.link ? guestFormLinkForScreen(guestLink.link, siteOrigin) : null : guestLink.state}/>}/>
       <DetailNavigation/>
 
       <section className="reservationCaseSection" id="estadia">
@@ -214,6 +224,12 @@ export default async function ReservationDetailPage({ params }: { params: Promis
           <DetailCard className="reservationGuestCard" eyebrow="Hóspedes · acesso restrito" title="Quem está nesta reserva">
             <ReservationClients reference={detail.reference} slots={reservationGuestSlots(detail)} clients={people.state === "ready" ? people.clients : null} readOnly={readOnly}
               fallback={{ titular: staysTitular, companions: companions.map((guest) => guest.name) }}/>
+          </DetailCard>
+          <DetailCard className="reservationGuestCard" eyebrow="Ficha do hóspede · acesso restrito" title="Dados enviados pelo hóspede">
+            {guestForms.state === "ready"
+              ? <GuestFormSubmissions items={guestFormSubmissionItems(guestForms.submissions)} readOnly={readOnly}
+                emptyText="Nenhuma ficha recebida ainda. Gere o link no topo da página e envie ao hóspede."/>
+              : <p className="reservationDetailMessage">{guestForms.state === "missing" ? "Ficha do hóspede aguardando atualização do banco." : "Não foi possível ler as fichas agora."}</p>}
           </DetailCard>
           <DetailCard eyebrow="Acomodação e ocupação" title={listingName}><KeyValue items={[["Categoria", listing?.propertyType ?? "Não informada pela Stays"], ["Capacidade", listing ? `${listing.maxGuests} hóspede${listing.maxGuests === 1 ? "" : "s"}` : "Não informada pela Stays"], ["Ocupação", `${detail.adults ?? 0} adulto(s) · ${detail.children ?? 0} criança(s) · ${detail.infants ?? 0} bebê(s)`], ["Diária média", money(adrCents)]]}/></DetailCard>
         </div>

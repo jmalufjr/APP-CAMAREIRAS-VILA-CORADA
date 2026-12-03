@@ -1,0 +1,33 @@
+/* Ficha do hóspede na área: controle do link (cabeçalho da reserva) e fichas recebidas (reserva e cliente). */
+.root{--ink:#342732;--muted:#746a70;--plum:#6b3557;--plum2:#512744;--soft:#f6eff3;--line:#e8dfe2;--paper:#fffdfb;display:grid;gap:8px;color:var(--ink)}
+.root *{box-sizing:border-box;min-width:0}
+.root :is(a,button,select,input):focus-visible{outline:3px solid #9b5980;outline-offset:2px}
+.link{display:grid;gap:8px;margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--paper)}
+.head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+.head strong{font-size:.8rem;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.badge{padding:2px 9px;border-radius:999px;background:var(--soft);color:var(--plum);font-size:.72rem;font-weight:800}
+.badge[data-status="active"]{background:#e6f4ea;color:#1e6b34}
+.badge[data-status="submitted"]{background:#e8eefb;color:#2a4a8a}
+.badge[data-status="expired"],.badge[data-status="inactive"]{background:#f4ecec;color:#8a3a3a}
+.meta{margin:0;color:var(--muted);font-size:.76rem;line-height:1.45}
+.url{display:flex;gap:6px;align-items:center}
+.url input{flex:1;min-height:34px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font:inherit;font-size:.78rem}
+.actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.actions select{min-height:34px;padding:4px 8px;border:1px solid #dccbd5;border-radius:8px;background:#fff;color:var(--ink);font:inherit;font-size:.78rem}
+.button{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:5px 12px;border:1px solid #dccbd5;border-radius:9px;background:#fff;color:var(--plum);font:inherit;font-size:.78rem;font-weight:750;cursor:pointer;text-decoration:none}
+.button:hover{border-color:var(--plum);background:#fcf7fa}
+.button:disabled{opacity:.55;cursor:wait}
+.primary{border-color:var(--plum);background:var(--plum);color:#fff}
+.primary:hover{border-color:var(--plum2);background:var(--plum2)}
+.error{margin:0;color:#9b2c2c;font-size:.76rem}
+.ok{margin:0;color:#1e6b34;font-size:.76rem}
+.list{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+.item{display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--paper)}
+.itemHead{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}
+.itemHead strong{font-size:.9rem;font-weight:800}
+.itemHead span{color:var(--muted);font-size:.74rem}
+.facts{display:grid;grid-template-columns:minmax(110px,auto) 1fr;gap:4px 12px;margin:0;font-size:.8rem;line-height:1.4}
+.facts dt{color:var(--muted);font-weight:700}
+.facts dd{margin:0;overflow-wrap:anywhere}
+.reviewed{color:#1e6b34;font-size:.76rem;font-weight:700}
+.empty{margin:0;padding:10px 12px;border-radius:10px;background:#fbf6ec;color:#77531e;font-size:.8rem;line-height:1.45}

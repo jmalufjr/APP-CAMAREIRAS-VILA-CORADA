@@ -10,6 +10,8 @@ import {
   CLIENTS_PENDING_MESSAGE, CLIENTS_UNAVAILABLE_MESSAGE, CLIENT_NOTE_KIND_LABELS, CLIENT_ROLE_LABELS, clientDocumentLabel, clientInitials, maskPhone,
 } from "@/gestao/lib/clients/clients";
 import { getClientDetail, type ClientNote } from "@/gestao/lib/clients/clients.server";
+import { GuestFormSubmissions } from "@/gestao/components/guest-form/guest-form-submissions";
+import { guestFormSubmissionItems, guestFormSubmissions } from "@/gestao/lib/guest-form/guest-form.server";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Cliente · Vila Corada" };
@@ -48,6 +50,7 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
   </section>;
   const identity = getBoundSessionIdentity((await cookies()).getAll());
   const { client, reservations, notes } = result;
+  const guestForms = await guestFormSubmissions({ clientId: client.id });
   const issued = notes.filter(note => note.status === "issued");
   const billed = issued.reduce((sum, note) => sum + (note.amountCents ?? 0), 0);
   const lastStay = reservations.find(reservation => reservation.checkInDate)?.checkInDate ?? null;
@@ -93,6 +96,11 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
             </li>;
           })}</ul> : <div className={styles.empty}><strong>Nenhuma estadia ainda</strong><p>As reservas aparecem aqui quando o cliente é titular ou acompanhante.</p></div>}
         </section>
+
+        {guestForms.state === "ready" && guestForms.submissions.length ? <section className={styles.card} aria-labelledby="cliente-fichas">
+          <div className={styles.cardHead}><div><h2 id="cliente-fichas">Fichas enviadas pelo hóspede</h2><p>O que o cliente preencheu pelo link da reserva. Confira e corrija o cadastro ao lado se precisar.</p></div></div>
+          <GuestFormSubmissions items={guestFormSubmissionItems(guestForms.submissions)} readOnly={identity?.readOnly === true} showReservation emptyText=""/>
+        </section> : null}
 
         <section className={styles.card} aria-labelledby="cliente-notas">
           <div className={styles.cardHead}><div><h2 id="cliente-notas">Notas fiscais</h2><p>Notas de hospedagem e de consumo emitidas com o CPF/CNPJ deste cliente.</p></div></div>
