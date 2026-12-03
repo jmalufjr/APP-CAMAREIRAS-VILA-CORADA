@@ -113,7 +113,7 @@ function paymentXml(payment: NfcePaymentInput): string {
  * NFC-e aceita, também para empresa. xNome é opcional com CPF e obrigatório com CNPJ (nota para empresa sem a razão
  * social não é montada). Em homologação o nome é sempre o texto oficial do ambiente de teste.
  */
-function recipientXml(input: Pick<NfceBuildInput, "consumerCpf" | "consumerDocument" | "consumerName">, homologation: boolean): string {
+function recipientXml(input: Pick<NfceBuildInput, "consumerCpf" | "consumerDocument" | "consumerName" | "consumerEmail">, homologation: boolean): string {
   const blank = (value: unknown) => value === undefined || value === null || value === "";
   const cpf = blank(input.consumerCpf) ? null : onlyDigits(input.consumerCpf);
   if (cpf !== null && !isValidCpf(cpf)) throw new Error("NFCE_CONSUMER_CPF_INVALID");
@@ -129,10 +129,18 @@ function recipientXml(input: Pick<NfceBuildInput, "consumerCpf" | "consumerDocum
     // xNome tem de 2 a 60 caracteres; nome maior é recusado (nunca cortado em silêncio) e nome sem documento não existe no leiaute.
     if (name.length < 2 || name.length > 60 || document === null) throw new Error("NFCE_CONSUMER_NAME_INVALID");
   }
+  let email = "";
+  if (!blank(input.consumerEmail)) {
+    if (typeof input.consumerEmail !== "string") throw new Error("NFCE_CONSUMER_EMAIL_INVALID");
+    email = input.consumerEmail.trim();
+    // email (TString 1-60 no leiaute): sem espaço, com @ e ponto, e só junto com o documento.
+    if (email.length > 60 || !/^[^\s@<>&"']+@[^\s@<>&"']+\.[^\s@<>&"']+$/.test(email) || document === null) throw new Error("NFCE_CONSUMER_EMAIL_INVALID");
+  }
   if (document === null) return "";
   const xNome = homologation ? HOMOLOGATION_RECIPIENT_TEXT : name;
   if (document.length === 14 && !xNome) throw new Error("NFCE_CONSUMER_NAME_REQUIRED");
-  return `<dest>${document.length === 14 ? `<CNPJ>${document}</CNPJ>` : `<CPF>${document}</CPF>`}${xNome ? tag("xNome", xNome) : ""}<indIEDest>9</indIEDest></dest>`;
+  // Ordem do leiaute: ... indIEDest, IE, ISUF, IM, email. O e-mail é o último filho de <dest>.
+  return `<dest>${document.length === 14 ? `<CNPJ>${document}</CNPJ>` : `<CPF>${document}</CPF>`}${xNome ? tag("xNome", xNome) : ""}<indIEDest>9</indIEDest>${email ? tag("email", email) : ""}</dest>`;
 }
 
 function additionalInfoXml(value: string | null | undefined): string {

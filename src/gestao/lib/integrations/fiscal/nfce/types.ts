@@ -104,6 +104,8 @@ export type NfceBuildInput = {
    * oficial do ambiente de teste no lugar do nome.
    */
   consumerName?: string | null;
+  /** E-mail do cliente (último campo de <dest>). Só vale junto com o documento. */
+  consumerEmail?: string | null;
   qr: NfceQrConfig;
   urlChave: string;
   /** verProc. */
@@ -365,7 +367,7 @@ export type NfceSealedPayload = {
    * Documento do cliente, só dígitos: cpf (11) OU cnpj (14), nunca os dois; cpf null e sem cnpj = não identificado.
    * name é o nome que a pessoa informou para a nota. As notas gravadas antes do CNPJ só têm { cpf }.
    */
-  consumer: { cpf: string | null; cnpj?: string | null; name?: string | null };
+  consumer: { cpf: string | null; cnpj?: string | null; name?: string | null; email?: string | null; phone?: string | null };
   /** Retrato da conta no instante da emissão. */
   account: { id: string; version: number; paidAt: string | null; paymentMethod: string | null; paidCents: number; suiteLabel?: string | null };
   items: NfceSealedItem[];

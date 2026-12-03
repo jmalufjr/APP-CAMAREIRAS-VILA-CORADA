@@ -68,7 +68,7 @@ export type LodgingNoteCard = {
    * Tomador informado na preparação; null = sem tomador identificado. O e-mail vai junto porque o painel da
    * reserva prepara a nota de novo antes de autorizar: sem ele, o e-mail já salvo seria regravado em branco.
    */
-  recipient: { name: string; document: string; email: string } | null;
+  recipient: { name: string; document: string; email: string; phone?: string } | null;
   /** Texto do serviço que vai (ou foi) na nota; null quando não foi possível conferir a reserva. */
   description: string | null;
   /** O check-out já passou (a nota só sai depois dele); null quando não foi possível conferir. */
@@ -141,7 +141,7 @@ export type ConsumptionAccountCard = {
  * a nota sai com os dados de quem se hospedou, o beneficiário do serviço). cpf null = a Stays não tem CPF válido.
  * Vai só para a sessão que abre a confirmação de emissão; o CPF nunca entra em log nem em lista.
  */
-export type ReservationGuestForNote = { name: string; email: string | null; cpf: string | null; foreignDocument: boolean };
+export type ReservationGuestForNote = { name: string; email: string | null; cpf: string | null; foreignDocument: boolean; phone?: string | null };
 export type ReservationNotesPanel = {
   reference: string;
   reservationExternalId: string;
@@ -252,7 +252,8 @@ async function lodgingCard(reference: string, externalId: string): Promise<{ car
       includesConsumption: !sent ? false : invoice!.scope === "total" ? true
         : editor.oldLodgingNote.kind === "check" ? null : editor.oldLodgingNote.kind === "covers",
       oldRule: sent && invoice!.scope === "lodging_only" ? lodgingNoteMayCarryConsumption(invoice) : null,
-      recipient: named ? { name: editor.recipient.name, document: editor.recipient.document, email: editor.recipient.email ?? "" } : null,
+      recipient: named ? { name: editor.recipient.name, document: editor.recipient.document, email: editor.recipient.email ?? "",
+        ...(editor.recipient.phone ? { phone: editor.recipient.phone } : {}) } : null,
       description: editor.description, eligible, configured, amountMismatch,
       currentAmountCents: invoice?.status === "issued" ? editor.expectedCents : null,
       blocks, manageHref, pdfHref: downloadable ? pdfHref(invoice!.id) : null, xmlHref: downloadable ? xmlHref(invoice!.id) : null,
@@ -421,10 +422,11 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
 }
 
 /** O titular da reserva para a nota; null sem cadastro lido. */
-export function guestForNote(client: { name: string; email: string | null; cpf?: string | null; foreignDocument?: boolean } | null | undefined): ReservationGuestForNote | null {
+export function guestForNote(client: { name: string; email: string | null; cpf?: string | null; foreignDocument?: boolean; phone?: string | null } | null | undefined): ReservationGuestForNote | null {
   const name = client?.name?.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
   if (!client || !name) return null;
-  return { name: name.slice(0, 150), email: client.email?.trim() || null, cpf: client.cpf ?? null, foreignDocument: client.foreignDocument === true };
+  return { name: name.slice(0, 150), email: client.email?.trim() || null, cpf: client.cpf ?? null, foreignDocument: client.foreignDocument === true,
+    ...(client.phone ? { phone: client.phone } : {}) };
 }
 
 /** Bloqueios de uma conta numa lista só (os da conta primeiro, depois os de cada produto), para a tela. */

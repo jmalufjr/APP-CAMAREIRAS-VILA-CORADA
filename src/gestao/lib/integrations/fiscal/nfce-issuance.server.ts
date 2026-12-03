@@ -619,6 +619,9 @@ export type NfceIssueInput = {
   consumerDocument?: string | null;
   /** Nome do cliente para sair na nota (cabem 60 letras; o que passar é cortado). Opcional, e só vale junto com o documento. */
   consumerName?: string | null;
+  /** E-mail (sai no <dest>) e telefone (só guardado) do cliente. Opcionais, e só valem junto com o documento. */
+  consumerEmail?: string | null;
+  consumerPhone?: string | null;
   /** Identificador do clique (uuid gerado na tela): o mesmo pedido repetido nunca gera duas notas. */
   requestId: string;
   actor: string;
@@ -649,6 +652,7 @@ export type NfceIssueInput = {
 };
 
 /** Frase de quando a nota de consumo ia sair sem identificação e sem o switch "Só passaporte". */
+export const GUEST_CONSUMER_NAME_REQUIRED = "Informe o nome de quem recebe a nota. Nada foi emitido.";
 export const GUEST_CONSUMER_REQUIRED = "A nota sai com os dados do hóspede: informe o CPF dele ou o CPF/CNPJ de quem paga. Hóspede estrangeiro só com passaporte: ligue \"Só passaporte\". Nada foi emitido.";
 
 /**
@@ -668,7 +672,8 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
   const accountId = input.accountId.toLowerCase();
   const requestId = input.requestId.toLowerCase();
   // CPF ou CNPJ e nome do cliente: tudo opcional. Documento com dígito errado ou nome fora do tamanho param aqui.
-  const consumer = parseNfceConsumer({ consumerDocument: input.consumerDocument, consumerCpf: input.consumerCpf, consumerName: input.consumerName });
+  const consumer = parseNfceConsumer({ consumerDocument: input.consumerDocument, consumerCpf: input.consumerCpf, consumerName: input.consumerName,
+    consumerEmail: input.consumerEmail, consumerPhone: input.consumerPhone });
 
   // Camada 1: chave ligada, configuração completa, cifra e certificado. Sem qualquer um deles, nada é transmitido.
   if (!nfceIssuanceEnabled()) throw new NfceError("ISSUANCE_DISABLED");
@@ -714,6 +719,8 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
   // Decisão de 02/12/2026: a nota sai com os dados do beneficiário e não sai sem identificação, salvo hóspede
   // estrangeiro só com passaporte (switch da confirmação, até a contabilidade decidir; 03/12/2026).
   if (!consumer && input.requireConsumer && !input.foreignGuest) throw new NfceError("CONSUMER_INVALID", { text: GUEST_CONSUMER_REQUIRED });
+  // Pedido de 03/12/2026: nome e CPF/CNPJ obrigatórios na confirmação (telefone e e-mail, opcionais).
+  if (consumer && !consumer.name && input.requireConsumer) throw new NfceError("CONSUMER_INVALID", { text: GUEST_CONSUMER_NAME_REQUIRED });
   if (configuration.environment === "production") await requireAcceptedTestNote(configuration.qr.version);
 
   const items = sealedNfceItems(preview.items, preview.serviceFeeMode, preview.serviceFeeCents);
@@ -779,6 +786,7 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
         number: reserved.number, issuedAt, items: nfceItemInputs(items), payments, consumerCpf: consumer?.kind === "cpf" ? consumer.document : null,
         // Só quando existem: nota sem documento, ou só com CPF, é montada exatamente como sempre foi.
         ...(consumer?.kind === "cnpj" ? { consumerDocument: consumer.document } : {}), ...(consumer?.name ? { consumerName: consumer.name } : {}),
+        ...(consumer?.email && consumer.email.length <= 60 ? { consumerEmail: consumer.email } : {}),
         qr: configuration.qr, urlChave: configuration.urlChave, softwareVersion: SOFTWARE_VERSION });
       accessKey = built.accessKey;
       signedXml = supplemented(core, core.signNfceXml(built.xml, certificate), accessKey, configuration.environment, configuration);

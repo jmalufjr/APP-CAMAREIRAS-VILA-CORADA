@@ -93,17 +93,22 @@ export async function issueLodgingNote(transport: IssueTransport, input: {
  * Quem recebe a nota de consumo: consumerDocument é o CPF (11 números) ou o CNPJ (14) e consumerName, o nome
  * opcional. O CPF vai também em consumerCpf, o campo que a rota sempre leu. Sem documento, a nota sai sem identificação.
  */
-export function consumerPayload(document: string | null | undefined, name?: string | null): { consumerDocument?: string; consumerCpf?: string; consumerName?: string } {
+export function consumerPayload(document: string | null | undefined, name?: string | null, email?: string | null, phone?: string | null):
+  { consumerDocument?: string; consumerCpf?: string; consumerName?: string; consumerEmail?: string; consumerPhone?: string } {
   const digits = typeof document === "string" ? document.replace(/\D/g, "") : "";
   if (digits.length !== 11 && digits.length !== 14) return {};
   const clean = typeof name === "string" ? name.replace(/\s+/g, " ").trim().slice(0, 60) : "";
-  return { consumerDocument: digits, ...(digits.length === 11 ? { consumerCpf: digits } : {}), ...(clean ? { consumerName: clean } : {}) };
+  const mail = typeof email === "string" ? email.trim() : "";
+  const tel = typeof phone === "string" ? phone.replace(/\D/g, "") : "";
+  return { consumerDocument: digits, ...(digits.length === 11 ? { consumerCpf: digits } : {}), ...(clean ? { consumerName: clean } : {}),
+    ...(mail ? { consumerEmail: mail } : {}), ...(tel ? { consumerPhone: tel } : {}) };
 }
 
 export async function issueConsumptionNote(transport: IssueTransport, input: {
   reference: string; accountId: string; requestId: string;
   /** CPF ou CNPJ de quem recebe (só números); null = sem identificação. */ consumerDocument?: string | null;
   /** Nome na nota (opcional; só vale com documento). */ consumerName?: string | null;
+  /** E-mail (sai na nota) e telefone (só guardado) de quem recebe; opcionais. */ consumerEmail?: string | null; consumerPhone?: string | null;
   /** Nome antigo de consumerDocument, quando só existia CPF. */ consumerCpf?: string | null;
   /** O que a pessoa viu na confirmação. */ seen: { amountCents: number; itemsHash: string; accountVersion: number | null };
   /** Forma de pagamento escolhida na confirmação (conta paga sem forma registrada, ou consumo lançado à mão). */ paymentMethod?: string | null;
@@ -112,7 +117,7 @@ export async function issueConsumptionNote(transport: IssueTransport, input: {
 }): Promise<IssueResult & { /** O servidor respondeu a este pedido (o identificador do pedido não deve ser reaproveitado). */ answered: boolean }> {
   const { reference, accountId, seen } = input;
   const result = await transport.post(NFCE_ISSUE, {
-    accountId, requestId: input.requestId, ...consumerPayload(input.consumerDocument ?? input.consumerCpf, input.consumerName),
+    accountId, requestId: input.requestId, ...consumerPayload(input.consumerDocument ?? input.consumerCpf, input.consumerName, input.consumerEmail, input.consumerPhone),
     ...(input.foreignGuest ? { foreignGuest: true } : {}),
     ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
     ...(input.source === "manual" ? { source: "manual" } : {}),
@@ -189,11 +194,13 @@ export function afterIssue(kind: NoteIssueKind, result: IssueResult): IssueStep 
  */
 const pendingRequests = new Map<string, string>();
 const requestKey = (accountId: string, consumer: string | null, itemsHash: string) => `${accountId}:${consumer ?? ""}:${itemsHash}`;
-/** Quem recebe a nota, para o identificador do pedido: mudar o documento ou o nome é outro pedido. */
-export function consumerKey(document: string | null, name?: string | null): string | null {
+/** Quem recebe a nota, para o identificador do pedido: mudar o documento, o nome, o e-mail ou o telefone é outro pedido. */
+export function consumerKey(document: string | null, name?: string | null, email?: string | null, phone?: string | null): string | null {
   if (!document) return null;
   const clean = name ? name.replace(/\s+/g, " ").trim() : "";
-  return clean ? `${document}|${clean}` : document;
+  const contact = [email?.trim() ?? "", phone ?? ""].filter(Boolean).join("|");
+  const base = clean ? `${document}|${clean}` : document;
+  return contact ? `${base}|${contact}` : base;
 }
 export function consumptionRequestId(accountId: string, cpf: string | null, itemsHash: string): string {
   const key = requestKey(accountId, cpf, itemsHash);

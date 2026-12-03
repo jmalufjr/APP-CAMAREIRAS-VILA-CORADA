@@ -15,8 +15,8 @@ import {
 } from "./note-issue-flow";
 import { IssueConfirmation, NoteBlockList, NoteFeedbackLine, NoteItemsTable, NoteLines } from "./note-pieces";
 import {
-  CONSUMPTION_CNPJ_NOTICE, NAME_CUT_MESSAGE, NAME_MAX, applyLookupToIdentity, applySuggestedName, caretAfterDigits,
-  changeIdentityDocument, changeIdentityEmail, changeIdentityName, checkIdentity, createTaxIdLookupScheduler, digitsBeforeCaret, documentFieldMessage,
+  CONSUMPTION_CNPJ_NOTICE, CONSUMPTION_PHONE_NOTE, NAME_CUT_MESSAGE, NAME_MAX, applyLookupToIdentity, applySuggestedName, caretAfterDigits,
+  changeIdentityDocument, changeIdentityEmail, changeIdentityName, changeIdentityPhone, checkIdentity, createTaxIdLookupScheduler, digitsBeforeCaret, documentFieldMessage,
   FOREIGN_GUEST_LABEL, FOREIGN_GUEST_NOTE, foreignGuestByDefault, identityFromGuest, identityFromSaved, nameRequired, lookupCardView, lookupInvalidMessage, lookupStateFor, readTaxId,
   type IdentityCheck, type IdentityNoteKind, type NoteGuest, type NoteIdentity, type TaxIdLookupState,
 } from "./note-recipient";
@@ -33,9 +33,9 @@ import {
  * O valor mostrado vai junto no pedido. Se o servidor for emitir outro valor, nada é enviado e a confirmação
  * reabre com o valor novo ("O valor da nota mudou para R$ X. Confira e confirme de novo.").
  *
- * Quem recebe a nota: um campo só, "CPF ou CNPJ na nota", igual nas duas notas (ver note-recipient.ts). Ele já abre
- * com o titular da reserva (CPF, nome e e-mail da Stays): a nota sai com os dados do beneficiário do serviço e, com
- * CPF na Stays, não pode sair sem identificação. Sem CPF na Stays, em branco a nota sai sem identificação.
+ * Quem recebe a nota: CPF ou CNPJ, nome, telefone e e-mail, iguais nas duas notas (ver note-recipient.ts). Os campos
+ * já abrem com o titular da reserva (dados da Stays) e são todos editáveis. A nota sai com os dados do beneficiário:
+ * nome e CPF/CNPJ obrigatórios, telefone e e-mail opcionais; sem dados, só com o switch "Só passaporte".
  * Número completo e válido dispara a consulta que sugere o nome.
  */
 export type NoteIssueOutcome = {
@@ -80,12 +80,13 @@ export function NotReadyContent({ message, blocks }: { message: string; blocks: 
  * ou alerta). Com CPF não existe consulta de nome: o cartão diz "CPF válido." em tom neutro e o hóspede da reserva
  * aparece só no botão "Usar o nome do hóspede (...)", enquanto o campo não tiver esse nome.
  */
-export function LookupCard({ lookup, kind = "lodging", currentName = "", busy = false, onUseName }: {
+export function LookupCard({ lookup, kind = "lodging", currentName = "", busy = false, onUseName, guest }: {
   lookup: TaxIdLookupState; kind?: IdentityNoteKind;
+  /** Titular da reserva: numa nota de reserva o nome é obrigatório, e as frases da consulta pedem o nome. */ guest?: NoteGuest | null;
   /** O que está no campo "Nome na nota": com o nome sugerido já lá, o botão não aparece. */ currentName?: string;
   busy?: boolean; onUseName?: () => void;
 }) {
-  const view = lookupCardView(lookup, kind);
+  const view = lookupCardView(lookup, kind, guest);
   if (!view) return null;
   const suggestion = view.suggestion;
   const offer = !!suggestion && !!onUseName && currentName.trim() !== suggestion.name.slice(0, NAME_MAX[kind]).trim();
@@ -99,8 +100,9 @@ export function LookupCard({ lookup, kind = "lodging", currentName = "", busy = 
 }
 
 /**
- * "Quem recebe a nota": o campo único de CPF ou CNPJ, o resultado da consulta e o nome que vai na nota (mais o
- * e-mail, na nota de hospedagem). O nome e o e-mail só aparecem com um número completo e válido.
+ * "Quem recebe a nota": CPF ou CNPJ, nome, telefone e e-mail, sempre à vista e editáveis (pedido de 03/12/2026).
+ * Na nota de uma reserva, nome e CPF/CNPJ são obrigatórios; telefone e e-mail, opcionais. O resultado da consulta
+ * do número aparece com um número completo e válido.
  */
 export function RecipientFields({ kind, identity, check, lookup = IDLE_LOOKUP, busy, onIdentity, guest, foreignGuest = false, onForeignGuest }: {
   kind: IdentityNoteKind; identity: NoteIdentity; check: IdentityCheck; lookup?: TaxIdLookupState; busy: boolean; onIdentity: (value: NoteIdentity) => void;
@@ -130,7 +132,8 @@ export function RecipientFields({ kind, identity, check, lookup = IDLE_LOOKUP, b
   const waitingName = lookup.status === "loading" && !identity.name.trim();
   const nameError = !check.ok && check.field === "name" && !waitingName ? check.message : null;
   const emailError = !check.ok && check.field === "email" ? check.message : null;
-  const showDetails = reading.status === "valid" && !documentError;
+  const phoneError = !check.ok && check.field === "phone" ? check.message : null;
+  const showLookup = reading.status === "valid" && !documentError;
   // Só a nota de consumo corta o nome em 60 letras; o aviso some quando a pessoa mexe no nome.
   const nameCut = kind === "consumption" && identity.nameCut === true;
   const foreignSwitch = onForeignGuest ? <label className={styles.foreignSwitch}>
@@ -160,25 +163,33 @@ export function RecipientFields({ kind, identity, check, lookup = IDLE_LOOKUP, b
       {guestDocument ? <p className={styles.hint}>CPF do titular da reserva, do cadastro da Stays.</p> : null}
     </div>
     {foreignSwitch}
-    {showDetails ? <>
+    {showLookup ? <>
       {kind === "consumption" && reading.kind === "cnpj" ? <p className={styles.notice} role="note">{CONSUMPTION_CNPJ_NOTICE}</p> : null}
-      <LookupCard lookup={lookup} kind={kind} currentName={identity.name} busy={busy} onUseName={() => onIdentity(applySuggestedName(kind, identity, lookup))}/>
-      <div className={styles.field}>
-        <label htmlFor={`${fieldId}-name`}>Nome na nota{nameRequired(kind, reading.kind) ? null : <> <small>(opcional)</small></>}</label>
-        <input id={`${fieldId}-name`} autoComplete="off" maxLength={NAME_MAX[kind]} disabled={busy} placeholder={waitingName ? "Buscando o nome…" : undefined}
-          value={identity.name} onChange={event => onIdentity(changeIdentityName(identity, event.target.value))}
-          aria-invalid={nameError !== null} aria-describedby={nameError ? `${fieldId}-name-help` : nameCut ? `${fieldId}-name-cut` : undefined}/>
-        {nameError ? <p id={`${fieldId}-name-help`} className={styles.inlineError} role="alert">{nameError}</p> : null}
-        {nameCut && !nameError ? <p id={`${fieldId}-name-cut`} className={styles.hint}>{NAME_CUT_MESSAGE}</p> : null}
-      </div>
-      {kind === "lodging" ? <div className={styles.field}>
-        <label htmlFor={`${fieldId}-email`}>E-mail <small>(opcional)</small></label>
-        <input id={`${fieldId}-email`} type="email" autoComplete="off" maxLength={80} disabled={busy}
-          value={identity.email} onChange={event => onIdentity(changeIdentityEmail(identity, event.target.value))}
-          aria-invalid={emailError !== null} aria-describedby={emailError ? `${fieldId}-email-help` : undefined}/>
-        {emailError ? <p id={`${fieldId}-email-help`} className={styles.inlineError} role="alert">{emailError}</p> : null}
-      </div> : null}
+      <LookupCard lookup={lookup} kind={kind} guest={guest} currentName={identity.name} busy={busy} onUseName={() => onIdentity(applySuggestedName(kind, identity, lookup))}/>
     </> : null}
+    <div className={styles.field}>
+      <label htmlFor={`${fieldId}-name`}>Nome na nota{nameRequired(kind, reading.kind, guest) ? null : <> <small>(opcional)</small></>}</label>
+      <input id={`${fieldId}-name`} autoComplete="off" maxLength={NAME_MAX[kind]} disabled={busy} placeholder={waitingName ? "Buscando o nome…" : undefined}
+        value={identity.name} onChange={event => onIdentity(changeIdentityName(identity, event.target.value))}
+        aria-invalid={nameError !== null} aria-describedby={nameError ? `${fieldId}-name-help` : nameCut ? `${fieldId}-name-cut` : undefined}/>
+      {nameError ? <p id={`${fieldId}-name-help`} className={styles.inlineError} role="alert">{nameError}</p> : null}
+      {nameCut && !nameError ? <p id={`${fieldId}-name-cut`} className={styles.hint}>{NAME_CUT_MESSAGE}</p> : null}
+    </div>
+    <div className={styles.field}>
+      <label htmlFor={`${fieldId}-phone`}>Telefone <small>(opcional)</small></label>
+      <input id={`${fieldId}-phone`} type="tel" autoComplete="off" inputMode="tel" maxLength={24} disabled={busy} placeholder="Com DDD"
+        value={identity.phone ?? ""} onChange={event => onIdentity(changeIdentityPhone(identity, event.target.value))}
+        aria-invalid={phoneError !== null} aria-describedby={phoneError ? `${fieldId}-phone-help` : kind === "consumption" ? `${fieldId}-phone-note` : undefined}/>
+      {phoneError ? <p id={`${fieldId}-phone-help`} className={styles.inlineError} role="alert">{phoneError}</p>
+        : kind === "consumption" ? <p id={`${fieldId}-phone-note`} className={styles.hint}>{CONSUMPTION_PHONE_NOTE}</p> : null}
+    </div>
+    <div className={styles.field}>
+      <label htmlFor={`${fieldId}-email`}>E-mail <small>(opcional)</small></label>
+      <input id={`${fieldId}-email`} type="email" autoComplete="off" maxLength={kind === "consumption" ? 60 : 80} disabled={busy}
+        value={identity.email} onChange={event => onIdentity(changeIdentityEmail(identity, event.target.value))}
+        aria-invalid={emailError !== null} aria-describedby={emailError ? `${fieldId}-email-help` : undefined}/>
+      {emailError ? <p id={`${fieldId}-email-help`} className={styles.inlineError} role="alert">{emailError}</p> : null}
+    </div>
   </div>;
 }
 
@@ -403,7 +414,7 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
   async function confirm() {
     if (inFlight.current || !canConfirm || !check.ok) return;
     // Quem recebe a nota de hospedagem passa pela mesma conferência da rota: em branco ou CPF/CNPJ com nome.
-    const recipient = kind === "lodging" ? parseRecipient({ document: check.document ?? "", name: check.name ?? "", email: check.email ?? "" }) : null;
+    const recipient = kind === "lodging" ? parseRecipient({ document: check.document ?? "", name: check.name ?? "", email: check.email ?? "", phone: check.phone ?? "" }) : null;
     if (kind === "lodging" && !recipient) return;
     inFlight.current = true; setPhase("sending"); setError(null);
     // A partir daqui a situação das notas pode mudar, mesmo que a janela seja fechada antes da resposta.
@@ -413,9 +424,10 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
         settle(await issueLodgingNote(transport, { reference, recipient, seenAmountCents: lodgingAmount, revision: lodgingPlan.revision, foreignGuest }), null);
       } else if (kind === "consumption" && consumptionPlan?.ready) {
         const { account, amountCents, itemsHash, accountVersion } = consumptionPlan;
-        const consumer = consumerKey(check.document, check.name);
+        const consumer = consumerKey(check.document, check.name, check.email, check.phone);
         const requestId = consumptionRequestId(account.accountId, consumer, itemsHash);
-        const issued = await issueConsumptionNote(transport, { reference, accountId: account.accountId, consumerDocument: check.document, consumerName: check.name, requestId, foreignGuest,
+        const issued = await issueConsumptionNote(transport, { reference, accountId: account.accountId, consumerDocument: check.document, consumerName: check.name,
+          consumerEmail: check.email, consumerPhone: check.phone, requestId, foreignGuest,
           seen: { amountCents, itemsHash, accountVersion },
           ...(paymentOptions.length ? { paymentMethod } : {}), ...(account.source === "manual" ? { source: "manual" as const } : {}) });
         if (issued.answered) settleConsumptionRequest(account.accountId, consumer, itemsHash);

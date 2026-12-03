@@ -1,4 +1,5 @@
 import { isImportedConsumption, lodgingNoteAmount, type RoutingCharge } from "./consumption-note-routing";
+import { cleanEmail, phoneDigits } from "./contact";
 import { isValidTaxId } from "./tax-id";
 
 export type InvoiceState = "draft" | "submitting" | "unknown" | "rejected" | "issued" | "cancelled";
@@ -20,7 +21,8 @@ export function invoiceSentAt(payload: { note?: { xml?: unknown } | null; signed
   };
   return read(payload?.note?.xml, "dhProc") ?? read(payload?.signedXml, "dhEmi");
 }
-export type Recipient = { document: string; name: string; email: string };
+/** phone: só números, opcional (as notas gravadas antes de 03/12/2026 não têm). */
+export type Recipient = { document: string; name: string; email: string; phone?: string };
 type InvoiceStay = {
   reference: string; primaryGuestName: string | null; originName: string | null;
   checkInDate: string; checkOutDate: string;
@@ -116,12 +118,13 @@ export function parseRecipient(input: unknown): Recipient | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const row = input as Record<string, unknown>;
   if (![row.document, row.name, row.email].every(v => typeof v === "string")) return null;
+  if (row.phone !== undefined && row.phone !== null && typeof row.phone !== "string") return null;
   const document = (row.document as string).replace(/[.\-\/\s]/g, "");
-  const name = (row.name as string).trim(); const email = (row.email as string).trim();
-  if (!document && !name && !email) return { document: "", name: "", email: "" };
-  if (!validTaxDocument(document) || name.length < 2 || name.length > 150 || /[\x00-\x1f]/.test(name)
-    || email.length > 80 || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return null;
-  return { document, name, email };
+  const name = (row.name as string).trim(); const email = cleanEmail(row.email); const phone = phoneDigits(row.phone);
+  if (email === null || phone === null) return null;
+  if (!document && !name && !email && !phone) return { document: "", name: "", email: "" };
+  if (!validTaxDocument(document) || name.length < 2 || name.length > 150 || /[\x00-\x1f]/.test(name)) return null;
+  return phone ? { document, name, email, phone } : { document, name, email };
 }
 /** CPF (11 números) ou CNPJ (14 números), sem máscara, com os dígitos verificadores certos. A conta fica em ./tax-id. */
 export function validTaxDocument(value: string) {

@@ -27,7 +27,7 @@ export async function POST(request: NextRequest) {
   // Consumo lançado à mão (source "manual") e forma de pagamento escolhida na confirmação.
   const issueOptions = parseNfceIssueOptions(body);
   if (!issueOptions) return invalid();
-  for (const field of ["consumerCpf", "consumerDocument", "consumerName"] as const) {
+  for (const field of ["consumerCpf", "consumerDocument", "consumerName", "consumerEmail", "consumerPhone"] as const) {
     if (body[field] !== undefined && body[field] !== null && typeof body[field] !== "string") return invalid();
   }
   if (body.accountVersion !== undefined && typeof body.accountVersion !== "number") return invalid();
@@ -42,6 +42,8 @@ export async function POST(request: NextRequest) {
       requireConfirmation: true, ...issueOptions, requireConsumer: true, foreignGuest: body.foreignGuest === true,
       ...(typeof body.consumerDocument === "string" ? { consumerDocument: body.consumerDocument } : {}),
       ...(typeof body.consumerName === "string" ? { consumerName: body.consumerName } : {}),
+      ...(typeof body.consumerEmail === "string" ? { consumerEmail: body.consumerEmail } : {}),
+      ...(typeof body.consumerPhone === "string" ? { consumerPhone: body.consumerPhone } : {}),
       ...(body.accountVersion !== undefined ? { expectedAccountVersion: body.accountVersion } : {}),
       ...(expectedItemsHash !== undefined ? { expectedItemsHash } : {}),
       ...(body.expectedAmountCents !== undefined ? { expectedAmountCents: body.expectedAmountCents } : {}),
