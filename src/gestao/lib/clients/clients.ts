@@ -168,6 +168,24 @@ export function nameDigest(name: string): string {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
+/**
+ * Nome que a Stays (ou o canal de venda) põe no lugar do hóspede que ninguém informou: "adult1", "Adulto 2",
+ * "Child 1", "Criança", "Hóspede 3", "Guest", "Infant", "Bebê", "N/A"... Não é pessoa: não vira cliente.
+ */
+const PLACEHOLDER_NAME = /^(?:(?:adult[oae]?s?|child(?:ren)?|crian[cç]as?|infants?|beb[eê]s?|baby|kids?|guests?|h[oó]spedes?|pax|pessoa|cliente|acompanhante|titular|teen|menor|nome)\s*(?:n[ºo°.]?\s*)?[-#_.]?\s*\d*|n\/?a|sem nome|n[aã]o informado|desconhecido|unknown|none|null|undefined|test[e]?|xxx+)$/;
+/**
+ * O mesmo filtro em expressão regular do Postgres (operador ~*, sem diferença de maiúsculas), para esconder das listas
+ * os marcadores que entraram antes deste filtro existir. Inclui nome sem nenhuma letra.
+ */
+export const PLACEHOLDER_NAME_SQL = "^[[:space:]]*((adult[oae]?s?|child(ren)?|crian[cç]as?|infants?|beb[eêe]s?|baby|kids?|guests?|h[oó]spedes?|pax|pessoa|cliente|acompanhante|titular|teen|menor|nome)[[:space:]]*(n[ºo°.]?[[:space:]]*)?[-#_.]?[[:space:]]*[0-9]*|n/?a|sem nome|n[aã]o informado|desconhecido|unknown|none|null|undefined|teste?|x{3,}|[^[:alpha:]]*)[[:space:]]*$";
+export function isPlaceholderGuestName(name: string | null | undefined): boolean {
+  const comparable = comparableName(name ?? "");
+  if (!/\p{L}/u.test(comparable)) return true;
+  const letters = comparable.replace(/[^\p{L}]/gu, "");
+  if (letters.length < 2) return true;
+  return PLACEHOLDER_NAME.test(comparable);
+}
+
 const STAYS_ID = /^[A-Za-z0-9_-]{1,120}$/;
 /** Data de verdade (AAAA-MM-DD que existe no calendário): "2025-13-40" derrubaria a gravação inteira da reserva. */
 const DATE = { test: (value: string | null | undefined) => {
@@ -189,7 +207,7 @@ const validEmail = (value: string | null | undefined) => {
  *  - acompanhante = cada outro hóspede da lista. Chave: o id que a Stays der para o hóspede ("guest:<id>"); sem id,
  *    "guest:<reserva>:<resumo do nome>" (o mesmo acompanhante sem documento vira um cliente por reserva);
  *  - o hóspede da lista com o mesmo nome, CPF ou passaporte do titular é o próprio titular (completa o que faltar).
- * Nome com menos de 2 letras é ignorado. Nada aqui lança.
+ * Nome com menos de 2 letras, ou de marcador ("adult1", "Adulto 2", "Child 1"...), é ignorado. Nada aqui lança.
  */
 export function clientsFromStaysReservation(detail: Pick<StaysReservationDetail, "externalId" | "reference" | "clientId" | "client" | "guestsList" | "primaryGuestName" | "checkInDate" | "checkOutDate">): StaysReservationClients | null {
   if (!detail.externalId || !/^[A-Za-z0-9_-]{1,80}$/.test(detail.reference)) return null;
@@ -199,7 +217,9 @@ export function clientsFromStaysReservation(detail: Pick<StaysReservationDetail,
   // O hóspede da lista com o mesmo cadastro de cliente da reserva é o titular, mesmo com o nome escrito diferente.
   const primaryGuest = (clientKey ? guests.find(guest => guest.staysClientId === detail.clientId) : undefined)
     ?? guests.find(guest => guest.primary) ?? (guests.length === 1 ? guests[0] : undefined);
-  const titularName = cleanText(detail.client?.name ?? primaryGuest?.name ?? detail.primaryGuestName ?? "");
+  // O primeiro nome de verdade entre o cadastro, o hóspede principal e o nome da reserva ("adult1" não conta).
+  const titularName = [detail.client?.name, primaryGuest?.name, detail.primaryGuestName]
+    .map(name => cleanText(name ?? "")).find(name => name.length >= 2 && !isPlaceholderGuestName(name)) ?? "";
   // Mesma pessoa: mesmo cadastro da Stays, mesmo CPF ou passaporte; pelo nome só quando nenhum documento diverge
   // (pai e filho com o mesmo nome e CPFs diferentes continuam duas pessoas).
   const same = (a: StaysClientPerson, b: { name: string; cpf: string | null; passport: string | null; key: string | null }) => {
@@ -208,7 +228,7 @@ export function clientsFromStaysReservation(detail: Pick<StaysReservationDetail,
     if (a.passport && b.passport) return a.passport === b.passport;
     return comparableName(a.name) === comparableName(b.name);
   };
-  if (titularName.length >= 2) {
+  if (titularName) {
     const cpf = validCpf(detail.client?.cpf) ?? validCpf(primaryGuest?.cpf);
     const passport = cpf ? null : cleanPassport(detail.client?.passport ?? primaryGuest?.passport ?? null) || null;
     people.push({ role: "titular", name: titularName.slice(0, CLIENT_NAME_MAX).trim(), cpf, passport,
@@ -217,7 +237,7 @@ export function clientsFromStaysReservation(detail: Pick<StaysReservationDetail,
   }
   for (const guest of guests) {
     const name = cleanText(guest.name);
-    if (name.length < 2) continue;
+    if (name.length < 2 || isPlaceholderGuestName(name)) continue;
     const cpf = validCpf(guest.cpf);
     const passport = cpf ? null : cleanPassport(guest.passport ?? null) || null;
     const clientId = guest.staysClientId && STAYS_ID.test(guest.staysClientId) ? guest.staysClientId : null;

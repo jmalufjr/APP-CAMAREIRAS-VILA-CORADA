@@ -21,8 +21,9 @@ const fromClient = (client: ClientRecord | null): Values => ({
  * e-mail, quando vêm, são conferidos aqui e de novo no servidor. Novo cliente com documento que já existe: avisa e
  * leva ao cadastro de antes, sem criar outro.
  */
-export function ClientForm({ client, readOnly = false, onCancel, stacked = false }: { client: ClientRecord | null; readOnly?: boolean;
-  /** No diálogo de cliente novo: botão "Cancelar". */ onCancel?: () => void; /** Campos um embaixo do outro (coluna estreita). */ stacked?: boolean }) {
+export function ClientForm({ client, readOnly = false, onCancel, onSaved, stacked = false }: { client: ClientRecord | null; readOnly?: boolean;
+  /** No diálogo: botão "Cancelar". */ onCancel?: () => void; /** Depois de salvar uma correção (o diálogo fecha). */ onSaved?: () => void;
+  /** Campos um embaixo do outro (coluna estreita). */ stacked?: boolean }) {
   const router = useRouter();
   const fieldId = useId();
   const [values, setValues] = useState<Values>(() => fromClient(client));
@@ -46,6 +47,7 @@ export function ClientForm({ client, readOnly = false, onCancel, stacked = false
     if (!client) { router.push(gestaoPath(`/clientes/${result.value.id}`)); return; }
     setDone("Cadastro salvo.");
     router.refresh();
+    onSaved?.();
   }
 
   const invalid = (field: string) => feedback?.field === field;

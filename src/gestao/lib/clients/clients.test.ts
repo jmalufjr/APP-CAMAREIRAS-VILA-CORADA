@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CLIENT_DOCUMENT_INVALID, CLIENT_NAME_REQUIRED, CLIENT_PASSPORT_INVALID, checkClientInput, cleanPassport, clientDocumentLabel, clientInitials,
-  clientDigitsFilter, clientsFromStaysReservation, comparableName, isClientsSchemaMissing, nameDigest, parseClientSearch, sortClients,
+  clientDigitsFilter, clientsFromStaysReservation, comparableName, isClientsSchemaMissing, isPlaceholderGuestName, nameDigest, parseClientSearch, sortClients,
 } from "./clients";
 
 // Dados sintéticos: CPF 52998224725 e CNPJ 11222333000181 são números de exemplo (dígitos válidos, de ninguém).
@@ -116,6 +116,14 @@ describe("clientsFromStaysReservation", () => {
     }));
     expect(result?.people.map(person => [person.role, person.cpf])).toEqual([["titular", CPF], ["acompanhante", "11144477735"]]);
   });
+  it("marcadores da Stays (adult1, Adulto 2, Child 1...) não viram cliente; o titular usa o primeiro nome de verdade", () => {
+    const result = clientsFromStaysReservation(reservation({
+      client: { name: "adult1", email: null, source: null, createdAt: null, cpf: null, foreignDocument: false },
+      guestsList: [guest("Ana Teste", { primary: true }), guest("Adult 2"), guest("child1"), guest("Bruno Exemplo")],
+    }));
+    expect(result?.people.map(person => [person.role, person.name])).toEqual([["titular", "Ana Teste"], ["acompanhante", "Bruno Exemplo"]]);
+    expect(clientsFromStaysReservation(reservation({ client: null, clientId: null, guestsList: [guest("adult1"), guest("adult2")] }))).toBeNull();
+  });
   it("o hóspede da lista com o cadastro do titular é o titular, mesmo com o nome escrito diferente", () => {
     const result = clientsFromStaysReservation(reservation({
       guestsList: [guest("Ana Maria Teste", { staysClientId: "cli_teste_1", staysId: "cli_teste_1", email: "ana2@exemplo.com" }),
@@ -155,5 +163,14 @@ describe("clientInitials", () => {
     expect(clientInitials("José da Silva")).toBe("JS");
     expect(clientInitials("Érica")).toBe("ER");
     expect(clientInitials("  ")).toBe("?");
+  });
+});
+
+describe("isPlaceholderGuestName", () => {
+  it("reconhece os nomes de marcador e deixa passar nomes de verdade", () => {
+    for (const name of ["adult1", "Adult 2", "ADULTO 3", "Adulto", "child1", "Child 2", "Criança 1", "Hóspede 2", "guest", "Guest #4", "infant1", "Bebê", "N/A", "123", "-", "x", "Não informado"])
+      expect(isPlaceholderGuestName(name), name).toBe(true);
+    for (const name of ["Ana Teste", "Bruno Adulto", "Guest Smith", "Li", "Maria da Silva"])
+      expect(isPlaceholderGuestName(name), name).toBe(false);
   });
 });

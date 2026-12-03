@@ -1,7 +1,7 @@
 import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import {
-  clientDigitsFilter, clientListItem, clientsFromStaysReservation, isClientsSchemaMissing, parseClientSearch, sortClients,
+  clientDigitsFilter, clientListItem, clientsFromStaysReservation, isClientsSchemaMissing, parseClientSearch, PLACEHOLDER_NAME_SQL, sortClients,
   type ClientContact, type ClientFields, type ClientListItem, type ClientNoteKind, type ClientRecord, type ClientRole, type ClientSource,
 } from "./clients";
 
@@ -75,8 +75,8 @@ export async function clientsOverview(): Promise<ClientsOverview> {
     const { client, property } = await context();
     const head = { count: "exact" as const, head: true };
     const [all, documented, notes, stays] = await Promise.all([
-      client.from("clients").select("id", head).eq("property_id", property),
-      client.from("clients").select("id", head).eq("property_id", property).or("cpf.not.is.null,cnpj.not.is.null,passport.not.is.null"),
+      client.from("clients").select("id", head).eq("property_id", property).not("name", "imatch", PLACEHOLDER_NAME_SQL),
+      client.from("clients").select("id", head).eq("property_id", property).not("name", "imatch", PLACEHOLDER_NAME_SQL).or("cpf.not.is.null,cnpj.not.is.null,passport.not.is.null"),
       client.from("client_notes").select("document_id", head).eq("property_id", property),
       client.from("client_reservations").select("reservation_external_id", head).eq("property_id", property).eq("role", "titular"),
     ]);
@@ -157,7 +157,8 @@ export async function listClients(options: { search?: unknown; reference?: strin
     }
     const search = parseClientSearch(options.search);
     if (search.incomplete) return { state: "ready", clients: [], truncated: false, incomplete: true };
-    let query = client.from("clients").select(CLIENT_COLUMNS).eq("property_id", property);
+    // "adult1", "Child 2"... que entraram antes do filtro (clientsFromStaysReservation) não aparecem em lista nenhuma.
+    let query = client.from("clients").select(CLIENT_COLUMNS).eq("property_id", property).not("name", "imatch", PLACEHOLDER_NAME_SQL);
     if (ids) query = query.in("id", ids);
     // Os dois filtros só recebem letras, números e poucos sinais (parseClientSearch): nada muda a consulta.
     if (search.digits) query = query.or(clientDigitsFilter(search.digits));
@@ -182,6 +183,37 @@ export async function listClients(options: { search?: unknown; reference?: strin
 }
 
 /** O cliente escolhido na confirmação da nota: nome, CPF/CNPJ, telefone e e-mail inteiros (preenchem a nota). */
+export type ReservationClient = ClientRecord & { role: ClientRole };
+export type ReservationClientsResult = { state: "ready"; clients: ReservationClient[] } | Unavailable;
+
+/**
+ * Os clientes de uma reserva com o cadastro inteiro (para corrigir na própria reserva): titular, acompanhantes e quem
+ * recebeu nota dela, nessa ordem. Nomes de marcador ("adult1") ficam de fora.
+ */
+export async function reservationClients(reference: string): Promise<ReservationClientsResult> {
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(reference)) return { state: "ready", clients: [] };
+  try {
+    const { client, property } = await context();
+    const linked = await client.from("client_reservations").select("client_id,role").eq("property_id", property).eq("reservation_reference", reference).limit(100);
+    if (linked.error) return unavailable(linked.error);
+    const roles = new Map<string, ClientRole>();
+    for (const row of linked.data as { client_id: string; role: ClientRole }[]) {
+      const before = roles.get(row.client_id);
+      if (!before || ROLE_ORDER[row.role] < ROLE_ORDER[before]) roles.set(row.client_id, row.role);
+    }
+    if (!roles.size) return { state: "ready", clients: [] };
+    const { data, error } = await client.from("clients").select(CLIENT_COLUMNS).eq("property_id", property)
+      .in("id", [...roles.keys()]).not("name", "imatch", PLACEHOLDER_NAME_SQL).limit(100);
+    if (error) return unavailable(error);
+    const clients = sortClients((data as unknown as ClientRow[]).map(mapClient))
+      .map(record => ({ ...record, role: roles.get(record.id) ?? "tomador" as ClientRole }))
+      .sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
+    return { state: "ready", clients };
+  } catch {
+    return { state: "unavailable" };
+  }
+}
+
 export async function getClientContact(id: string): Promise<{ state: "ready"; client: ClientContact } | { state: "not_found" } | Unavailable> {
   if (!UUID.test(id)) return { state: "not_found" };
   try {

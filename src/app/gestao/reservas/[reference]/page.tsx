@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { cookies } from "next/headers";
 import { after } from "next/server";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
@@ -30,14 +31,16 @@ import { listReservationCommissions } from "@/gestao/lib/finance/reservation-com
 import { measureServerPage } from "@/gestao/lib/observability/performance-observability.server";
 import { mapReservationReceivables } from "@/gestao/lib/integrations/stays/stays-receivables";
 import { gestaoPath } from "@/gestao/lib/base-path";
-import { syncReservationClients } from "@/gestao/lib/clients/clients.server";
+import { reservationClients, syncReservationClients } from "@/gestao/lib/clients/clients.server";
+import { isPlaceholderGuestName } from "@/gestao/lib/clients/clients";
+import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
+import { ReservationClients } from "@/gestao/components/clients/reservation-clients";
 import styles from "./reservation-detail.module.css";
 
 export const dynamic = "force-dynamic";
 
 const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const money = (amount: number | null) => amount === null ? "Não informado" : brl.format(amount / 100);
-const value = (item: string | number | null | undefined) => item === null || item === undefined || item === "" ? "Não informado pela Stays" : String(item);
 const dateTime = (item: string | null | undefined) => {
   if (!item) return "Não informado pela Stays";
   const timestamp = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(item) ? `${item}T12:00:00Z` : item);
@@ -169,13 +172,24 @@ export default async function ReservationDetailPage({ params }: { params: Promis
     const listingName = listing?.internalName ?? "Acomodação não informada pela Stays";
     const nights = reservationNights(detail.checkInDate, detail.checkOutDate);
     const adrCents = reservationAdrCents(detail.grossCents, detail.checkInDate, detail.checkOutDate);
-    const primaryGuest = detail.client?.name ?? detail.primaryGuestName ?? detail.guestsList.find((guest) => guest.primary)?.name ?? "Hóspede principal não informado";
-    const companions = detail.guestsList.filter((guest) => guest.name !== primaryGuest);
+    // Cadastro de clientes desta reserva (corrigível aqui). Na primeira visita ele ainda não existe: grava antes de ler;
+    // nas outras, só completa depois da resposta (melhor esforço; banco sem o 07 só não grava).
+    let people = await reservationClients(detail.reference);
+    if (people.state === "ready" && !people.clients.length) {
+      const saved = await syncReservationClients(detail);
+      if (saved.state === "saved") people = await reservationClients(detail.reference);
+    } else {
+      after(() => syncReservationClients(detail));
+    }
+    const readOnly = getBoundSessionIdentity((await cookies()).getAll())?.readOnly === true;
+    const realName = (name: string | null | undefined) => name && !isPlaceholderGuestName(name) ? name : null;
+    const registeredTitular = people.state === "ready" ? people.clients.find((client) => client.role === "titular")?.name : undefined;
+    const staysTitular = realName(detail.client?.name) ?? realName(detail.primaryGuestName) ?? realName(detail.guestsList.find((guest) => guest.primary)?.name);
+    const primaryGuest = registeredTitular ?? staysTitular ?? "Hóspede principal não informado";
+    const companions = detail.guestsList.filter((guest) => guest.name !== staysTitular && realName(guest.name));
     const receivables = mapReservationReceivables(detail, detail.payments, listings, result.syncedAt.slice(0, 10), primaryGuest);
     const completePaymentRead = detail.paymentsState === "available" && (detail.paymentsRejectedCount ?? 0) === 0 && receivables.conflictCount === 0;
     after(() => synchronizeStaysReservationTransactions(receivables.items, { reconcileStale: completePaymentRead }));
-    // Cadastro de clientes: titular e acompanhantes desta reserva (melhor esforço; banco sem o 07 só não grava).
-    after(() => syncReservationClients(detail));
     const [receivableStore, chargeStore, prices, commissionStore, noteStore] = await Promise.all([
       listReservationReceivables({ reservationExternalId: detail.externalId, pageSize: 100 }),
       listStayCharges(detail.externalId),
@@ -198,8 +212,8 @@ export default async function ReservationDetailPage({ params }: { params: Promis
         <SectionHeading eyebrow="Estadia" title="Pessoas, acomodação e período" description="As informações operacionais mais usadas ficam reunidas antes dos controles financeiros."/>
         <div className="reservationOverviewGrid">
           <DetailCard className="reservationGuestCard" eyebrow="Hóspedes · acesso restrito" title="Quem está nesta reserva">
-            <div className="reservationGuestLead"><span>Titular</span><strong>{primaryGuest}</strong><small>{value(detail.client?.email)}</small></div>
-            {companions.length ? <ul className="reservationCompanionList">{companions.map((guest, index) => <li key={`${guest.name}-${index}`}><b>{guest.name}</b><span>{value(guest.type)}{guest.email ? ` · ${guest.email}` : ""}{guest.phoneCountry ? ` · telefone: país ${guest.phoneCountry}` : ""}</span></li>)}</ul> : <p className="reservationDetailEmpty">A Stays não informou acompanhantes nesta reserva.</p>}
+            <ReservationClients clients={people.state === "ready" ? people.clients : null} readOnly={readOnly}
+              fallback={{ titular: staysTitular, companions: companions.map((guest) => guest.name) }}/>
           </DetailCard>
           <DetailCard eyebrow="Acomodação e ocupação" title={listingName}><KeyValue items={[["Categoria", listing?.propertyType ?? "Não informada pela Stays"], ["Capacidade", listing ? `${listing.maxGuests} hóspede${listing.maxGuests === 1 ? "" : "s"}` : "Não informada pela Stays"], ["Ocupação", `${detail.adults ?? 0} adulto(s) · ${detail.children ?? 0} criança(s) · ${detail.infants ?? 0} bebê(s)`], ["Diária média", money(adrCents)]]}/></DetailCard>
         </div>

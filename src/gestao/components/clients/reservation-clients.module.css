@@ -1,0 +1,27 @@
+/* Clientes da reserva (cartão "Quem está nesta reserva" da página da reserva) e o diálogo de correção. */
+.vars,.root{--ink:#342732;--muted:#746a70;--plum:#6b3557;--plum2:#512744;--soft:#f6eff3;--line:#e8dfe2;--paper:#fffdfb}
+.vars *{box-sizing:border-box;min-width:0}
+.vars :is(a,button,input):focus-visible{outline:3px solid #9b5980;outline-offset:3px}
+.root{display:grid;gap:12px;color:var(--ink)}
+.root *{box-sizing:border-box;min-width:0}
+.list{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 14px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--paper)}
+.person{display:flex;flex:1 1 220px;align-items:center;gap:11px}
+.avatar{display:inline-grid;flex:none;place-items:center;width:38px;height:38px;border-radius:50%;background:var(--soft);color:var(--plum);font-size:.78rem;font-weight:800;letter-spacing:.02em}
+.avatar[data-role="titular"]{background:var(--plum);color:#fff}
+.text{display:grid;gap:3px}
+.nameRow{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+.nameRow strong{overflow:hidden;font-size:.9rem;font-weight:750;line-height:1.3;text-overflow:ellipsis}
+.role{flex:none;padding:1px 8px;border-radius:999px;background:var(--soft);color:var(--plum);font-size:.68rem;font-weight:800}
+.role[data-role="titular"]{background:var(--plum);color:#fff}
+.meta{display:flex;flex-wrap:wrap;gap:2px 10px;color:var(--muted);font-size:.76rem;line-height:1.4}
+.meta [data-missing]{color:#8a5a1c}
+.rowActions{display:flex;align-items:center;gap:6px;margin-left:auto}
+.edit{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:6px 12px;border:1px solid #dccbd5;border-radius:9px;background:#fff;color:var(--plum);font:inherit;font-size:.8rem;font-weight:750;cursor:pointer}
+.edit:hover{border-color:var(--plum);background:#fcf7fa}
+.edit svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.open{padding:6px 8px;border-radius:8px;color:var(--plum);font-size:.8rem;font-weight:700;text-decoration:none}
+.open:hover{background:var(--soft);text-decoration:underline}
+.notice,.empty{margin:0;padding:10px 12px;border-radius:10px;background:#fbf6ec;color:#77531e;font-size:.8rem;line-height:1.45}
+.foot{margin:0;color:var(--muted);font-size:.74rem;line-height:1.45}
+@media (max-width:520px){.rowActions{width:100%;margin-left:49px}}
