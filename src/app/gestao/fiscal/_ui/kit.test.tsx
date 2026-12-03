@@ -39,14 +39,14 @@ describe("FiscalPage: cabeçalho enxuto, sem navegação duplicada", () => {
 });
 
 describe("SectionSwitcher: seletor de seção só para tela pequena", () => {
-  it("lista as seis seções e marca só a atual", () => {
+  it("lista as sete seções e marca só a atual", () => {
     const out = html(<SectionSwitcher active="received" />);
     for (const section of fiscalSections) expect(out).toContain(`>${section.label}</a>`);
-    expect(count(out, /<a /g)).toBe(6);
+    expect(count(out, /<a /g)).toBe(7);
     expect(count(out, /aria-current="page"/g)).toBe(1);
     expect(out).toMatch(/<a [^>]*aria-current="page"[^>]*href="\/gestao\/fiscal\/recebidas"/);
     expect(out).toContain('aria-label="Seções da área fiscal"');
-    expect(out).not.toMatch(/\b0[1-6]\b/);
+    expect(out).not.toMatch(/\b0[1-7]\b/);
   });
 
   it("no computador o CSS não desenha nada; só aparece abaixo da largura em que o menu lateral vira gaveta", () => {

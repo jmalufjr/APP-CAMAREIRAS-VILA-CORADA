@@ -1,11 +1,11 @@
 import { gestaoPath } from "@/gestao/lib/base-path";
 
 /**
- * As seis seções da área fiscal, na mesma ordem do menu lateral do sistema (que é a única navegação entre elas;
+ * As sete seções da área fiscal, na mesma ordem do menu lateral do sistema (que é a única navegação entre elas;
  * no celular há também o seletor compacto de _ui/section-switcher.tsx). Arquivo sem dependência de servidor:
  * serve para o seletor (cliente), para as páginas e para os testes.
  */
-export type FiscalSectionKey = "overview" | "issue" | "issued" | "received" | "products" | "health";
+export type FiscalSectionKey = "overview" | "issue" | "issued" | "received" | "products" | "accounting" | "health";
 export type FiscalSection = { key: FiscalSectionKey; path: string; label: string; detail: string };
 
 export const fiscalSections: readonly FiscalSection[] = [
@@ -14,6 +14,7 @@ export const fiscalSections: readonly FiscalSection[] = [
   { key: "issued", path: "/fiscal/emitidas", label: "Notas emitidas", detail: "Hospedagem e consumo" },
   { key: "received", path: "/fiscal/recebidas", label: "Notas recebidas", detail: "Compras, fretes e serviços" },
   { key: "products", path: "/fiscal/produtos", label: "Produtos", detail: "Bar e frigobar na nota" },
+  { key: "accounting", path: "/fiscal/contabilidade", label: "Contabilidade", detail: "Relatório e XML do mês" },
   { key: "health", path: "/fiscal/situacao", label: "Situação", detail: "Certificado e atualização" },
 ];
 

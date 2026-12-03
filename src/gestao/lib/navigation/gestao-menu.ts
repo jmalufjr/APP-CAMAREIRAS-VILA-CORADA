@@ -20,7 +20,7 @@ export const gestaoMenuItems: readonly GestaoMenuItem[] = [
   { href: "/gestao/financeiro/contas", label: "Contas", section: "Financeiro" },
   { href: "/gestao/financeiro/transacoes", label: "Transações", section: "Financeiro" },
   { href: "/gestao/financeiro/conciliacao", label: "Conciliação bancária", section: "Financeiro" },
-  // Fiscal: as seis secoes da barra interna da area (src/app/gestao/fiscal/fiscal-sections.ts), com os mesmos
+  // Fiscal: as sete secoes da barra interna da area (src/app/gestao/fiscal/fiscal-sections.ts), com os mesmos
   // nomes e na mesma ordem. Assim quem esta fora da area acha "Produtos" e "Situação" pelo menu, e cada tela
   // aberta marca o seu proprio item.
   { href: "/gestao/fiscal", label: "Visão geral", section: "Fiscal" },
@@ -28,6 +28,7 @@ export const gestaoMenuItems: readonly GestaoMenuItem[] = [
   { href: "/gestao/fiscal/emitidas", label: "Notas emitidas", section: "Fiscal" },
   { href: "/gestao/fiscal/recebidas", label: "Notas recebidas", section: "Fiscal" },
   { href: "/gestao/fiscal/produtos", label: "Produtos", section: "Fiscal" },
+  { href: "/gestao/fiscal/contabilidade", label: "Contabilidade", section: "Fiscal" },
   { href: "/gestao/fiscal/situacao", label: "Situação", section: "Fiscal" },
 ];
 

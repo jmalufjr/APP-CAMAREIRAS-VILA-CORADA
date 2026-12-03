@@ -10,13 +10,14 @@ import { FiscalSectionNav } from "./fiscal-section-nav";
 import { activeFiscalSection, fiscalSectionHref, fiscalSections, legacyFiscalRedirect } from "./fiscal-sections";
 
 describe("seções da área fiscal", () => {
-  it("são seis, na ordem combinada, cada uma com página própria", () => {
+  it("são sete, na ordem combinada, cada uma com página própria", () => {
     expect(fiscalSections.map(section => `${section.label} -> ${section.path}`)).toEqual([
       "Visão geral -> /fiscal",
       "Emitir notas -> /fiscal/emissao",
       "Notas emitidas -> /fiscal/emitidas",
       "Notas recebidas -> /fiscal/recebidas",
       "Produtos -> /fiscal/produtos",
+      "Contabilidade -> /fiscal/contabilidade",
       "Situação -> /fiscal/situacao",
     ]);
     for (const section of fiscalSections) {
@@ -35,13 +36,14 @@ describe("seções da área fiscal", () => {
     expect(activeFiscalSection("/gestao/fiscal/emitidas?origem=portal")).toBe("issued");
     expect(activeFiscalSection("/gestao/fiscal/recebidas")).toBe("received");
     expect(activeFiscalSection("/gestao/fiscal/produtos")).toBe("products");
+    expect(activeFiscalSection("/gestao/fiscal/contabilidade?mes=2026-11")).toBe("accounting");
     expect(activeFiscalSection("/gestao/fiscal/situacao")).toBe("health");
     expect(activeFiscalSection("/gestao/fiscalizacao")).toBeNull();
     expect(activeFiscalSection("/gestao/reservas")).toBeNull();
     expect(fiscalSectionHref("health")).toBe("/gestao/fiscal/situacao");
   });
 
-  it("o seletor do celular mostra as seis seções e marca só a atual, pelo endereço", () => {
+  it("o seletor do celular mostra as sete seções e marca só a atual, pelo endereço", () => {
     navigation.pathname = "/gestao/fiscal/recebidas";
     const html = renderToStaticMarkup(<FiscalSectionNav />);
     for (const section of fiscalSections) expect(html).toContain(`>${section.label}</a>`);

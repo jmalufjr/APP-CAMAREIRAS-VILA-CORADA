@@ -79,7 +79,7 @@ describe("menu do sistema principal com a area ligada", () => {
     const html = desktop(await render("admin", "true", "/gestao/consumo"));
     const anchors = [...html.matchAll(/<a [^>]*>/g)].map((match) => match[0]);
     const gestao = anchors.filter((tag) => tag.includes('href="/gestao/'));
-    expect(gestao).toHaveLength(15);
+    expect(gestao).toHaveLength(16);
     for (const tag of gestao) expect(tag).toContain('data-prefetch="false"');
     for (const tag of anchors.filter((item) => !item.includes('href="/gestao/'))) expect(tag).not.toContain("data-prefetch");
   });

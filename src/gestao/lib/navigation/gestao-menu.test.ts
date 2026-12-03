@@ -31,6 +31,7 @@ describe("subitens de Gestão no menu do sistema principal", () => {
       "Fiscal: Notas emitidas -> /gestao/fiscal/emitidas",
       "Fiscal: Notas recebidas -> /gestao/fiscal/recebidas",
       "Fiscal: Produtos -> /gestao/fiscal/produtos",
+      "Fiscal: Contabilidade -> /gestao/fiscal/contabilidade",
       "Fiscal: Situação -> /gestao/fiscal/situacao",
     ]);
   });
@@ -57,7 +58,7 @@ describe("subitens de Gestão no menu do sistema principal", () => {
     expect(gestaoMenuItemsFor(true)).toBe(gestaoMenuItems);
   });
 
-  it("os subitens fiscais sao as seis secoes da barra interna da area: mesmos nomes, enderecos e ordem", () => {
+  it("os subitens fiscais sao as sete secoes da barra interna da area: mesmos nomes, enderecos e ordem", () => {
     const fiscal = gestaoMenuItems.filter((item) => item.section === "Fiscal");
     expect(fiscal.map((item) => `${item.label} -> ${item.href}`))
       .toEqual(fiscalSections.map((section) => `${section.label} -> ${gestaoPath(section.path)}`));
