@@ -103,7 +103,8 @@ export async function syncStaysPayments(
 async function runSync(options: { dryRun: boolean; deadlineMs?: number; now?: Date }, deps: PaymentSyncDeps): Promise<PaymentSyncResult> {
   const dryRun = options.dryRun;
   const now = options.now ?? new Date();
-  const deadline = options.deadlineMs ?? now.getTime() + 240_000;
+  // O prazo é do relógio real (comparado com Date.now()), nunca da data "now", que pode ser simulada.
+  const deadline = options.deadlineMs ?? Date.now() + 240_000;
   const late = () => Date.now() >= deadline;
   const unavailable = (motivo: string): PaymentSyncResult => ({ state: "unavailable", simulacao: dryRun, motivo });
   const today = businessDate(now);
