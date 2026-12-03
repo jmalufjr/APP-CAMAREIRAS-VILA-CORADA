@@ -16,6 +16,10 @@ import { staysCollectionMode, type StayCharge } from "./receipt-distributions";
  */
 
 export const STAYS_SYNC_ACCOUNT = "Conta Principal";
+/** Situações da Stays que contam como reserva ativa (o resto, como "canceled", não recebe entrada). */
+export const ACTIVE_RESERVATION_STATUSES: ReadonlySet<string> = new Set(["reserved", "booked", "contract"]);
+/** Reserva de OTA com checkout até tantos dias atrás é sempre lida (créditos à mão recentes, mesmo sem extras). */
+export const RECENT_OTA_DAYS = 60;
 export const STAYS_SYNC_ACTOR = "Sistema Vila Corada";
 export const CASH_DESCRIPTION = "Dinheiro (Stays)";
 
@@ -37,6 +41,11 @@ export function uuidV5(name: string, namespace = SYNC_NAMESPACE) {
 export const paymentRequestKey = (paymentId: string) => uuidV5(`stays-payment:${paymentId}`);
 /** create_reservation_financial_receipt grava a entrada com source_key 'manual:<request_key>'. */
 export const paymentSourceKey = (paymentId: string) => `manual:${paymentRequestKey(paymentId)}`;
+/**
+ * Entrada gravada por esta sincronização: source_key 'manual:' + UUID versão 5. A tela e os lançamentos à mão usam
+ * crypto.randomUUID (versão 4), então nunca caem aqui.
+ */
+export const isSyncSourceKey = (sourceKey: string) => /^manual:[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(sourceKey);
 export const batchReceiveKey = (batchId: string, version: number) => uuidV5(`ota-receive:${batchId}:${version}`);
 export const openingMoveKey = (accountId: string, revision: number, date: string) => uuidV5(`account-opening:${accountId}:${revision}:${date}`);
 
@@ -89,7 +98,7 @@ const isDebit = (payment: StaysPayment) => payment.type.trim().toLowerCase() ===
 
 export type OtaItemCheck =
   | { state: "sem_repasse" | "pendente" }
-  | { state: "pago"; staysNetCents: number; matches: boolean; dates: string[] };
+  | { state: "pago"; staysNetCents: number; matches: boolean; dates: string[]; unnamedCreditCents: number };
 
 /**
  * Repasse de uma reserva do lote, pelos lançamentos do canal (readonly). Regra da seção 0 da simulação: bate quando
@@ -104,11 +113,13 @@ export function checkOtaItem(payments: readonly StaysPayment[], netCents: number
   const unnamedCredit = channel.filter(payment => isCredit(payment) && !payment.name?.trim()).reduce((sum, payment) => sum + payment.amountCents, 0);
   const viaUnnamedCredit = net !== netCents && unnamedCredit === netCents;
   const dates = [...new Set(channel.flatMap(payment => { const date = isoDate(payment.paymentDate) ?? isoDate(payment.expirationDate); return date ? [date] : []; }))].sort();
-  return { state: "pago", staysNetCents: viaUnnamedCredit ? unnamedCredit : net, matches: net === netCents || viaUnnamedCredit, dates };
+  return { state: "pago", staysNetCents: viaUnnamedCredit ? unnamedCredit : net, matches: net === netCents || viaUnnamedCredit, dates, unnamedCreditCents: unnamedCredit };
 }
 
 export type BatchForSync = {
   id: string; version: number; title: string; channel: string;
+  /** A baixa deste lote já foi estornada à mão ('reverse' no histórico): a sincronização não baixa de novo. */
+  reversedByHand?: boolean;
   items: { chargeId: string; reference: string | null; netCents: number; commissionConfirmed: boolean }[];
 };
 
@@ -124,6 +135,7 @@ export type BatchDecision =
  * payments: lançamentos por código de reserva; null = não deu para ler.
  */
 export function decideBatch(batch: BatchForSync, payments: ReadonlyMap<string, readonly StaysPayment[] | null>): BatchDecision {
+  if (batch.reversedByHand) return { decision: "review", motivo: "A baixa deste lote foi estornada à mão. A sincronização não baixa de novo: dê baixa pela página Lotes." };
   if (!batch.items.length) return { decision: "empty" };
   const checks: { reference: string; netCents: number; check: OtaItemCheck }[] = [];
   const unread: string[] = [];
@@ -147,8 +159,14 @@ export function decideBatch(batch: BatchForSync, payments: ReadonlyMap<string, r
   const staysTotal = paid.reduce((sum, entry) => sum + entry.check.staysNetCents, 0);
   const allMatch = paid.every(entry => entry.check.matches);
   if (!allMatch && staysTotal !== total) {
-    const different = paid.filter(entry => !entry.check.matches)
-      .map(entry => `${entry.reference} (Stays ${money(entry.check.staysNetCents)}, lote ${money(entry.netCents)})`);
+    // Quando há crédito do canal sem nome, mostra também ele e a diferença para o líquido: às vezes a diferença real é de
+    // centavos e o Σcrédito − Σdébito fica uma comissão inteira abaixo (a Stays lançou a taxa sem o crédito dela).
+    const different = paid.filter(entry => !entry.check.matches).map(entry => {
+      const unnamed = entry.check.unnamedCreditCents;
+      const hint = unnamed > 0 && unnamed !== entry.check.staysNetCents
+        ? `; crédito sem nome ${money(unnamed)}, diferença ${money(unnamed - entry.netCents)}` : "";
+      return `${entry.reference} (Stays ${money(entry.check.staysNetCents)}${hint}; lote ${money(entry.netCents)})`;
+    });
     return { decision: "review", motivo: `Repasse na Stays diferente do lote em ${different.join(", ")}: total Stays ${money(staysTotal)}, lote ${money(total)}. Não foi dada baixa.` };
   }
   const unconfirmed = batch.items.filter(item => !item.commissionConfirmed).map(item => item.reference);
@@ -255,7 +273,9 @@ export function planDirectReservation(input: {
     if (existing.status === "cancelled") { plan.cancelledByHand += 1; continue; }
     plan.registered += 1;
     ours += existing.amountCents;
-    if (existing.amountCents !== credit.amountCents || existing.effectiveDate !== credit.date)
+    // Pendente registrado pelo vencimento e depois pago em outro dia do mesmo mês não é divergência: só avisa quando o
+    // valor muda ou a data muda de mês (senão a lista de conferência enche de ruído todo dia).
+    if (existing.amountCents !== credit.amountCents || (credit.date ?? "").slice(0, 7) !== existing.effectiveDate.slice(0, 7))
       plan.review.push(`O pagamento ${credit.paymentId.slice(-6)} mudou na Stays depois de registrado (agora ${money(credit.amountCents)} em ${credit.date ?? "sem data"}; registrado ${money(existing.amountCents)} em ${existing.effectiveDate}). A entrada não foi alterada.`);
   }
   if (!fresh.length) return plan;
@@ -288,6 +308,95 @@ export function planDirectReservation(input: {
     plan.write.push({ ...credit, items });
   }
   return plan;
+}
+
+const addDays = (date: string, days: number) => {
+  const value = new Date(`${date}T12:00:00Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+};
+
+/**
+ * Se a reserva precisa ter os pagamentos lidos na Stays para os pagamentos diretos.
+ * - Direta: quando o pago na Stays difere do distribuído nas cobranças diretas (crédito novo, ou crédito apagado/
+ *   cancelado depois de registrado: o pago cai abaixo do distribuído).
+ * - OTA: os créditos à mão (extras pagos ao hotel) não aparecem no total pago, que já inclui o repasse. Lê quando a
+ *   sincronização já registrou entrada nela (para conferir se o pagamento continua na Stays), quando os extras ainda
+ *   têm saldo a receber (vale para qualquer data de checkout: crédito antigo não se perde) ou quando o checkout foi
+ *   há até RECENT_OTA_DAYS dias (crédito recente sem extras vai para a conferência).
+ * - OTA mais antiga sem extras: lida uma vez por semana, em rodízio pelo código da reserva (OTA_ROTATION_DAYS). Um
+ *   crédito lançado à mão nela não vira entrada (não há extras onde caber), mas aparece na conferência em até 7 dias,
+ *   sem ler todas as OTAs todo dia (a Stays tem limite de chamadas compartilhado).
+ */
+export function shouldReadPayments(reservation: Pick<StaysReservationCore, "reference" | "originName" | "paidCents" | "extrasCents" | "checkOutDate">,
+  input: { distributedDirectCents: number; hasSyncedReceipts: boolean; today: string }) {
+  const mode = staysCollectionMode(reservation.originName);
+  if (mode === "unknown") return false;
+  if (mode === "direct") return reservation.paidCents !== input.distributedDirectCents;
+  if (input.hasSyncedReceipts) return true;
+  if (reservation.paidCents <= 0) return false;
+  if ((reservation.extrasCents ?? 0) > input.distributedDirectCents) return true;
+  if (reservation.checkOutDate >= addDays(input.today, -RECENT_OTA_DAYS)) return true;
+  return rotationDay(reservation.reference) === dayNumber(input.today) % OTA_ROTATION_DAYS;
+}
+
+/** Ciclo do rodízio das OTAs antigas sem extras (cada uma é lida uma vez a cada tantos dias). */
+export const OTA_ROTATION_DAYS = 7;
+const dayNumber = (date: string) => Math.floor(Date.parse(`${date}T12:00:00Z`) / 86_400_000);
+/** Dia fixo do rodízio de uma reserva, pelo código (sempre o mesmo para o mesmo código). */
+export const rotationDay = (reference: string) => {
+  let hash = 0;
+  for (const char of reference) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return hash % OTA_ROTATION_DAYS;
+};
+
+/** Entrada ativa gravada pela sincronização, com a reserva a que foi distribuída (lida do banco). */
+export type SyncedReceipt = {
+  reservationExternalId: string; reference: string; checkOutDate: string;
+  sourceKey: string; amountCents: number; effectiveDate: string;
+};
+
+/**
+ * Confere as entradas que a sincronização já gravou contra a Stays de hoje. Nunca altera nada: só devolve avisos para
+ * a conferência quando a reserva foi cancelada, sumiu da listagem dentro da janela, ou o pagamento que originou a
+ * entrada não está mais ativo na Stays (apagado ou cancelado). Reserva cuja leitura falhou não é julgada.
+ */
+export function auditSyncedReceipts(input: {
+  receipts: readonly SyncedReceipt[];
+  reservations: ReadonlyMap<string, Pick<StaysReservationCore, "status" | "reference">>;
+  payments: ReadonlyMap<string, readonly StaysPayment[] | null>;
+  providers: ProviderIndex;
+  windowFrom: string;
+}) {
+  const review: { referencia: string; motivo: string }[] = [];
+  const grouped = new Map<string, SyncedReceipt[]>();
+  for (const receipt of input.receipts) {
+    const list = grouped.get(receipt.reservationExternalId) ?? [];
+    if (!list.some(entry => entry.sourceKey === receipt.sourceKey)) list.push(receipt);
+    grouped.set(receipt.reservationExternalId, list);
+  }
+  const describe = (list: readonly SyncedReceipt[]) => `${list.length} entrada(s) registrada(s) pela sincronização (${money(list.reduce((sum, entry) => sum + entry.amountCents, 0))}: ${
+    list.map(entry => `${money(entry.amountCents)} em ${entry.effectiveDate}`).join(", ")})`;
+  for (const [externalId, list] of grouped) {
+    const reservation = input.reservations.get(externalId);
+    const reference = reservation?.reference ?? list[0]!.reference;
+    if (!reservation) {
+      // Fora da janela da listagem (checkout antes do início dela) é normal sumir; dentro dela, não.
+      if (list[0]!.checkOutDate > input.windowFrom)
+        review.push({ referencia: reference, motivo: `A reserva não aparece mais na listagem da Stays (cancelada ou apagada?) e tem ${describe(list)}. Confira devolução ou retenção. Nada foi alterado.` });
+      continue;
+    }
+    if (!ACTIVE_RESERVATION_STATUSES.has(reservation.status)) {
+      review.push({ referencia: reference, motivo: `Reserva cancelada com ${describe(list)}. Confira devolução ou retenção. Nada foi alterado.` });
+      continue;
+    }
+    const payments = input.payments.get(reference);
+    if (!payments) continue;
+    const active = new Set(directCredits(payments, input.providers).credits.map(credit => credit.sourceKey));
+    const gone = list.filter(entry => !active.has(entry.sourceKey));
+    if (gone.length) review.push({ referencia: reference, motivo: `O pagamento de ${describe(gone)} não está mais ativo na Stays (apagado ou cancelado?). Confira. Nada foi alterado.` });
+  }
+  return review;
 }
 
 const methodLabel = (credit: Pick<DirectCredit, "method" | "cash">) =>

@@ -6,7 +6,7 @@ vi.mock("./reservation-pricing.server", () => ({ listPriceBooks: vi.fn() }));
 
 import { parseStaysReservations, type StaysPayment } from "@/gestao/lib/integrations/stays/stays-contract";
 import type { StayCharge } from "./receipt-distributions";
-import { batchReceiveKey, paymentRequestKey, type BatchForSync, type ExistingReceipt, type PlannedReceipt } from "./stays-payment-sync";
+import { batchReceiveKey, paymentRequestKey, paymentSourceKey, type BatchForSync, type ExistingReceipt, type PlannedReceipt, type SyncedReceipt } from "./stays-payment-sync";
 import { supabasePaymentStore, syncStaysPayments, type AccountRow, type PaymentStore, type PaymentSyncDeps } from "./stays-payment-sync.server";
 
 // Tudo sintético: nenhuma reserva, valor ou pessoa real. Stays e banco são falsos, em memória.
@@ -21,7 +21,7 @@ const pay = (overrides: Partial<StaysPayment> & { externalId: string }): StaysPa
 type World = {
   account: AccountRow; batches: BatchForSync[]; receipts: Map<string, ExistingReceipt>; charges: StayCharge[];
   payments: Map<string, readonly StaysPayment[]>; calls: string[]; inflight: number; maxInflight: number; created: PlannedReceipt[];
-  failReceive?: string;
+  failReceive?: string; synced: SyncedReceipt[];
 };
 let world: World;
 
@@ -34,6 +34,7 @@ function store(): PaymentStore {
     financeReady: async () => true,
     account: async () => world.account,
     openBatches: async () => world.batches,
+    syncedReceipts: async () => world.synced,
     receipts: async keys => new Map([...world.receipts].filter(([key]) => keys.includes(key))),
     charges: async ids => {
       const grouped = new Map<string, StayCharge[]>();
@@ -51,6 +52,8 @@ function store(): PaymentStore {
     createReceipt: async (externalId, receipt) => {
       world.calls.push(`receipt:${receipt.paymentId}`);
       world.created.push(receipt);
+      world.synced.push({ reservationExternalId: externalId, reference: externalId === "res-direta" ? "QA01" : externalId, checkOutDate: "2026-10-04",
+        sourceKey: receipt.sourceKey, amountCents: receipt.amountCents, effectiveDate: receipt.date! });
       world.receipts.set(receipt.sourceKey, { sourceKey: receipt.sourceKey, amountCents: receipt.amountCents, effectiveDate: receipt.date!, status: "unmatched" });
       for (const item of receipt.items) world.charges.find(charge => charge.id === item.chargeId)!.distributedCents += item.amountCents;
     },
@@ -67,10 +70,10 @@ const direct = reservation("res-direta", "QA01");
 const cancelled = reservation("res-cancelada", "QA02", { type: "canceled" });
 const ota = reservation("res-ota", "QA03", { partner: { name: "API booking.com" } });
 
-function deps(): PaymentSyncDeps {
+function deps(reservations = [direct, cancelled, ota]): PaymentSyncDeps {
   return {
     source: async () => ({ state: "connected", complete: true, window: { from: "2026-01-01", to: "2099-12-31" }, syncedAt: "2026-12-03T09:00:00Z",
-      listings: [{ externalId: "suite", internalName: "Suíte Sintética" }] as never, reservations: [direct, cancelled, ota], metrics: {} as never }),
+      listings: [{ externalId: "suite", internalName: "Suíte Sintética" }] as never, reservations, metrics: {} as never }),
     stays: () => ({
       providers: async () => [{ externalId: "prov-bb", kind: "bank", label: "Banco do brasil" }],
       payments: async reference => {
@@ -87,7 +90,7 @@ function deps(): PaymentSyncDeps {
 }
 
 beforeEach(() => {
-  world = { account: account(), receipts: new Map(), charges: [], calls: [], inflight: 0, maxInflight: 0, created: [],
+  world = { account: account(), receipts: new Map(), charges: [], calls: [], inflight: 0, maxInflight: 0, created: [], synced: [],
     batches: [{ id: "lote-1", version: 7, title: "Booking · sintético", channel: "booking",
       items: [{ chargeId: "ota-charge", reference: "QA03", netCents: 25_000, commissionConfirmed: true }] }],
     payments: new Map<string, readonly StaysPayment[]>([
@@ -158,6 +161,56 @@ describe("sincronização de pagamentos da Stays", () => {
     expect(world.calls).toEqual([]);
   });
 
+  it("lote com baixa estornada à mão não é baixado de novo e vai para a conferência", async () => {
+    world.batches[0]!.reversedByHand = true;
+    const result = await syncStaysPayments({ dryRun: false, now }, deps());
+    if (result.state !== "ready") throw new Error("unreachable");
+    expect(world.calls.filter(call => call.startsWith("receive:"))).toEqual([]);
+    expect(result.conferencia).toContainEqual({ referencia: "Lote Booking · sintético", motivo: expect.stringContaining("estornada à mão") });
+    expect(result.lotes).toMatchObject({ baixados: 0, paraConferir: 1 });
+  });
+
+  it("crédito à mão em OTA com checkout antigo entra quando cabe nos extras (sem o corte de 60 dias)", async () => {
+    const old = reservation("res-ota-antiga", "QA04", { partner: { name: "API booking.com" }, checkInDate: "2026-02-20", checkOutDate: "2026-03-01",
+      price: { currency: "BRL", _f_total: 1_000, hostingDetails: { _f_total: 920 }, extrasDetails: { _f_total: 80 } }, stats: { _f_totalPaid: 1_000 } });
+    world.payments.set("QA04", [pay({ externalId: "extra-antigo", amountCents: 8_000, status: "completed", paymentDate: "2026-03-01" })]);
+    world.batches = [];
+    const result = await syncStaysPayments({ dryRun: true, now }, deps([old]));
+    if (result.state !== "ready") throw new Error("unreachable");
+    expect(result.plano.pagamentos).toEqual([{ reserva: "QA04", valorCents: 8_000, data: "2026-03-01", forma: "Transferência" }]);
+    // OTA antiga sem extras a receber não é lida (não pesa na Stays todo dia).
+    const noExtras = reservation("res-ota-sem-extras", "QA05", { partner: { name: "API booking.com" }, checkInDate: "2026-02-20", checkOutDate: "2026-03-01" });
+    world.calls = [];
+    await syncStaysPayments({ dryRun: true, now }, deps([noExtras]));
+    expect(world.calls).not.toContain("read:QA05");
+  });
+
+  it("reserva cancelada depois de registrada e pagamento apagado na Stays vão para a conferência, sem gravar nada", async () => {
+    await syncStaysPayments({ dryRun: false, now }, deps());
+    expect(world.created).toHaveLength(2);
+    // A recepção apagou a segunda parcela pendente: o pago na Stays cai abaixo do distribuído e a reserva é lida de novo.
+    world.payments.set("QA01", [pay({ externalId: "parcela-1" })]);
+    const lessPaid = reservation("res-direta", "QA01", { stats: { _f_totalPaid: 150 } });
+    world.synced.push({ reservationExternalId: "res-cancelada", reference: "QA02", checkOutDate: "2026-10-04", sourceKey: paymentSourceKey("pago-antes"),
+      amountCents: 5_000, effectiveDate: "2026-09-10" });
+    world.calls = [];
+    const result = await syncStaysPayments({ dryRun: false, now }, deps([lessPaid, cancelled, ota]));
+    if (result.state !== "ready") throw new Error("unreachable");
+    expect(world.calls).toContain("read:QA01");
+    expect(world.calls.filter(call => !call.startsWith("read:"))).toEqual([]);
+    expect(result.conferencia).toContainEqual({ referencia: "QA01", motivo: expect.stringMatching(/R\$ 150,00 em 2026-09-20.*não está mais ativo na Stays/) });
+    expect(result.conferencia).toContainEqual({ referencia: "QA02", motivo: expect.stringContaining("Reserva cancelada com 1 entrada(s) registrada(s)") });
+  });
+
+  it("duas gravações ao mesmo tempo na mesma instância: a segunda não roda", async () => {
+    const [first, second] = await Promise.all([syncStaysPayments({ dryRun: false, now }, deps()), syncStaysPayments({ dryRun: false, now }, deps())]);
+    expect(first.state).toBe("ready");
+    expect(second).toMatchObject({ state: "unavailable", motivo: expect.stringContaining("Já há uma sincronização gravando") });
+    expect(world.created).toHaveLength(2);
+    // Simulação nunca é barrada.
+    expect((await syncStaysPayments({ dryRun: true, now }, deps())).state).toBe("ready");
+  });
+
   it("a resposta não leva nome de hóspede nem dado pessoal", async () => {
     const result = await syncStaysPayments({ dryRun: true, now }, deps());
     expect(JSON.stringify(result)).not.toContain(GUEST);
@@ -185,5 +238,50 @@ describe("gravação no banco (chamadas às funções existentes)", () => {
     const gestao = { rpc: vi.fn(async () => ({ data: null, error: { message: "RECEIPT_BEFORE_OPENING_DATE" } })) } as unknown as Parameters<typeof supabasePaymentStore>[0];
     await expect(supabasePaymentStore(gestao, "p").receiveBatch({ id: "l", version: 1, title: "L", channel: "booking", items: [] }, "2026-01-01"))
       .rejects.toThrow("RECEIPT_BEFORE_OPENING_DATE");
+  });
+});
+
+describe("leituras no banco para a conferência", () => {
+  // Cliente falso do supabase-js: cada from() devolve as linhas da tabela e registra os filtros usados.
+  function fakeClient(tables: Record<string, unknown[]>) {
+    const filters: string[] = [];
+    const from = (table: string) => {
+      const builder = {
+        select: () => builder, order: () => builder, range: () => builder,
+        eq: (column: string, value: unknown) => { filters.push(`${table}.${column}=${String(value)}`); return builder; },
+        in: () => builder,
+        then: (resolve: (value: { data: unknown[]; error: null }) => unknown) => resolve({ data: tables[table] ?? [], error: null }),
+      };
+      return builder;
+    };
+    return { client: { from } as unknown as Parameters<typeof supabasePaymentStore>[0], filters };
+  }
+
+  it("marca o lote estornado à mão pelo histórico ('reverse')", async () => {
+    const { client, filters } = fakeClient({
+      ota_settlement_batches: [{ id: "l1", version: 3, title: "A", channel: "booking", items: [] }, { id: "l2", version: 1, title: "B", channel: "booking", items: [] }],
+      ota_settlement_history: [{ batch_id: "l1" }],
+    });
+    const batches = await supabasePaymentStore(client, "p").openBatches();
+    expect(batches.map(batch => [batch.id, batch.reversedByHand])).toEqual([["l1", true], ["l2", false]]);
+    expect(filters).toContain("ota_settlement_history.action=reverse");
+  });
+
+  it("lê só as entradas gravadas pela sincronização (ator e chave v5), ativas e de cobrança da Stays", async () => {
+    const receipt = (key: string, status = "unmatched") => ({ source_key: key, amount_cents: "150000", effective_date: "2026-12-03", status });
+    const charge = (source = "stays") => ({ reservation_external_id: "res-1", reservation_reference: "QA20", competence_date: "2026-10-04", source });
+    const { client, filters } = fakeClient({ receipt_distributions: [
+      { id: "d1", receipt: receipt(paymentSourceKey("pg-1")), charge: charge() },
+      { id: "d2", receipt: [receipt(paymentSourceKey("pg-2"))], charge: [charge()] },
+      { id: "d3", receipt: receipt("manual:3b241101-e2bb-4255-8caf-4136c566a962"), charge: charge() },
+      { id: "d4", receipt: receipt(paymentSourceKey("pg-3"), "cancelled"), charge: charge() },
+      { id: "d5", receipt: receipt(paymentSourceKey("pg-4")), charge: charge("consumption") },
+    ] });
+    const found = await supabasePaymentStore(client, "p").syncedReceipts();
+    expect(found).toEqual([
+      { reservationExternalId: "res-1", reference: "QA20", checkOutDate: "2026-10-04", sourceKey: paymentSourceKey("pg-1"), amountCents: 150_000, effectiveDate: "2026-12-03" },
+      { reservationExternalId: "res-1", reference: "QA20", checkOutDate: "2026-10-04", sourceKey: paymentSourceKey("pg-2"), amountCents: 150_000, effectiveDate: "2026-12-03" },
+    ]);
+    expect(filters).toEqual(expect.arrayContaining(["receipt_distributions.status=active", "receipt_distributions.created_by=Sistema Vila Corada"]));
   });
 });

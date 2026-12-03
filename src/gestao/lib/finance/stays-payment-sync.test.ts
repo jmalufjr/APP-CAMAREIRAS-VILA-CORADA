@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { StaysPayment } from "@/gestao/lib/integrations/stays/stays-contract";
 import { parseStaysReservations } from "@/gestao/lib/integrations/stays/stays-contract";
 import {
-  CASH_DESCRIPTION, batchReceiveKey, checkOtaItem, decideBatch, directCredits, money, paymentEffectiveDate, paymentMethod,
-  paymentRequestKey, planDirectReservation, providerIndex, simulatedStaysCharges, uuidV5, type BatchForSync, type ExistingReceipt,
+  CASH_DESCRIPTION, auditSyncedReceipts, batchReceiveKey, checkOtaItem, decideBatch, directCredits, isSyncSourceKey, money, paymentEffectiveDate,
+  paymentMethod, paymentRequestKey, paymentSourceKey, planDirectReservation, providerIndex, rotationDay, shouldReadPayments, simulatedStaysCharges, uuidV5,
+  type BatchForSync, type ExistingReceipt, type SyncedReceipt,
 } from "./stays-payment-sync";
 
 // Dados sintéticos. Nenhum valor, código ou nome aqui vem da Stays real.
@@ -62,7 +63,7 @@ describe("repasse OTA por reserva (seção 0 da simulação)", () => {
     pay({ externalId: id, type: "credit", amountCents: cents, readOnly: true, name, status, paymentDate: date, expirationDate: date });
 
   it("bate por Σcrédito − Σdébito ou pelo crédito sem nome quando falta o crédito da taxa", () => {
-    expect(checkOtaItem([gross("c", 10_000), fee("d", 1_500)], 8_500)).toEqual({ state: "pago", staysNetCents: 8_500, matches: true, dates: ["2026-11-04"] });
+    expect(checkOtaItem([gross("c", 10_000), fee("d", 1_500)], 8_500)).toEqual({ state: "pago", staysNetCents: 8_500, matches: true, dates: ["2026-11-04"], unnamedCreditCents: 10_000 });
     // Débito da comissão sem crédito correspondente: o crédito sem nome já é o líquido.
     expect(checkOtaItem([gross("c", 8_500), fee("d", 1_500)], 8_500)).toMatchObject({ state: "pago", staysNetCents: 8_500, matches: true });
     expect(checkOtaItem([gross("c", 10_001), fee("d", 1_500)], 8_500)).toMatchObject({ state: "pago", staysNetCents: 8_501, matches: false });
@@ -94,7 +95,20 @@ describe("repasse OTA por reserva (seção 0 da simulação)", () => {
     const payments = new Map([["QA01", [gross("a", 8_970)]]]);
     const decision = decideBatch(batch([{ reference: "QA01", netCents: 9_000 }]), payments);
     expect(decision).toMatchObject({ decision: "review" });
-    expect(decision.decision === "review" && decision.motivo).toContain("QA01 (Stays R$ 89,70, lote R$ 90,00)");
+    expect(decision.decision === "review" && decision.motivo).toContain("QA01 (Stays R$ 89,70; lote R$ 90,00)");
+  });
+  it("quando nenhuma regra bate, a mensagem mostra também o crédito sem nome e a diferença real (caso de centavo)", () => {
+    // Crédito sem nome 1 centavo acima do líquido e taxa lançada sem o crédito dela: Σ fica uma comissão abaixo.
+    const payments = new Map([["QA01", [gross("a", 130_370), fee("b", 19_480)]]]);
+    const decision = decideBatch(batch([{ reference: "QA01", netCents: 130_369 }]), payments);
+    expect(decision.decision === "review" && decision.motivo)
+      .toContain("QA01 (Stays R$ 1.108,90; crédito sem nome R$ 1.303,70, diferença R$ 0,01; lote R$ 1.303,69)");
+  });
+  it("lote com baixa estornada à mão não é baixado de novo, mesmo com o repasse batendo", () => {
+    const payments = new Map([["QA01", [gross("a", 9_000)]]]);
+    const decision = decideBatch({ ...batch([{ reference: "QA01", netCents: 9_000 }]), reversedByHand: true }, payments);
+    expect(decision).toEqual({ decision: "review", motivo: expect.stringContaining("estornada à mão") });
+    expect(decideBatch({ ...batch([{ reference: "QA01", netCents: 9_000 }]), reversedByHand: true }, new Map())).toMatchObject({ decision: "review" });
   });
   it("espera repasse pendente, sem repasse ou leitura que falhou; comissão não confirmada vai para conferência", () => {
     expect(decideBatch(batch([{ reference: "QA01", netCents: 9_000 }]), new Map([["QA01", [gross("a", 9_000, "pending")]]]))).toMatchObject({ decision: "wait" });
@@ -176,6 +190,15 @@ describe("pagamentos diretos", () => {
     expect(result.review[0]).toContain("mudou na Stays depois de registrado");
     expect(result.write.map(item => item.paymentId)).toEqual(["p2"]);
   });
+  it("pendente registrado pelo vencimento e pago noutro dia do mesmo mês não vira aviso; mudança de mês ou de valor vira", () => {
+    const first = plan();
+    const key = first.write[0]!.sourceKey;
+    const at = (effectiveDate: string, amountCents = 20_000) => plan({ distributedDirectCents: amountCents,
+      existing: new Map<string, ExistingReceipt>([[key, { sourceKey: key, amountCents, effectiveDate, status: "unmatched" }]]) }).review;
+    expect(at("2026-10-20")).toEqual([]);
+    expect(at("2026-09-30")[0]).toContain("mudou na Stays depois de registrado");
+    expect(at("2026-10-01", 19_000)[0]).toContain("mudou na Stays depois de registrado");
+  });
   it("OTA só recebe crédito à mão nos extras; sem extras, vai para a conferência", () => {
     const ota = reservation({ partner: { name: "API booking.com" } });
     const charges = simulatedStaysCharges(ota, undefined, []);
@@ -190,5 +213,78 @@ describe("pagamentos diretos", () => {
     const res = reservation();
     const charges = simulatedStaysCharges(res, { items: [], totalCents: 30_000, revision: 1, sourceKey: "outra", sourceTotalCents: 30_000 }, []);
     expect(charges).toMatchObject({ motivo: expect.stringContaining("composição") });
+  });
+});
+
+describe("quais reservas ler na Stays", () => {
+  const base = { reference: "QA20", originName: null as string | null, paidCents: 30_000, extrasCents: 0 as number | null, checkOutDate: "2026-10-04" };
+  const read = (overrides: Partial<typeof base>, input: Partial<Parameters<typeof shouldReadPayments>[1]> = {}) =>
+    shouldReadPayments({ ...base, ...overrides }, { distributedDirectCents: 0, hasSyncedReceipts: false, today: "2026-12-03", ...input });
+  it("direta: lê quando o pago difere do distribuído (crédito novo ou crédito que sumiu da Stays)", () => {
+    expect(read({})).toBe(true);
+    expect(read({}, { distributedDirectCents: 30_000 })).toBe(false);
+    expect(read({ paidCents: 10_000 }, { distributedDirectCents: 30_000 })).toBe(true);
+    expect(read({ paidCents: 0 }, { distributedDirectCents: 30_000 })).toBe(true);
+    expect(read({ paidCents: 0 })).toBe(false);
+  });
+  it("OTA: extras com saldo são lidos em qualquer data de checkout (créditos antigos não se perdem)", () => {
+    const ota = { originName: "API booking.com", checkOutDate: "2026-03-01" };
+    expect(read({ ...ota, extrasCents: 80_000 })).toBe(true);
+    expect(read({ ...ota, extrasCents: 80_000 }, { distributedDirectCents: 80_000 })).toBe(false);
+    // Fora do dia do rodízio (OTA antiga sem extras), não lê.
+    const offDay = ["2026-12-03", "2026-12-04"].find(today => !read({ ...ota, extrasCents: 0 }, { today }))!;
+    expect(read({ ...ota, extrasCents: 0 }, { today: offDay })).toBe(false);
+    expect(read({ ...ota, extrasCents: 0, checkOutDate: "2026-10-04" })).toBe(true);
+    expect(read({ ...ota, extrasCents: 0 }, { hasSyncedReceipts: true })).toBe(true);
+    expect(read({ ...ota, paidCents: 0, extrasCents: 80_000 })).toBe(false);
+  });
+  it("OTA antiga sem extras é lida uma vez por semana, em rodízio pelo código (crédito à mão chega à conferência)", () => {
+    const ota = { originName: "API expedia", extrasCents: 0, checkOutDate: "2026-03-26" };
+    const week = ["2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"];
+    for (const reference of ["HT01J", "IZ04J", "ME01J", "OI01J"]) {
+      const days = week.filter(today => read({ ...ota, reference }, { today }));
+      expect(days).toHaveLength(1);
+      expect(read({ ...ota, reference }, { today: "2026-12-10" })).toBe(days[0] === "2026-12-03");
+    }
+    expect(rotationDay("HT01J")).toBe(rotationDay("HT01J"));
+    expect(read({ ...ota, reference: "HT01J", paidCents: 0 }, { today: week.find(today => read({ ...ota, reference: "HT01J" }, { today }))! })).toBe(false);
+  });
+  it("canal não reconhecido nunca é lido aqui", () => {
+    expect(read({ originName: "Canal Sintético Desconhecido" })).toBe(false);
+  });
+});
+
+describe("conferência das entradas já gravadas pela sincronização", () => {
+  const synced = (paymentId: string, overrides: Partial<SyncedReceipt> = {}): SyncedReceipt => ({ reservationExternalId: "res-1", reference: "QA20",
+    checkOutDate: "2026-10-04", sourceKey: paymentSourceKey(paymentId), amountCents: 150_000, effectiveDate: "2026-12-03", ...overrides });
+  const audit = (receipts: SyncedReceipt[], reservations: [string, { status: string; reference: string }][], payments: [string, StaysPayment[] | null][]) =>
+    auditSyncedReceipts({ receipts, reservations: new Map(reservations) as never, payments: new Map(payments), providers, windowFrom: "2026-01-01" });
+
+  it("reconhece só as chaves gravadas pela sincronização (UUID v5), nunca as da tela (v4)", () => {
+    expect(isSyncSourceKey(paymentSourceKey("pg-1"))).toBe(true);
+    expect(isSyncSourceKey("manual:3b241101-e2bb-4255-8caf-4136c566a962")).toBe(false);
+    expect(isSyncSourceKey(`ota-batch:${paymentRequestKey("x")}`)).toBe(false);
+  });
+  it("reserva cancelada depois da entrada vai para a conferência (pendente de R$ 1.500 que entrou e depois foi cancelada)", () => {
+    const result = audit([synced("pg-1"), synced("pg-1")], [["res-1", { status: "canceled", reference: "QA20" }]], []);
+    expect(result).toEqual([{ referencia: "QA20", motivo: expect.stringContaining("Reserva cancelada com 1 entrada(s) registrada(s) pela sincronização (R$ 1.500,00") }]);
+    expect(result[0]!.motivo).toContain("Nada foi alterado");
+  });
+  it("reserva que sumiu da listagem dentro da janela vai para a conferência; fora da janela é normal", () => {
+    expect(audit([synced("pg-1")], [], [])[0]!.motivo).toContain("não aparece mais na listagem");
+    expect(audit([synced("pg-1", { checkOutDate: "2025-12-20" })], [], [])).toEqual([]);
+  });
+  it("pagamento apagado ou cancelado na Stays depois de registrado vai para a conferência, com valor e data", () => {
+    const reservations: [string, { status: string; reference: string }][] = [["res-1", { status: "booked", reference: "QA20" }]];
+    const still = pay({ externalId: "pg-1", status: "pending" });
+    expect(audit([synced("pg-1")], reservations, [["QA20", [still]]])).toEqual([]);
+    const gone = audit([synced("pg-1"), synced("pg-2", { amountCents: 50_000, effectiveDate: "2026-11-10" })], reservations,
+      [["QA20", [still, pay({ externalId: "pg-2", status: "canceled" })]]]);
+    expect(gone).toEqual([{ referencia: "QA20", motivo: expect.stringContaining("R$ 500,00 em 2026-11-10") }]);
+    expect(gone[0]!.motivo).toContain("não está mais ativo na Stays");
+    expect(audit([synced("pg-1")], reservations, [["QA20", []]])[0]!.motivo).toContain("não está mais ativo");
+    // Leitura que falhou (null) ou não feita: não julga.
+    expect(audit([synced("pg-1")], reservations, [["QA20", null]])).toEqual([]);
+    expect(audit([synced("pg-1")], reservations, [])).toEqual([]);
   });
 });

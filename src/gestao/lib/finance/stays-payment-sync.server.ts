@@ -11,9 +11,9 @@ import type { PriceBook } from "./reservation-pricing";
 import { staysChargeSnapshot, staysCollectionMode, type StayCharge } from "./receipt-distributions";
 import { allocateReservationReceipt } from "./reservation-receipt-allocation";
 import {
-  STAYS_SYNC_ACCOUNT, STAYS_SYNC_ACTOR, batchReceiveKey, decideBatch, directCredits, methodLabel, money, openingMoveKey,
-  planDirectReservation, providerIndex, simulatedStaysCharges, staysOnly, syncWriteError,
-  type BatchForSync, type DirectCredit, type ExistingReceipt, type PlannedReceipt,
+  ACTIVE_RESERVATION_STATUSES, STAYS_SYNC_ACCOUNT, STAYS_SYNC_ACTOR, auditSyncedReceipts, batchReceiveKey, decideBatch, directCredits,
+  isSyncSourceKey, methodLabel, money, openingMoveKey, planDirectReservation, providerIndex, shouldReadPayments, simulatedStaysCharges,
+  staysOnly, syncWriteError, type BatchForSync, type DirectCredit, type ExistingReceipt, type PlannedReceipt, type SyncedReceipt,
 } from "./stays-payment-sync";
 
 /**
@@ -21,6 +21,11 @@ import {
  * Conta Principal. Idempotente (chaves UUID v5 pelo _id do pagamento e pela versão do lote). Com dryRun calcula tudo
  * e devolve o plano sem gravar nada. Lê os pagamentos direto da Stays (/payments), nunca de reservation_transactions.
  * Nunca escreve dado pessoal em log ou na resposta: só códigos de reserva, valores, datas e motivos.
+ *
+ * Quem decide se grava é a rota (variável FINANCE_STAYS_SYNC_ENABLED): aqui dryRun só obedece.
+ * Exceção conhecida da simulação: ler a Stays pode renovar o cache cifrado do snapshot operacional
+ * (getStaysHospitalitySnapshot -> saveOperationalSnapshot), como acontece ao abrir qualquer página. Nada do financeiro
+ * (conta, lote, cobrança, entrada) é gravado.
  */
 
 export type AccountRow = {
@@ -34,6 +39,8 @@ export type PaymentStore = {
   financeReady(): Promise<boolean>;
   account(name: string): Promise<AccountRow | null>;
   openBatches(): Promise<BatchForSync[]>;
+  /** Entradas ativas que a própria sincronização gravou (para conferir cancelamento ou pagamento apagado na Stays). */
+  syncedReceipts(): Promise<SyncedReceipt[]>;
   receipts(sourceKeys: readonly string[]): Promise<Map<string, ExistingReceipt>>;
   charges(reservationExternalIds: readonly string[]): Promise<Map<string, StayCharge[]>>;
   prepareCharge(snapshot: ReturnType<typeof staysChargeSnapshot>): Promise<void>;
@@ -69,21 +76,31 @@ export type PaymentSyncResult =
     resumo: string;
   };
 
-const ACTIVE = new Set(["reserved", "booked", "contract"]);
 const STAYS_CONCURRENCY = 5;
-const RECENT_OTA_DAYS = 60;
 const PLAN_LIMIT = 1000;
 
-const addDays = (date: string, days: number) => {
-  const value = new Date(`${date}T12:00:00Z`);
-  value.setUTCDate(value.getUTCDate() + days);
-  return value.toISOString().slice(0, 10);
+/** Código curto de um erro para o log (nunca o payload nem a mensagem livre). */
+export const errorCode = (error: unknown) => {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return /^[A-Z][A-Z0-9_]{2,63}$/.test(message) ? message : "UNEXPECTED_ERROR";
 };
+const logFailure = (stage: string, error: unknown) => console.error("STAYS_PAYMENT_SYNC_FAILED", stage, errorCode(error));
+
+// Uma gravação por vez nesta instância (o cron pode repetir a chamada). Entre instâncias, as chaves UUID v5 e o
+// advisory lock do banco impedem duplicidade; esta trava só evita motivos enganosos na conferência.
+let writing = false;
 
 export async function syncStaysPayments(
   options: { dryRun: boolean; deadlineMs?: number; now?: Date },
   deps: PaymentSyncDeps = defaultDeps(),
 ): Promise<PaymentSyncResult> {
+  if (options.dryRun) return runSync(options, deps);
+  if (writing) return { state: "unavailable", simulacao: false, motivo: "Já há uma sincronização gravando agora. Nada foi gravado nesta tentativa." };
+  writing = true;
+  try { return await runSync(options, deps); } finally { writing = false; }
+}
+
+async function runSync(options: { dryRun: boolean; deadlineMs?: number; now?: Date }, deps: PaymentSyncDeps): Promise<PaymentSyncResult> {
   const dryRun = options.dryRun;
   const now = options.now ?? new Date();
   const deadline = options.deadlineMs ?? now.getTime() + 240_000;
@@ -102,39 +119,41 @@ export async function syncStaysPayments(
     return unavailable(`A conta "${STAYS_SYNC_ACCOUNT}" (Banco do Brasil) não está cadastrada, ativa e do tipo banco. Nada foi gravado.`);
   if (!dryRun) {
     try { if (!await store.financeReady()) return unavailable("O financeiro ainda não está liberado no banco. Nada foi gravado."); }
-    catch { return unavailable("O financeiro ainda não está liberado no banco. Nada foi gravado."); }
+    catch (error) { logFailure("finance", error); return unavailable("O financeiro ainda não está liberado no banco. Nada foi gravado."); }
   }
   let providers;
   try { providers = providerIndex(await stays.providers()); }
-  catch { return unavailable("Não deu para ler as formas de pagamento da Stays. Nada foi gravado."); }
+  catch (error) { logFailure("providers", error); return unavailable("Não deu para ler as formas de pagamento da Stays. Nada foi gravado."); }
 
   let batches: BatchForSync[];
   let directCharges: Map<string, StayCharge[]>;
+  let synced: SyncedReceipt[];
   const reservations = source.reservations.filter(reservation => reservation.currency === "BRL");
   try {
     batches = await store.openBatches();
     directCharges = await store.charges(reservations.map(reservation => reservation.externalId));
-  } catch { return unavailable("Não deu para ler os lotes e cobranças no banco. Nada foi gravado."); }
+    synced = await store.syncedReceipts();
+  } catch (error) { logFailure("store", error); return unavailable("Não deu para ler os lotes e cobranças no banco. Nada foi gravado."); }
+  const syncedReservations = new Set(synced.map(receipt => receipt.reservationExternalId));
 
   const conferencia: ConferenceItem[] = [];
   const distributedDirect = (externalId: string) => staysOnly(directCharges.get(externalId) ?? [])
     .filter(charge => charge.collectionMode === "direct").reduce((sum, charge) => sum + charge.distributedCents, 0);
 
-  // O que ler na Stays: as reservas dos lotes abertos e as reservas com pagamento lançado que ainda não está todo nas
-  // entradas (diretas), mais as de OTA recentes (crédito lançado à mão, como extras pagos ao hotel).
+  // O que ler na Stays: as reservas dos lotes abertos (menos os estornados à mão, que não são baixados de novo) e as
+  // reservas escolhidas por shouldReadPayments (crédito novo, crédito que sumiu, extras de OTA com saldo, OTA recente).
   const toRead = new Set<string>();
-  for (const batch of batches) for (const item of batch.items) if (item.reference) toRead.add(item.reference);
+  for (const batch of batches) if (!batch.reversedByHand) for (const item of batch.items) if (item.reference) toRead.add(item.reference);
   const directReservations: StaysReservationCore[] = [];
   for (const reservation of reservations) {
     const mode = staysCollectionMode(reservation.originName);
-    if (reservation.paidCents <= 0) continue;
     if (mode === "unknown") {
-      if (reservation.paidCents > distributedDirect(reservation.externalId))
+      if (reservation.paidCents > 0 && reservation.paidCents > distributedDirect(reservation.externalId))
         conferencia.push({ referencia: reservation.reference, motivo: "Reserva de canal não reconhecido com pagamento lançado na Stays: não registrado." });
       continue;
     }
-    if (mode === "direct" && reservation.paidCents <= distributedDirect(reservation.externalId)) continue;
-    if (mode === "ota" && reservation.checkOutDate < addDays(today, -RECENT_OTA_DAYS)) continue;
+    if (!shouldReadPayments(reservation, { distributedDirectCents: distributedDirect(reservation.externalId),
+      hasSyncedReceipts: syncedReservations.has(reservation.externalId), today })) continue;
     directReservations.push(reservation);
     toRead.add(reservation.reference);
   }
@@ -146,7 +165,7 @@ export async function syncStaysPayments(
     if (late()) { incompleto = true; break; }
     const chunk = references.slice(start, start + STAYS_CONCURRENCY);
     const results = await Promise.all(chunk.map(reference => stays.payments(reference)
-      .then(result => result.rejectedCount ? null : result.payments).catch(() => null)));
+      .then(result => result.rejectedCount ? null : result.payments).catch(error => { logFailure("payments", error); return null; })));
     chunk.forEach((reference, index) => payments.set(reference, results[index] ?? null));
   }
 
@@ -154,13 +173,17 @@ export async function syncStaysPayments(
   const batchPlan: { batch: BatchForSync; date: string; amountCents: number; viaTotal: boolean }[] = [];
   let waitingBatches = 0, reviewBatches = 0, emptyBatches = 0;
   for (const batch of batches) {
-    if (batch.items.some(item => item.reference && !payments.has(item.reference))) { waitingBatches += 1; continue; }
+    if (!batch.reversedByHand && batch.items.some(item => item.reference && !payments.has(item.reference))) { waitingBatches += 1; continue; }
     const decision = decideBatch(batch, payments);
     if (decision.decision === "receive") batchPlan.push({ batch, date: decision.date, amountCents: decision.amountCents, viaTotal: decision.viaTotal });
     else if (decision.decision === "empty") emptyBatches += 1;
     else if (decision.decision === "wait") waitingBatches += 1;
     else { reviewBatches += 1; conferencia.push({ referencia: `Lote ${batch.title}`, motivo: decision.motivo }); }
   }
+
+  // Entradas já gravadas pela sincronização: reserva cancelada, sumida ou pagamento apagado na Stays vão para a conferência.
+  conferencia.push(...auditSyncedReceipts({ receipts: synced, reservations: new Map(source.reservations.map(reservation => [reservation.externalId, reservation])),
+    payments, providers, windowFrom: source.window.from }));
 
   // Pagamentos diretos
   const readDirect = directReservations.filter(reservation => payments.has(reservation.reference));
@@ -178,7 +201,7 @@ export async function syncStaysPayments(
     const priced = await deps.priceBooks([...creditsByReservation.keys()]);
     if (priced.state !== "connected") throw new Error("PRICING_UNAVAILABLE");
     books = priced.books;
-  } catch { return unavailable("Não deu para conferir as entradas já registradas. Nada foi gravado."); }
+  } catch (error) { logFailure("receipts", error); return unavailable("Não deu para conferir as entradas já registradas. Nada foi gravado."); }
 
   const directPlan: { reservation: StaysReservationCore; write: PlannedReceipt[] }[] = [];
   let registered = 0, waitingCredits = 0, reviewDirect = 0;
@@ -187,7 +210,7 @@ export async function syncStaysPayments(
     if (!entry || !entry.credits.length) continue;
     const current = staysOnly(directCharges.get(reservation.externalId) ?? []);
     const plan = planDirectReservation({
-      active: ACTIVE.has(reservation.status), credits: entry.credits, manualDebits: entry.manualDebits, existing,
+      active: ACTIVE_RESERVATION_STATUSES.has(reservation.status), credits: entry.credits, manualDebits: entry.manualDebits, existing,
       distributedDirectCents: distributedDirect(reservation.externalId),
       charges: simulatedStaysCharges(reservation, books.get(reservation.externalId), current), today,
     });
@@ -217,14 +240,14 @@ export async function syncStaysPayments(
     let openingDate = account.opening_date;
     if (abertura && !late()) {
       try { await store.moveOpening(account, abertura.nova); abertura.alterada = true; openingDate = abertura.nova; }
-      catch (error) { conferencia.push({ referencia: STAYS_SYNC_ACCOUNT, motivo: `Não deu para antecipar a abertura da conta para ${abertura.nova}: ${syncWriteError(errorMessage(error))}` }); }
+      catch (error) { logFailure("opening", error); conferencia.push({ referencia: STAYS_SYNC_ACCOUNT, motivo: `Não deu para antecipar a abertura da conta para ${abertura.nova}: ${syncWriteError(errorMessage(error))}` }); }
     }
     let beforeOpening = 0;
     for (const entry of batchPlan) {
       if (late()) { incompleto = true; break; }
       if (entry.date < openingDate) { beforeOpening += 1; continue; }
       try { await store.receiveBatch(entry.batch, entry.date); receivedBatches += 1; receivedBatchCents += entry.amountCents; }
-      catch (error) { conferencia.push({ referencia: `Lote ${entry.batch.title}`, motivo: `Baixa não gravada: ${syncWriteError(errorMessage(error))}` }); }
+      catch (error) { logFailure("batch", error); conferencia.push({ referencia: `Lote ${entry.batch.title}`, motivo: `Baixa não gravada: ${syncWriteError(errorMessage(error))}` }); }
     }
     for (const entry of directPlan) {
       if (late()) { incompleto = true; break; }
@@ -266,13 +289,13 @@ async function writeReservation(store: PaymentStore, source: Extract<StaysHospit
   try {
     await store.prepareCharge(staysChargeSnapshot(reservation, listing.internalName, source.syncedAt));
     charges = staysOnly((await store.charges([reservation.externalId])).get(reservation.externalId) ?? []).map(charge => ({ ...charge }));
-  } catch (error) { outcome.motivo = `Cobrança da reserva não preparada: ${syncWriteError(errorMessage(error))}`; return outcome; }
+  } catch (error) { logFailure("charge", error); outcome.motivo = `Cobrança da reserva não preparada: ${syncWriteError(errorMessage(error))}`; return outcome; }
   for (const receipt of writable) {
     // A distribuição sai das cobranças lidas agora do banco, não da simulação.
     const items = allocateReservationReceipt(receipt.amountCents, charges);
     if (!items?.length) { outcome.motivo = `O pagamento ${receipt.paymentId.slice(-6)} (${money(receipt.amountCents)}) não cabe no saldo a receber direto da reserva: não registrado.`; break; }
     try { await store.createReceipt(reservation.externalId, { ...receipt, items }); }
-    catch (error) { outcome.motivo = `O pagamento ${receipt.paymentId.slice(-6)} não foi registrado: ${syncWriteError(errorMessage(error))}`; break; }
+    catch (error) { logFailure("receipt", error); outcome.motivo = `O pagamento ${receipt.paymentId.slice(-6)} não foi registrado: ${syncWriteError(errorMessage(error))}`; break; }
     for (const item of items) charges.find(charge => charge.id === item.chargeId)!.distributedCents += item.amountCents;
     outcome.written += 1; outcome.cents += receipt.amountCents;
   }
@@ -295,6 +318,12 @@ type BatchRow = { id: string; version: number; title: string; channel: string;
   items: { charge_id: string; net_cents: number | string; commission_confirmed: boolean; active: boolean;
     charge: { reservation_reference: string | null } | null }[] | null };
 
+type SyncedRow = { id: string;
+  receipt: SyncedReceiptRow | SyncedReceiptRow[] | null;
+  charge: SyncedChargeRow | SyncedChargeRow[] | null };
+type SyncedReceiptRow = { source_key: string; amount_cents: number | string; effective_date: string; status: string };
+type SyncedChargeRow = { reservation_external_id: string; reservation_reference: string; competence_date: string; source: string };
+
 const fail = (error: { message?: string } | null | undefined, fallback: string) => { throw new Error(error?.message || fallback); };
 
 export function supabasePaymentStore(client: GestaoClient, property: string): PaymentStore {
@@ -312,9 +341,38 @@ export function supabasePaymentStore(client: GestaoClient, property: string): Pa
         .select("id,version,title,channel,items:ota_settlement_items(charge_id,net_cents,commission_confirmed,active,charge:stay_charges(reservation_reference))")
         .eq("property_id", property).eq("status", "open").range(0, 499);
       if (error) fail(error, "BATCHES_UNAVAILABLE");
-      return ((data ?? []) as unknown as BatchRow[]).map(row => ({ id: row.id, version: row.version, title: row.title, channel: row.channel,
+      const rows = (data ?? []) as unknown as BatchRow[];
+      // Lote cuja baixa já foi estornada à mão (ação 'reverse' no histórico) não é baixado de novo pela sincronização.
+      const reversed = new Set<string>();
+      const ids = rows.map(row => row.id);
+      for (let start = 0; start < ids.length; start += 100) {
+        const history = await client.from("ota_settlement_history").select("batch_id")
+          .eq("property_id", property).eq("action", "reverse").in("batch_id", ids.slice(start, start + 100));
+        if (history.error) fail(history.error, "BATCHES_UNAVAILABLE");
+        for (const entry of (history.data ?? []) as { batch_id: string }[]) reversed.add(entry.batch_id);
+      }
+      return rows.map(row => ({ id: row.id, version: row.version, title: row.title, channel: row.channel, reversedByHand: reversed.has(row.id),
         items: (row.items ?? []).filter(item => item.active).map(item => ({ chargeId: item.charge_id, reference: item.charge?.reservation_reference ?? null,
           netCents: Number(item.net_cents), commissionConfirmed: item.commission_confirmed })) }));
+    },
+    async syncedReceipts() {
+      const found: SyncedReceipt[] = [];
+      for (let start = 0; ; start += 1000) {
+        const { data, error } = await client.from("receipt_distributions")
+          .select("id,receipt:financial_receipts!inner(source_key,amount_cents,effective_date,status),charge:stay_charges!inner(reservation_external_id,reservation_reference,competence_date,source)")
+          .eq("property_id", property).eq("status", "active").eq("created_by", STAYS_SYNC_ACTOR).order("id").range(start, start + 999);
+        if (error) fail(error, "RECEIPTS_UNAVAILABLE");
+        const rows = (data ?? []) as unknown as SyncedRow[];
+        for (const row of rows) {
+          const receipt = Array.isArray(row.receipt) ? row.receipt[0] : row.receipt;
+          const charge = Array.isArray(row.charge) ? row.charge[0] : row.charge;
+          if (!receipt || !charge || receipt.status === "cancelled" || charge.source !== "stays" || !isSyncSourceKey(receipt.source_key)) continue;
+          found.push({ reservationExternalId: charge.reservation_external_id, reference: charge.reservation_reference, checkOutDate: charge.competence_date,
+            sourceKey: receipt.source_key, amountCents: Number(receipt.amount_cents), effectiveDate: receipt.effective_date });
+        }
+        if (rows.length < 1000) break;
+      }
+      return found;
     },
     async receipts(sourceKeys) {
       const found = new Map<string, ExistingReceipt>();
