@@ -494,6 +494,13 @@ function rejectionText(document: Pick<NfceDocumentSummary, "rejectionCode" | "re
   return `A SEFAZ recusou a nota. Motivo: ${document.rejectionMessage ?? "não informado"} (código ${document.rejectionCode}). Corrija e emita de novo.`;
 }
 
+/** Texto das informações complementares (infCpl) quando a taxa de serviço do bar vai dentro da nota (vOutro). */
+export function serviceFeeNote(preview: { serviceFeeMode: string; serviceFeeCents: number }): string | null {
+  if (preview.serviceFeeMode !== "voutro" || !(preview.serviceFeeCents > 0)) return null;
+  const value = (preview.serviceFeeCents / 100).toFixed(2).replace(".", ",");
+  return `Taxa de serviço de 10% sobre o consumo do bar: R$ ${value}, incluída no valor da nota (outras despesas).`;
+}
+
 function supplemented(core: NfceCore, signedXml: string, accessKey: string, environment: NfceEnvironment,
   configuration: { qr: NfceQrConfig; urlChave: string }): string {
   // O núcleo pode já devolver a nota com o bloco do QR Code; quando não devolve, ele é acrescentado aqui.
@@ -787,7 +794,8 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
         // Só quando existem: nota sem documento, ou só com CPF, é montada exatamente como sempre foi.
         ...(consumer?.kind === "cnpj" ? { consumerDocument: consumer.document } : {}), ...(consumer?.name ? { consumerName: consumer.name } : {}),
         ...(consumer?.email && consumer.email.length <= 60 ? { consumerEmail: consumer.email } : {}),
-        qr: configuration.qr, urlChave: configuration.urlChave, softwareVersion: SOFTWARE_VERSION });
+        qr: configuration.qr, urlChave: configuration.urlChave, softwareVersion: SOFTWARE_VERSION,
+        ...(serviceFeeNote(preview) ? { additionalInfo: serviceFeeNote(preview)! } : {}) });
       accessKey = built.accessKey;
       signedXml = supplemented(core, core.signNfceXml(built.xml, certificate), accessKey, configuration.environment, configuration);
       if (!/^\d{44}$/.test(accessKey) || !signedXml.includes(`NFe${accessKey}`) || !/<Signature[\s>]/.test(signedXml)) throw new Error("NFCE_XML_INVALID");

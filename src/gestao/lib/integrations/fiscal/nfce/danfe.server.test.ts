@@ -99,7 +99,7 @@ describe("PDF do DANFE NFC-e", () => {
       expect(lines, expected).toContain(expected);
     }
     // Nota de produção autorizada não leva nenhum aviso de "sem valor fiscal".
-    expect(lines.join("\n")).not.toMatch(/SEM VALOR FISCAL|HOMOLOGA|CANCELADA|Acréscimos|Troco|Desconto/);
+    expect(lines.join("\n")).not.toMatch(/SEM VALOR FISCAL|HOMOLOGA|CANCELADA|Acréscimos|Troco|Desconto|Taxa de serviço/);
   });
 
   it("mostra a faixa 'SEM VALOR FISCAL' só em homologação", async () => {
@@ -131,7 +131,7 @@ describe("PDF do DANFE NFC-e", () => {
     const items = [waterItem, { ...drinkItem, otherCents: 867 }, { ...snackItem, otherCents: 650 }];
     const { nfeProc } = authorizedProc({ environment: "production", items, payments: [{ tPag: "01", amountCents: 7687 }, { tPag: "04", amountCents: 10000 }], additionalInfo: "Reserva AB12C - suíte 04" });
     const lines = await pdfLines(await renderDanfeNfcePdf(nfeProc));
-    for (const expected of ["Acréscimos R$", "15,17", "176,87", "Dinheiro", "76,87", "Cartão de débito", "100,00", "Reserva AB12C - suíte 04"]) expect(lines, expected).toContain(expected);
+    for (const expected of ["Taxa de serviço 10% (bar) R$", "15,17", "176,87", "Dinheiro", "76,87", "Cartão de débito", "100,00", "Reserva AB12C - suíte 04"]) expect(lines, expected).toContain(expected);
   });
 
   it("cresce com a quantidade de itens e continua em uma página", async () => {

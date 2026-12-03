@@ -241,7 +241,8 @@ async function render(data: DanfeNfceData): Promise<Uint8Array> {
   roll.pair("Qtde. total de itens", String(data.items.length), line);
   roll.pair("Valor total R$", money(data.productsCents), line);
   if (data.discountCents > 0) roll.pair("Desconto R$", money(data.discountCents), line);
-  if (data.otherCents > 0) roll.pair("Acréscimos R$", money(data.otherCents), line);
+  // Na NFC-e da pousada, "outras despesas" (vOutro) é só a taxa de serviço do bar: o cupom diz isso com todas as letras.
+  if (data.otherCents > 0) roll.pair("Taxa de serviço 10% (bar) R$", money(data.otherCents), line);
   roll.space(1.5);
   roll.pair("VALOR A PAGAR R$", money(data.totalCents), { font: bold, size: 10 });
   roll.space(3);

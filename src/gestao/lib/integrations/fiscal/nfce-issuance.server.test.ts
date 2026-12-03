@@ -244,7 +244,7 @@ vi.mock("./notes-read.server", async () => {
 
 import { SYNTHETIC_CNPJ } from "./certificate.test-fixture";
 import {
-  NfceError, cancelNfce, clearAcceptedTestNotes, clearNfceServiceStatusCache, getNfcePdf, getNfceServiceStatus, getNfceXml, issueNfce, nfceErrorMessage, previewNfce, queryNfce,
+  NfceError, cancelNfce, clearAcceptedTestNotes, clearNfceServiceStatusCache, getNfcePdf, getNfceServiceStatus, getNfceXml, issueNfce, nfceErrorMessage, previewNfce, queryNfce, serviceFeeNote,
 } from "./nfce-issuance.server";
 import { unsealNfcePayload } from "./nfce/sealed-payload.server";
 import { ACCOUNTANT_CATALOG_VERSION } from "./notes-contract";
@@ -333,6 +333,15 @@ describe("NFC-e preview (live account, readable blocks)", () => {
   it("puts the service fee in the note total only in voutro mode", async () => {
     vi.stubEnv("FISCAL_NFCE_SERVICE_FEE_MODE", "voutro");
     expect(await previewNfce(ACCOUNT)).toMatchObject({ serviceFeeMode: "voutro", productsCents: 7000, serviceFeeCents: 600, amountCents: 7600, paidCents: 7600 });
+  });
+
+  it("com a taxa dentro da nota, escreve nas informações complementares que é a taxa de serviço de 10% do bar", async () => {
+    expect(serviceFeeNote({ serviceFeeMode: "excluded", serviceFeeCents: 600 })).toBeNull();
+    expect(serviceFeeNote({ serviceFeeMode: "voutro", serviceFeeCents: 0 })).toBeNull();
+    vi.stubEnv("FISCAL_NFCE_SERVICE_FEE_MODE", "voutro");
+    await issue().catch(() => undefined);
+    expect(state.core.buildNfceXml).toHaveBeenCalledWith(expect.objectContaining({
+      additionalInfo: "Taxa de serviço de 10% sobre o consumo do bar: R$ 6,00, incluída no valor da nota (outras despesas)." }));
   });
 
   it("a) produto sem vínculo aprovado: a conta fica pendente, dizendo qual produto falta vincular e onde resolver", async () => {
