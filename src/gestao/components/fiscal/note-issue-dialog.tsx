@@ -16,6 +16,7 @@ import {
 import { IssueConfirmation, NoteBlockList, NoteFeedbackLine, NoteItemsTable, NoteLines } from "./note-pieces";
 import { activePickedClient, identityFromClient, issuedNoteDocumentId, noteLinkRequest, pickedFromClient, type PickedClient } from "./note-client";
 import { NoteClientPicker } from "./note-client-picker";
+import { CompetenceField, competenceMessage } from "./note-competence-field";
 import {
   CONSUMPTION_CNPJ_NOTICE, CONSUMPTION_PHONE_NOTE, NAME_CUT_MESSAGE, NAME_MAX, applyLookupToIdentity, applySuggestedName, caretAfterDigits,
   changeIdentityDocument, changeIdentityEmail, changeIdentityName, changeIdentityPhone, checkIdentity, createTaxIdLookupScheduler, digitsBeforeCaret, documentFieldMessage,
@@ -213,7 +214,9 @@ export function NoteAmountLines({ breakdown, amountCents }: { breakdown: Lodging
 }
 
 export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, includesConsumption = false, carriesConsumption = false, breakdown = null, identity, lookup = IDLE_LOOKUP,
-  busy, notice, error, onIdentity, guest, foreignGuest = false, onForeignGuest, clientPicker = null }: {
+  busy, notice, error, onIdentity, guest, foreignGuest = false, onForeignGuest, clientPicker = null, competence = null }: {
+  /** Data de competência (NFS-e): o valor e a troca; null = a leitura não trouxe (o servidor usa o check-out). */
+  competence?: { value: string; checkOutDate: string | null; onChange: (value: string) => void } | null;
   /** "Cliente cadastrado": escolher ou cadastrar o cliente da nota (some com o switch "Só passaporte"). */ clientPicker?: ReactNode;
   /** Titular da reserva (Stays): a nota não sai sem identificação, salvo com o switch "Só passaporte". */ guest?: NoteGuest | null;
   foreignGuest?: boolean; onForeignGuest?: (on: boolean) => void;
@@ -230,6 +233,7 @@ export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, in
     <ChangeNotice message={notice}/>
     <IssueConfirmation amountCents={amountCents} target={check.target}/>
     <NoteAmountLines breakdown={breakdown} amountCents={amountCents}/>
+    {competence ? <CompetenceField value={competence.value} checkOutDate={competence.checkOutDate} busy={busy} onChange={competence.onChange}/> : null}
     {foreignGuest ? null : clientPicker}
     <RecipientFields kind="lodging" identity={identity} check={check} lookup={lookup} busy={busy} onIdentity={onIdentity} guest={guest}
       foreignGuest={foreignGuest} onForeignGuest={onForeignGuest}/>
@@ -331,6 +335,8 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
   const [error, setError] = useState<string | null>(null);
   /** Valor novo informado pelo servidor na recusa: é o que a confirmação reaberta mostra e envia. */
   const [seenOverride, setSeenOverride] = useState<number | null>(null);
+  /** Data de competência escolhida na confirmação; null = a pessoa não mexeu (vale a salva na nota ou o check-out). */
+  const [competenceChoice, setCompetenceChoice] = useState<string | null>(null);
   const [result, setResult] = useState<NoteFeedback | null>(null);
   const outcome = useRef<NoteIssueOutcome>({ issued: false, changed: false, feedback: null, accountId: accountId ?? null, data: null });
   const finished = useRef(false);
@@ -386,7 +392,9 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
   // Conta paga sem forma de pagamento registrada: a forma é escolhida aqui.
   const paymentOptions = consumptionPlan?.ready ? consumptionPlan.paymentOptions : [];
   const paymentChosen = !paymentOptions.length || paymentOptions.some(option => option.method === paymentMethod);
-  const canConfirm = ready && check.ok && (kind === "lodging" ? lodgingAmount !== null : paymentChosen);
+  const competence = lodgingPlan?.ready ? competenceChoice ?? lodgingPlan.competence : null;
+  const competenceOk = !competence || competenceMessage(competence) === null;
+  const canConfirm = ready && check.ok && (kind === "lodging" ? lodgingAmount !== null && competenceOk : paymentChosen);
   const busy = phase === "sending";
   const clientsTransport = transport.clients;
   const clientPicker = clientsTransport ? <NoteClientPicker reference={reference} identity={identity} busy={busy} transport={clientsTransport}
@@ -441,7 +449,7 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
     outcome.current = { ...outcome.current, changed: true };
     try {
       if (kind === "lodging" && lodgingPlan?.ready && recipient && lodgingAmount !== null) {
-        settle(await issueLodgingNote(transport, { reference, recipient, seenAmountCents: lodgingAmount, revision: lodgingPlan.revision, foreignGuest }), null);
+        settle(await issueLodgingNote(transport, { reference, recipient, seenAmountCents: lodgingAmount, revision: lodgingPlan.revision, foreignGuest, competence }), null);
       } else if (kind === "consumption" && consumptionPlan?.ready) {
         const { account, amountCents, itemsHash, accountVersion } = consumptionPlan;
         const consumer = consumerKey(check.document, check.name, check.email, check.phone);
@@ -476,7 +484,8 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
         {lodgingPlan?.ready && lodgingAmount !== null ? <LodgingConfirmContent amountCents={lodgingAmount} consumptionOutsideCents={lodgingPlan.consumptionOutsideCents}
           includesConsumption={lodgingPlan.includesConsumption} carriesConsumption={lodgingPlan.carriesConsumption} breakdown={lodgingPlan.breakdown}
           identity={identity} lookup={lookup} busy={busy} notice={notice} error={error} onIdentity={setTypedIdentity} guest={guest}
-          foreignGuest={foreignGuest} onForeignGuest={setForeignChoice} clientPicker={clientPicker}/> : null}
+          foreignGuest={foreignGuest} onForeignGuest={setForeignChoice} clientPicker={clientPicker}
+          competence={competence !== null ? { value: competence, checkOutDate: lodgingPlan.checkOutDate, onChange: setCompetenceChoice } : null}/> : null}
         {lodgingPlan && !lodgingPlan.ready ? <NotReadyContent message={lodgingPlan.message} blocks={lodgingPlan.blocks}/> : null}
         {consumptionPlan?.ready ? <ConsumptionConfirmContent account={consumptionPlan.account} amountCents={consumptionPlan.amountCents} test={consumptionPlan.test}
           nfceProduction={data?.consumption.nfceProduction}

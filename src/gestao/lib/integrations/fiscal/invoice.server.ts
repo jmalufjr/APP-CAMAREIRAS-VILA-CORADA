@@ -6,7 +6,7 @@ import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server"
 import { listStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
 import type { InvoiceSummary, Recipient } from "./invoice";
-import { invoiceCheckoutPassed, invoiceIssuedAt, invoiceSentAt, invoiceServiceDescription } from "./invoice";
+import { competenceProblem, defaultInvoiceCompetence, invoiceCheckoutPassed, invoiceIssuedAt, invoiceSentAt, invoiceServiceDescription } from "./invoice";
 import {
   consumptionChargeAccountId, consumptionNoteKey, isImportedConsumption, lodgingNoteAmount, lodgingNoteExpectedCents, lodgingNoteMayCarryConsumption,
   lodgingTextMentionsConsumption, nfceProductionActive, nfceStartDate, oldLodgingNoteCoverage, type OldLodgingNoteCoverage, type RoutingBillFacts,
@@ -166,6 +166,8 @@ export async function getInvoiceEditor(reference: string) {
     recipient:payload ? payload.recipient : {document:"",name:"",email:""}, changed:!!row && ["draft","rejected"].includes(row.status) && (row.snapshot_hash!==current.hash || row.scope!==current.scope),history:history?.data??[],
     // Texto do serviço: o da nota já gravada ou, antes disso, o que seria emitido agora.
     description:payload?.description ?? current.description,
+    // Competência (dia do serviço): a salva na preparação ou, antes disso, o check-out (nunca depois de hoje).
+    competence:payload?.competence ?? defaultInvoiceCompetence(current.reservation.checkOutDate),checkOutDate:current.reservation.checkOutDate,
     // Data e hora da emissão da nota já emitida (ou cancelada), para o cartão da reserva mostrar "Emitida em".
     issuedAt:row && (row.status==="issued" || row.status==="cancelled") ? invoiceIssuedAt(payload?.note?.xml,history?.data,row.number) : null,
     // Valor que a nota JÁ GRAVADA deveria ter hoje, conforme o scope dela (para o aviso de diferença).
@@ -183,7 +185,8 @@ export class InvoiceAmountChangedError extends Error {
  */
 export async function prepareInvoice(reference: string, recipient: Recipient, expectedRevision: number, actor: string, expectedAmountCents?: number,
   /** requireRecipient (é o que a rota usa): sem CPF/CNPJ a nota não sai, salvo com foreignGuest (switch "Só passaporte"). */
-  options: { requireRecipient?: boolean; foreignGuest?: boolean } = {}) {
+  options: { requireRecipient?: boolean; foreignGuest?: boolean;
+    /** Data de competência escolhida na confirmação; sem ela, o check-out (ou hoje, se o check-out ainda não chegou). */ competence?: string } = {}) {
   const {current,db,property,row} = await getRow(reference);
   if (row && (!["draft","rejected","cancelled"].includes(row.status) || row.revision!==expectedRevision)) throw new Error("INVOICE_LOCKED");
   if (!row && expectedRevision!==0) throw new Error("INVOICE_CHANGED");
@@ -192,9 +195,11 @@ export async function prepareInvoice(reference: string, recipient: Recipient, ex
   // até a contabilidade decidir (03/12/2026): hóspede estrangeiro só com passaporte, marcado no switch da confirmação.
   if (!recipient.document && options.requireRecipient && !options.foreignGuest) throw new Error("RECIPIENT_REQUIRED");
   const description = current.description;
+  const competence = options.competence ?? defaultInvoiceCompetence(current.reservation.checkOutDate);
+  if (competenceProblem(competence)) throw new Error("COMPETENCE_INVALID");
   // scope vai explícito em toda preparação: o banco não escolhe mais o scope sozinho (nem ao reabrir nota cancelada).
   const changes = {status:"draft",number:null,revision:(row?.revision ?? 0)+1,amount_cents:current.amountCents,scope:current.scope,snapshot_hash:current.hash,actor,
-    sealed_payload:sealFiscalPayload({recipient,description,competence:current.reservation.checkOutDate},`${property}:${current.reservation.externalId}`)};
+    sealed_payload:sealFiscalPayload({recipient,description,competence},`${property}:${current.reservation.externalId}`)};
   const result = row ? await db.from("reservation_invoices").update(changes).eq("property_id",property).eq("id",row.id).eq("revision",row.revision).select("id").single()
     : await db.from("reservation_invoices").insert({...changes,property_id:property,reservation_external_id:current.reservation.externalId}).select("id").single();
   if (result.error || !result.data) throw new Error("INVOICE_CHANGED");
@@ -233,7 +238,10 @@ export async function authorizeInvoice(reference: string,revision: number,actor:
   if (row.snapshot_hash!==current.hash || Number(row.amount_cents)!==current.amountCents || row.scope!==current.scope) throw new Error("TOTAL_CHANGED");
   if (!invoiceCheckoutPassed(current.reservation.checkOutDate,current.reservation.checkOutTime)) throw new Error("CHECKOUT_REQUIRED");
   const {signDps,fiscalRequest}=await import("./invoice-transport.server");
-  const payload = unseal(row); payload.signedXml = signDps(expected(row,payload));
+  const payload = unseal(row);
+  // Competência depois do dia de hoje: o portal recusaria (E0015). Nada é enviado.
+  if (competenceProblem(payload.competence)==="future") throw new Error("COMPETENCE_INVALID");
+  payload.signedXml = signDps(expected(row,payload));
   // Atomic compare-and-swap BEFORE any network call. Only the winner can POST.
   const claimed = await transition(row,"submitting",payload,actor);
   try {

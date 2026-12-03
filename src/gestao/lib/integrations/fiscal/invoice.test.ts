@@ -1,5 +1,27 @@
 import {describe,it,expect} from "vitest";
-import {invoiceCheckoutPassed,invoiceLabel,invoiceServiceDescription,isImportedConsumptionCharge,lodgingInvoiceAmount,lodgingInvoiceDiffers,lodgingNoteBreakdown,parseRecipient,validTaxDocument,type InvoiceSummary} from "./invoice";
+import {competenceInEarlierMonth,competenceProblem,defaultInvoiceCompetence,fiscalToday,invoiceCheckoutPassed,invoiceLabel,invoiceServiceDescription,isImportedConsumptionCharge,lodgingInvoiceAmount,lodgingInvoiceDiffers,lodgingNoteBreakdown,parseRecipient,validTaxDocument,type InvoiceSummary} from "./invoice";
+describe("data de competência da NFS-e",()=>{
+  const now=new Date("2026-12-03T02:30:00Z"); // 23h30 de 02/12 no horário da pousada
+  it("usa o dia da pousada, não o de UTC",()=>{expect(fiscalToday(now)).toBe("2026-12-02");});
+  it("padrão é o check-out, nunca depois de hoje",()=>{
+    expect(defaultInvoiceCompetence("2026-11-28",now)).toBe("2026-11-28");
+    expect(defaultInvoiceCompetence("2026-12-05",now)).toBe("2026-12-02");
+    expect(defaultInvoiceCompetence("sem data",now)).toBe("2026-12-02");
+  });
+  it("aceita hoje e dias anteriores; recusa futuro, data inválida e mais de 5 anos",()=>{
+    expect(competenceProblem("2026-12-02",now)).toBeNull();
+    expect(competenceProblem("2026-10-15",now)).toBeNull();
+    expect(competenceProblem("2026-12-03",now)).toBe("future");
+    expect(competenceProblem("2026-02-30",now)).toBe("invalid");
+    expect(competenceProblem(20261120,now)).toBe("invalid");
+    expect(competenceProblem("2021-12-02",now)).toBeNull();
+    expect(competenceProblem("2021-12-01",now)).toBe("too_old");
+  });
+  it("avisa quando a competência cai num mês anterior",()=>{
+    expect(competenceInEarlierMonth("2026-11-30",now)).toBe(true);
+    expect(competenceInEarlierMonth("2026-12-01",now)).toBe(false);
+  });
+});
 describe("reservation invoices",()=>{
   it("describes the guest, dates and channel of the stay in Portuguese",()=>{
     expect(invoiceServiceDescription({reference:"QA-001",primaryGuestName:"Hóspede Sintético",originName:"Booking.com",checkInDate:"2026-09-27",checkOutDate:"2026-09-29"}))

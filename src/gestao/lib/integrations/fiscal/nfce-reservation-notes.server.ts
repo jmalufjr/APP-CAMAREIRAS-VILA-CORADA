@@ -71,6 +71,10 @@ export type LodgingNoteCard = {
   recipient: { name: string; document: string; email: string; phone?: string } | null;
   /** Texto do serviço que vai (ou foi) na nota; null quando não foi possível conferir a reserva. */
   description: string | null;
+  /** Data de competência (dia do serviço) salva na preparação ou, antes disso, o padrão (check-out); null quando não deu para conferir. */
+  competence?: string | null;
+  /** Data do check-out da reserva, para a confirmação oferecer "usar o check-out"; null quando não deu para conferir. */
+  checkOutDate?: string | null;
   /** O check-out já passou (a nota só sai depois dele); null quando não foi possível conferir. */
   eligible: boolean | null;
   /** A emissão de notas de hospedagem está ligada no servidor. */
@@ -254,7 +258,7 @@ async function lodgingCard(reference: string, externalId: string): Promise<{ car
       oldRule: sent && invoice!.scope === "lodging_only" ? lodgingNoteMayCarryConsumption(invoice) : null,
       recipient: named ? { name: editor.recipient.name, document: editor.recipient.document, email: editor.recipient.email ?? "",
         ...(editor.recipient.phone ? { phone: editor.recipient.phone } : {}) } : null,
-      description: editor.description, eligible, configured, amountMismatch,
+      description: editor.description, competence: editor.competence, checkOutDate: editor.checkOutDate, eligible, configured, amountMismatch,
       currentAmountCents: invoice?.status === "issued" ? editor.expectedCents : null,
       blocks, manageHref, pdfHref: downloadable ? pdfHref(invoice!.id) : null, xmlHref: downloadable ? xmlHref(invoice!.id) : null,
     } };

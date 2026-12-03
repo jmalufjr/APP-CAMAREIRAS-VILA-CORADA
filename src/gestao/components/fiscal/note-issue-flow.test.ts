@@ -81,6 +81,13 @@ describe("emissão da nota de hospedagem: só sai o valor que a pessoa confirmou
     ]);
   });
 
+  it("manda a data de competência escolhida na preparação", async () => {
+    const net = fakeTransport({ loads: [panel(draft(100000, 7)), panel(issuedLodging(100000))], posts: [ok(), ok()] });
+    await issueLodgingNote(net.transport, { ...input, competence: "2026-11-20" });
+    expect(net.calls[0].payload).toMatchObject({ action: "prepare", competence: "2026-11-20" });
+    expect(net.calls[1].payload).not.toHaveProperty("competence");
+  });
+
   it("recusa do servidor com AMOUNT_CHANGED reabre a confirmação com o valor que ele informou", async () => {
     const message = "O valor da nota mudou para R$ 1.200,00. Confira e confirme de novo.";
     const net = fakeTransport({ loads: [panel(draft(100000)), panel(draft(120000, 2))],

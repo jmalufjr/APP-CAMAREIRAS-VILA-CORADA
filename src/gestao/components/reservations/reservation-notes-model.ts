@@ -191,6 +191,10 @@ export type LodgingNotePanel = {
   recipient: Recipient | null;
   /** Texto do serviço que vai na nota (área "Detalhes"). */
   description: string | null;
+  /** Data de competência (dia do serviço, AAAA-MM-DD): a salva na preparação ou o padrão (check-out); null quando a rota não informou. */
+  competence?: string | null;
+  /** Check-out da reserva (AAAA-MM-DD); null quando a rota não informou. */
+  checkOutDate?: string | null;
   /** true/false quando a rota informou; null = não informado (o servidor confere de qualquer jeito). */
   eligible: boolean | null;
   configured: boolean | null;
@@ -410,6 +414,8 @@ function distinctLabels(accounts: ConsumptionAccountPanel[]): ConsumptionAccount
   });
 }
 
+const dateText = (value: unknown): string | null => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+
 function recipient(raw: unknown): Recipient | null {
   if (!isRecord(raw)) return null;
   const document = typeof raw.document === "string" ? raw.document.replace(/\D/g, "").slice(0, 14) : "";
@@ -450,6 +456,7 @@ function lodging(raw: unknown): LodgingNotePanel {
     includesConsumption: typeof source.includesConsumption === "boolean" ? source.includesConsumption : null,
     oldRule: typeof source.oldRule === "boolean" ? source.oldRule : null,
     recipient: savedRecipient, description: text(source.description, 1000),
+    competence: dateText(source.competence), checkOutDate: dateText(source.checkOutDate),
     eligible: typeof source.eligible === "boolean" ? source.eligible : null,
     configured: typeof source.configured === "boolean" ? source.configured : null,
     xmlHref: safeAreaHref(source.xmlHref), manageHref: safeAreaHref(source.manageHref), blocks: noteBlocks,

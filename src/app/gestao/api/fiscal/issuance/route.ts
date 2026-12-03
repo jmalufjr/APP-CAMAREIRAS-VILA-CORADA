@@ -12,6 +12,7 @@ const failure = (code: string, message: string, status: number, extra: object = 
   NextResponse.json({ok:false,code,message,error:message,...extra},{status,headers});
 const MESSAGES: Record<string,string> = {
   CHECKOUT_REQUIRED:"A emissão só é permitida depois da data e do horário do check-out.",
+  COMPETENCE_INVALID:"Escolha a data de competência (dia do serviço): hoje ou um dia anterior, até 5 anos atrás. Nada foi emitido.",
   RECIPIENT_INVALID:"Confira o CPF/CNPJ, o nome e o e-mail de quem recebe a nota, ou deixe todos em branco.",
   RECIPIENT_REQUIRED:"A nota sai com os dados do hóspede: informe o CPF dele ou o CPF/CNPJ de quem paga. Hóspede estrangeiro só com passaporte: ligue \"Só passaporte\". Nada foi emitido.",
   TOTAL_CHANGED:"Os dados da reserva mudaram. Revise e salve a preparação novamente.",
@@ -49,7 +50,10 @@ export async function POST(request: NextRequest) {
     if (body.action === "prepare") {
       const recipient = parseRecipient(body.recipient); if (!recipient) throw new Error("RECIPIENT_INVALID");
       if (body.foreignGuest!==undefined && typeof body.foreignGuest!=="boolean") throw new Error("INVALID_INPUT");
-      await prepareInvoice(body.reference,recipient,body.revision,identity!.username,expectedAmountCents,{requireRecipient:true,foreignGuest:body.foreignGuest===true});
+      // Competência escolhida na confirmação (opcional: sem ela vale o check-out). Conferida de novo em prepareInvoice.
+      if (body.competence!==undefined && typeof body.competence!=="string") throw new Error("COMPETENCE_INVALID");
+      await prepareInvoice(body.reference,recipient,body.revision,identity!.username,expectedAmountCents,{requireRecipient:true,foreignGuest:body.foreignGuest===true,
+        ...(typeof body.competence==="string" ? {competence:body.competence} : {})});
     } else if (body.action === "authorize" && body.authorized === true && body.notIssuedElsewhere === true) {
       // Sem o valor confirmado não há emissão: a resposta leva o valor de agora para a tela mostrar e confirmar.
       if (expectedAmountCents === undefined) throw new InvoiceAmountChangedError((await invoiceSource(body.reference)).amountCents);

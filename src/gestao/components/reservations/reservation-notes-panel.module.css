@@ -110,6 +110,8 @@
 .technical dt{color:var(--muted)}.technical dd{margin:0;overflow-wrap:anywhere}
 .code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.74rem}
 .textLink{color:var(--wine);font-weight:700;text-decoration:underline;text-underline-offset:3px}
+.linkButton{padding:0;border:0;background:none;color:var(--wine);font:inherit;font-weight:700;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.linkButton:disabled{opacity:.55;cursor:default}
 
 /* ---- tabela de itens ---- */
 .tableWrap{display:grid;gap:.6rem;min-width:0;overflow-x:auto}

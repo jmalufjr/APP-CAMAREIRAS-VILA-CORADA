@@ -114,6 +114,37 @@ export function invoiceCheckoutPassed(date: string, time: string | null, now = n
     ? (time.length === 5 ? `${time}:00` : time) : "23:59:59";
   return now.getTime() > Date.parse(`${date}T${checkoutTime}-03:00`);
 }
+/** Dia de hoje no fuso da pousada (UTC-3, sem horário de verão), como "AAAA-MM-DD". */
+export function fiscalToday(now = new Date()) {
+  return new Date(now.getTime() - 3 * 3600000).toISOString().slice(0, 10);
+}
+const isoDate = (value: unknown): value is string => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T12:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+/** Até quantos anos para trás a competência pode ir (o prazo do fisco para cobrar o ISS é de 5 anos). */
+export const COMPETENCE_MAX_YEARS_BACK = 5;
+/**
+ * Data de competência (dCompet) da NFS-e: o dia do serviço, que decide o mês do ISS. Por padrão é o check-out; nunca
+ * depois de hoje, porque o portal nacional recusa competência posterior à emissão (E0015). Para trás a pessoa pode
+ * escolher (nota de um mês anterior), até COMPETENCE_MAX_YEARS_BACK anos.
+ */
+export function defaultInvoiceCompetence(checkOutDate: string, now = new Date()) {
+  const today = fiscalToday(now);
+  return isoDate(checkOutDate) && checkOutDate < today ? checkOutDate : today;
+}
+export function competenceProblem(value: unknown, now = new Date()): "invalid" | "future" | "too_old" | null {
+  if (!isoDate(value)) return "invalid";
+  const today = fiscalToday(now);
+  if (value > today) return "future";
+  if (value < `${Number(today.slice(0, 4)) - COMPETENCE_MAX_YEARS_BACK}${today.slice(4)}`) return "too_old";
+  return null;
+}
+/** A competência cai num mês anterior ao de hoje (o ISS vai para aquele mês). */
+export function competenceInEarlierMonth(value: string, now = new Date()) {
+  return isoDate(value) && value.slice(0, 7) < fiscalToday(now).slice(0, 7);
+}
 export function parseRecipient(input: unknown): Recipient | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const row = input as Record<string, unknown>;

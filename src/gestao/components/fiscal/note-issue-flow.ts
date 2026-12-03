@@ -51,10 +51,11 @@ export async function issueLodgingNote(transport: IssueTransport, input: {
   /** Valor que a pessoa viu na confirmação. */ seenAmountCents: number;
   /** Revisão da nota quando a confirmação foi aberta. */ revision: number;
   /** Switch "Só passaporte" ligado: a nota pode sair sem identificação (sem ele, o servidor recusa). */ foreignGuest?: boolean;
+  /** Data de competência escolhida (AAAA-MM-DD); sem ela o servidor usa o check-out. */ competence?: string | null;
 }): Promise<IssueResult> {
   const { reference, recipient, seenAmountCents } = input;
   const prepared = await transport.post(ISSUANCE, { action: "prepare", reference, revision: input.revision, recipient, expectedAmountCents: seenAmountCents,
-    ...(input.foreignGuest && !recipient.document ? { foreignGuest: true } : {}) },
+    ...(input.foreignGuest && !recipient.document ? { foreignGuest: true } : {}), ...(input.competence ? { competence: input.competence } : {}) },
     "Não foi possível preparar a nota. Nada foi enviado.");
   if (!prepared.ok) {
     const data = await safeLoad(transport, reference);
@@ -225,7 +226,8 @@ export type LodgingIssuePlan =
   | { ready: true; amountCents: number; revision: number; recipient: Recipient | null; consumptionOutsideCents: number | null;
       /** A nota leva o consumo junto (modelo "total"). */ includesConsumption: boolean;
       /** Nota só de hospedagem que leva algum consumo dentro (lançado à mão, ajustado à mão, conta sem nota de consumo). */ carriesConsumption: boolean;
-      /** O que compõe o valor (hospedagem, extras e consumo dentro da nota); null quando a leitura não trouxe. */ breakdown: LodgingBreakdown | null }
+      /** O que compõe o valor (hospedagem, extras e consumo dentro da nota); null quando a leitura não trouxe. */ breakdown: LodgingBreakdown | null;
+      /** Competência salva (ou o padrão, o check-out) e o check-out; null quando a leitura não trouxe. */ competence: string | null; checkOutDate: string | null }
   | { ready: false; message: string; blocks: NoteBlock[] };
 
 const READ_ONLY_MESSAGE = "Seu acesso permite consultar. Emitir a nota exige um administrador.";
@@ -250,7 +252,7 @@ export function lodgingIssuePlan(data: ReservationNotesPanelData, checkoutPassed
   // recusada gravada no modelo antigo. Os dois campos continuam no plano só para a tela que já os lê.
   return { ready: true, amountCents: lodging.amountCents, revision: lodging.revision, recipient: lodging.recipient,
     consumptionOutsideCents: lodging.consumptionOutsideCents ?? null, includesConsumption: false,
-    carriesConsumption: false, breakdown: lodging.breakdown ?? null };
+    carriesConsumption: false, breakdown: lodging.breakdown ?? null, competence: lodging.competence ?? null, checkOutDate: lodging.checkOutDate ?? null };
 }
 
 export type ConsumptionIssuePlan =

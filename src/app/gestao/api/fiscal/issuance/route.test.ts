@@ -45,6 +45,13 @@ describe("valor confirmado pela pessoa (expectedAmountCents)",()=>{
     await POST(req({action:"prepare",reference:"QA",revision:0,recipient}));
     expect(mocks.prepare).toHaveBeenLastCalledWith("QA",recipient,0,"synthetic",undefined,{requireRecipient:true,foreignGuest:false});
   });
+  it("leva a data de competência escolhida para a preparação e recusa formato errado",async()=>{
+    await POST(req({action:"prepare",reference:"QA",revision:0,recipient,expectedAmountCents:100000,competence:"2026-11-20"}));
+    expect(mocks.prepare).toHaveBeenLastCalledWith("QA",recipient,0,"synthetic",100000,{requireRecipient:true,foreignGuest:false,competence:"2026-11-20"});
+    mocks.prepare.mockClear();
+    const bad=await POST(req({action:"prepare",reference:"QA",revision:0,recipient,competence:20261120}));
+    expect(bad.status).toBe(409);expect((await bad.json()).code).toBe("COMPETENCE_INVALID");expect(mocks.prepare).not.toHaveBeenCalled();
+  });
   it("sempre exige quem recebe a nota; só o switch \"Só passaporte\" libera a nota sem dados",async()=>{
     const blank={document:"",name:"",email:""};
     await POST(req({action:"prepare",reference:"QA",revision:0,recipient:blank,expectedAmountCents:100000,foreignGuest:true}));
