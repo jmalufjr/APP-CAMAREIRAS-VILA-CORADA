@@ -8,6 +8,7 @@ import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { gestaoEnabled } from "@/gestao/lib/flag";
 import "@/gestao/styles/gestao-scoped.css";
 import "@/gestao/styles/gestao-moldura.css";
+import "@/gestao/styles/gestao-tema.css";
 
 export const metadata: Metadata = {
   title: "Vila Corada",
