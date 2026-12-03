@@ -49,6 +49,7 @@ import {
   type NfceDocumentStatus, type NfceEnvironment, type NfceServiceFeeMode,
 } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import { isValidCpf } from "@/gestao/lib/integrations/fiscal/tax-id";
 import {
   AWAITING_PAYMENT_STATE, INCLUDED_IN_LODGING_STATE, TEST_NOTE_STATE, type ShownNoteState,
 } from "@/gestao/components/fiscal/note-state-display";
@@ -198,9 +199,23 @@ export type LodgingNotePanel = {
   manageHref?: string | null;
   blocks: NoteBlock[];
 };
+/** O titular da reserva como a Stays tem cadastrado (ver ReservationNotesPanelData.guest). */
+export type ReservationGuest = {
+  name: string;
+  email: string | null;
+  /** Só os 11 números, com os dígitos verificadores conferidos; null = a Stays não tem CPF do titular. */
+  cpf: string | null;
+  /** Sem CPF, mas com passaporte (hóspede estrangeiro). */
+  foreignDocument: boolean;
+};
 export type ReservationNotesPanelData = {
   /** false = a sessão só consulta. Ausente na resposta = true (a rota de emissão recusa quem não pode). */
   canWrite: boolean;
+  /**
+   * Titular da reserva cadastrado na Stays: as duas notas saem, por padrão, em nome dele (CPF, nome e e-mail).
+   * Ausente ou null = a rota não conseguiu ler o cadastro agora; cpf null = a Stays não tem CPF desse titular.
+   */
+  guest?: ReservationGuest | null;
   lodging: LodgingNotePanel;
   consumption: {
     state: NoteState;
@@ -438,6 +453,16 @@ function lodging(raw: unknown): LodgingNotePanel {
   };
 }
 
+/** O titular da reserva vindo da rota; null quando ausente ou fora do formato. CPF só vale com os dígitos conferidos. */
+export function reservationGuest(raw: unknown): ReservationGuest | null {
+  if (!isRecord(raw)) return null;
+  const name = text(raw.name, 150);
+  if (!name) return null;
+  const email = text(raw.email, 80);
+  const cpf = typeof raw.cpf === "string" && isValidCpf(raw.cpf) ? raw.cpf : null;
+  return { name, email: email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null, cpf, foreignDocument: !cpf && raw.foreignDocument === true };
+}
+
 /**
  * Lê a resposta da rota de notas da reserva. Devolve null quando não é um JSON de sucesso reconhecível.
  * Aceita as contas em consumption.accounts ou em accounts, e a última NFC-e em document, existing ou preview.existing.
@@ -462,6 +487,7 @@ export function normalizeReservationNotesPanel(raw: unknown): ReservationNotesPa
     : informed === "issued" && accounts.length > 0 && !states.includes("issued") ? derived : informed ?? derived;
   return {
     canWrite: raw.canWrite !== false && raw.canIssue !== false,
+    guest: reservationGuest(raw.guest),
     lodging: lodging(raw.lodging),
     consumption: {
       state, accounts, blocks: consumptionBlocks, truncated: consumption.truncated === true,

@@ -186,6 +186,8 @@ export async function prepareInvoice(reference: string, recipient: Recipient, ex
   if (row && (!["draft","rejected","cancelled"].includes(row.status) || row.revision!==expectedRevision)) throw new Error("INVOICE_LOCKED");
   if (!row && expectedRevision!==0) throw new Error("INVOICE_CHANGED");
   if (expectedAmountCents !== undefined && expectedAmountCents !== current.amountCents) throw new InvoiceAmountChangedError(current.amountCents);
+  // Decisão de 02/12/2026: a nota sai com os dados do beneficiário (o titular). Com CPF dele na Stays, não sai sem identificação.
+  if (!recipient.document && current.reservation.client?.cpf) throw new Error("RECIPIENT_REQUIRED");
   const description = current.description;
   // scope vai explícito em toda preparação: o banco não escolhe mais o scope sozinho (nem ao reabrir nota cancelada).
   const changes = {status:"draft",number:null,revision:(row?.revision ?? 0)+1,amount_cents:current.amountCents,scope:current.scope,snapshot_hash:current.hash,actor,

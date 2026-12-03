@@ -136,9 +136,17 @@ export type ConsumptionAccountCard = {
   /** XML do evento de cancelamento, quando a nota está cancelada (só administrador da área fiscal consegue baixar). */
   cancellationXmlHref: string | null;
 };
+/**
+ * Titular da reserva como está cadastrado na Stays, para as duas notas saírem em nome dele (decisão de 02/12/2026:
+ * a nota sai com os dados de quem se hospedou, o beneficiário do serviço). cpf null = a Stays não tem CPF válido.
+ * Vai só para a sessão que abre a confirmação de emissão; o CPF nunca entra em log nem em lista.
+ */
+export type ReservationGuestForNote = { name: string; email: string | null; cpf: string | null; foreignDocument: boolean };
 export type ReservationNotesPanel = {
   reference: string;
   reservationExternalId: string;
+  /** null = não foi possível ler o cadastro do titular agora (a emissão segue com o que a pessoa informar). */
+  guest: ReservationGuestForNote | null;
   lodging: LodgingNoteCard;
   consumption: {
     available: boolean;
@@ -195,6 +203,7 @@ async function resolveExternalId(reference: string): Promise<string> {
  * (oldLodgingNote): as prévias das notas de consumo usam a mesma conferência, sem ler a reserva de novo.
  */
 async function lodgingCard(reference: string, externalId: string): Promise<{ card: LodgingNoteCard; oldLodgingNote?: OldLodgingNoteCoverage;
+  /** Titular cadastrado na Stays, quando a reserva foi lida agora. */ guest?: ReservationGuestForNote | null;
   /** A nota com o que está gravado nela (texto do serviço e envio), para a regra do consumo. */ routingInvoice: RoutingLodgingInvoice }> {
   const manageHref = gestaoPath(`/fiscal/emissao?reserva=${encodeURIComponent(reference)}`);
   const pdfHref = (id: string) => gestaoPath(`/api/reservations/invoices/${id}/pdf`);
@@ -229,7 +238,7 @@ async function lodgingCard(reference: string, externalId: string): Promise<{ car
     const breakdown = financial?.book && financial.split && (!sent || editor.expectedCents === amountCents)
       ? lodgingNoteBreakdown({ noteCents: amountCents, bookTotalCents: financial.book.totalCents, extrasCents: financial.split.extrasCents,
         undifferentiated: financial.split.undifferentiated }) : null;
-    return { oldLodgingNote: editor.oldLodgingNote, routingInvoice: invoice, card: {
+    return { oldLodgingNote: editor.oldLodgingNote, routingInvoice: invoice, guest: guestForNote(current.reservation.client), card: {
       available: true, state, stateLabel: NOTE_STATE_LABELS[state],
       invoice: invoice ? { id: invoice.id, status: invoice.status, revision: invoice.revision, number: invoice.number,
         amountCents: Number(invoice.amount_cents), scope: invoice.scope,
@@ -404,11 +413,18 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
   // Conta que não deu para ler agora: sem nenhuma outra conta que conte, não se afirma "não se aplica".
   const state: NoteState = decided === "not_applicable" && evaluated.some(item => item.unread) ? "unavailable" : decided;
   return {
-    reference, reservationExternalId: externalId, lodging,
+    reference, reservationExternalId: externalId, guest: lodgingRead.guest ?? null, lodging,
     consumption: { available, environment, testMode: configuredEnvironment === "homologation", nfceProduction,
       issuanceReady: nfceIssuanceReadiness().ready, state, stateLabel: NOTE_STATE_LABELS[state],
       hasTestNote: accounts.some(account => account.hasTestNote), accounts, truncated: accountIds.length > shown.length },
   };
+}
+
+/** O titular da reserva para a nota; null sem cadastro lido. */
+export function guestForNote(client: { name: string; email: string | null; cpf?: string | null; foreignDocument?: boolean } | null | undefined): ReservationGuestForNote | null {
+  const name = client?.name?.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  if (!client || !name) return null;
+  return { name: name.slice(0, 150), email: client.email?.trim() || null, cpf: client.cpf ?? null, foreignDocument: client.foreignDocument === true };
 }
 
 /** Bloqueios de uma conta numa lista só (os da conta primeiro, depois os de cada produto), para a tela. */

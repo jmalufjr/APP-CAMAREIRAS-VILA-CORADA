@@ -5,6 +5,7 @@ import { getManualConsumptionCharge, listImportedConsumptionCharges } from "@/ge
 import { readConsumptionBillVersion, readRawConsumptionBill } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
 import { listConsumptionExclusions, listConsumptionReviews } from "@/gestao/lib/integrations/consumos/consumption-review.server";
 import { clearReservationMapResponseCache } from "@/gestao/lib/reservations/reservation-map-response-cache.server";
+import { getStaysReservationDetail } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
 import {
   CONSUMPTION_ROUTE_MESSAGES, INCLUDED_IN_OLD_LODGING_NOTE, OLD_ACCOUNT_WARNING, OLD_LODGING_NOTE_CHECK_MESSAGE, PAYMENT_CHOICE_MESSAGE, itemizedConsumptionLines,
   lodgingNoteCoversConsumption, lodgingNoteMayCarryConsumption, nfceStartDate, pousadaDay, routeConsumptionCharge, routingBillFacts,
@@ -645,6 +646,14 @@ export type NfceIssueInput = {
  * Emite a nota de consumo de uma conta. Devolve a situação final da nota (emitida, recusada ou aguardando
  * confirmação); lança NfceError quando nada chega a ser enviado.
  */
+/** Frase de quando a nota de consumo vai sair sem identificação, mas o titular tem CPF na Stays. */
+export const GUEST_CONSUMER_REQUIRED = "A nota sai com os dados do hóspede: informe o CPF dele (está na Stays) ou o CPF/CNPJ de quem paga. Nada foi emitido.";
+/** O titular da reserva tem CPF cadastrado na Stays? false também quando não deu para ler agora. */
+async function reservationGuestCpf(reference: string): Promise<boolean> {
+  const read = await getStaysReservationDetail(reference).catch(() => null);
+  return read?.state === "connected" && !!read.detail.client?.cpf;
+}
+
 export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult> {
   if (typeof input.accountId !== "string" || !UUID.test(input.accountId) || typeof input.requestId !== "string" || !UUID.test(input.requestId)
     || typeof input.actor !== "string" || !input.actor.trim() || input.actor.length > 120
@@ -699,6 +708,9 @@ export async function issueNfce(input: NfceIssueInput): Promise<NfceActionResult
   if ((input.expectedAccountVersion !== undefined && input.expectedAccountVersion !== preview.accountVersion)
     || (input.expectedItemsHash !== undefined && input.expectedItemsHash !== preview.itemsHash)) throw new NfceError("ACCOUNT_CHANGED", { confirmation });
   if (preview.environment !== configuration.environment || !preview.reservationExternalId || !preview.reservationReference) throw new NfceError("ISSUE_BLOCKED");
+  // Decisão de 02/12/2026: a nota sai com os dados do beneficiário (o titular). Nota sem identificação só quando a
+  // Stays não tem o CPF dele; sem conseguir ler a Stays agora, a emissão segue (a tela já abriu com o titular).
+  if (!consumer && await reservationGuestCpf(preview.reservationReference)) throw new NfceError("CONSUMER_INVALID", { text: GUEST_CONSUMER_REQUIRED });
   if (configuration.environment === "production") await requireAcceptedTestNote(configuration.qr.version);
 
   const items = sealedNfceItems(preview.items, preview.serviceFeeMode, preview.serviceFeeCents);

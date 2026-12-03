@@ -135,6 +135,33 @@ function targetLabel(document: string | null | undefined, name: string | null | 
   return clean ? `${clean} (${labelled})` : labelled;
 }
 
+/**
+ * Decisão de 02/12/2026: as notas saem com os dados do beneficiário do serviço, o titular da reserva. Ele não pode
+ * pedir nota sem identificação. Quando a Stays tem o CPF dele, a confirmação já abre com CPF, nome e e-mail do
+ * titular; a pessoa pode trocar por outro CPF ou CNPJ (quem paga a conta), mas não deixar em branco.
+ */
+export type NoteGuest = { name: string; email: string | null; cpf: string | null; foreignDocument?: boolean };
+
+/** Identificação inicial com o titular da reserva; vazia quando a Stays não tem o CPF dele. */
+export function identityFromGuest(kind: IdentityNoteKind, guest: NoteGuest | null | undefined): NoteIdentity {
+  if (!guest?.cpf || !isValidTaxId(guest.cpf) || guest.cpf.length !== 11) return EMPTY_IDENTITY;
+  const name = cleanText(guest.name);
+  const fitted = name.slice(0, NAME_MAX[kind]).trim();
+  const identity: NoteIdentity = { document: maskTaxId(guest.cpf), name: fitted, email: kind === "lodging" ? guest.email?.trim() ?? "" : "" };
+  if (fitted.length < name.length) identity.nameCut = true;
+  return identity;
+}
+
+/** O titular tem CPF na Stays e o campo foi apagado: a nota não pode sair sem identificação. */
+export const GUEST_IDENTITY_REQUIRED = "A nota sai com os dados do hóspede: use o CPF dele ou o CPF/CNPJ de quem paga. Ela não pode sair sem identificação.";
+/** Frase abaixo do campo, quando ele está vazio, conforme o que a Stays tem do titular. */
+export function guestDocumentHelp(guest: NoteGuest | null | undefined): string {
+  if (guest?.cpf) return GUEST_IDENTITY_REQUIRED;
+  if (guest?.foreignDocument) return `Hóspede estrangeiro (passaporte na Stays, sem CPF): a nota sai sem CPF. Se ${guest.name} tiver CPF, informe aqui.`;
+  if (guest) return `A Stays não tem o CPF de ${guest.name}. Peça o CPF ao hóspede e informe aqui; em branco, a nota sai sem identificação.`;
+  return UNIDENTIFIED_HELP;
+}
+
 export type IdentityCheck =
   | { ok: true; /** Só números; null = nota sem identificação. */ document: string | null; kind: TaxIdKind | null;
       name: string | null; email: string | null; /** Para a frase da confirmação. */ target: string }
@@ -144,8 +171,10 @@ export type IdentityCheck =
  * Confere o que foi preenchido para a nota. Sem CPF ou CNPJ a nota sai sem identificação (nome e e-mail são
  * ignorados). serverInvalid: a consulta respondeu que o número não vale.
  */
-export function checkIdentity(kind: IdentityNoteKind, identity: NoteIdentity, serverInvalid?: string | null): IdentityCheck {
+export function checkIdentity(kind: IdentityNoteKind, identity: NoteIdentity, serverInvalid?: string | null, guest?: NoteGuest | null): IdentityCheck {
   const reading = readTaxId(identity.document);
+  // Titular com CPF na Stays: sem identificação não sai (ver NoteGuest).
+  if (reading.status === "empty" && guest?.cpf) return { ok: false, field: "document", message: GUEST_IDENTITY_REQUIRED, target: PENDING_TARGET };
   if (reading.status === "empty") return { ok: true, document: null, kind: null, name: null, email: null, target: UNIDENTIFIED_TARGET };
   if (reading.status !== "valid") return { ok: false, field: "document", message: reading.message, target: PENDING_TARGET };
   if (serverInvalid) return { ok: false, field: "document", message: serverInvalid, target: PENDING_TARGET };
@@ -167,10 +196,11 @@ export const UNIDENTIFIED_HELP = "Em branco, a nota sai sem identificação.";
  * Quem digita um CNPJ passa pelos 11 números: enquanto digita, 11 números que não fecham um CPF ainda não são erro
  * (sem vermelho), mas a frase já diz as duas coisas: que o número não fecha um CPF e que um CNPJ continua.
  */
-export function documentFieldMessage(reading: TaxIdReading, check: IdentityCheck, typing: boolean): { error: string | null; help: string | null; warn: boolean } {
+export function documentFieldMessage(reading: TaxIdReading, check: IdentityCheck, typing: boolean, guest?: NoteGuest | null): { error: string | null; help: string | null; warn: boolean } {
   const maybeCnpj = reading.status === "invalid" && reading.kind === "cpf" && typing;
   const error = !check.ok && check.field === "document" && reading.status !== "incomplete" && !maybeCnpj ? check.message : null;
-  const help = error ?? (maybeCnpj ? TAX_ID_MAYBE_CNPJ_MESSAGE : reading.status === "incomplete" ? reading.message : reading.status === "empty" ? UNIDENTIFIED_HELP : null);
+  const help = error ?? (maybeCnpj ? TAX_ID_MAYBE_CNPJ_MESSAGE : reading.status === "incomplete" ? reading.message
+    : reading.status === "empty" ? (guest === undefined ? UNIDENTIFIED_HELP : guestDocumentHelp(guest)) : null);
   // warn = aviso em tom de alerta já enquanto digita: o número não fecha um CPF, mas ainda pode virar CNPJ.
   return { error, help, warn: maybeCnpj };
 }

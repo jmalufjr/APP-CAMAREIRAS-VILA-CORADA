@@ -1,3 +1,4 @@
+import { isValidCpf, onlyDigits } from "@/gestao/lib/integrations/fiscal/tax-id";
 import { parseStaysExtras, type StaysExtrasBreakdown } from "./stays-extras";
 
 export type StaysReservationStatus =
@@ -52,6 +53,13 @@ export type StaysClient = {
   email: string | null;
   source: string | null;
   createdAt: string | null;
+  /**
+   * CPF do titular cadastrado na Stays (só os 11 números, dígitos conferidos); null quando não há CPF válido.
+   * Dado pessoal: só vai para a nota fiscal e para o campo de quem recebe a nota. Nunca entra em log nem em lista.
+   */
+  cpf: string | null;
+  /** O titular tem passaporte ou outro documento estrangeiro cadastrado (e nenhum CPF). */
+  foreignDocument: boolean;
 };
 
 export type StaysPayment = {
@@ -322,6 +330,25 @@ export function parseStaysPayments(payload: unknown): StaysPayment[] {
   return result.payments;
 }
 
+/**
+ * Documentos do cadastro do titular na Stays (documents: [{ type: "cpf" | "passport" | "id", numb }]). Um CPF só
+ * vale com os dígitos verificadores certos: documento do tipo "cpf" ou, nos outros tipos menos passaporte, um número
+ * de 11 dígitos que fecha como CPF (há cadastros com o CPF no campo do RG). Nada aqui lança: documento torto é ignorado.
+ */
+export function staysClientDocuments(payload: Record<string, unknown>): Pick<StaysClient, "cpf" | "foreignDocument"> {
+  const list = Array.isArray(payload.documents) ? payload.documents.filter(isRecord) : [];
+  let cpf: string | null = null;
+  let foreign = false;
+  for (const document of list) {
+    const type = typeof document.type === "string" ? document.type.trim().toLowerCase() : "";
+    const raw = typeof document.numb === "string" || typeof document.numb === "number" ? String(document.numb) : "";
+    if (type === "passport") { if (raw.trim()) foreign = true; continue; }
+    const digits = onlyDigits(raw);
+    if (!cpf && (type === "cpf" || digits.length === 11) && isValidCpf(digits)) cpf = digits;
+  }
+  return { cpf, foreignDocument: !cpf && foreign };
+}
+
 export function parseStaysClient(payload: unknown): StaysClient {
   if (!isRecord(payload)) throw new StaysContractError();
   return {
@@ -329,6 +356,7 @@ export function parseStaysClient(payload: unknown): StaysClient {
     email: optionalString(payload, "email"),
     source: optionalString(payload, "clientSource"),
     createdAt: optionalString(payload, "creationDate"),
+    ...staysClientDocuments(payload),
   };
 }
 

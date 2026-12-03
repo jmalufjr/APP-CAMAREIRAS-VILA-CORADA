@@ -15,10 +15,10 @@ import {
 } from "./note-issue-flow";
 import { IssueConfirmation, NoteBlockList, NoteFeedbackLine, NoteItemsTable, NoteLines } from "./note-pieces";
 import {
-  CONSUMPTION_CNPJ_NOTICE, EMPTY_IDENTITY, NAME_CUT_MESSAGE, NAME_MAX, applyLookupToIdentity, applySuggestedName, caretAfterDigits,
+  CONSUMPTION_CNPJ_NOTICE, NAME_CUT_MESSAGE, NAME_MAX, applyLookupToIdentity, applySuggestedName, caretAfterDigits,
   changeIdentityDocument, changeIdentityEmail, changeIdentityName, checkIdentity, createTaxIdLookupScheduler, digitsBeforeCaret, documentFieldMessage,
-  identityFromSaved, nameRequired, lookupCardView, lookupInvalidMessage, lookupStateFor, readTaxId,
-  type IdentityCheck, type IdentityNoteKind, type NoteIdentity, type TaxIdLookupState,
+  identityFromGuest, identityFromSaved, nameRequired, lookupCardView, lookupInvalidMessage, lookupStateFor, readTaxId,
+  type IdentityCheck, type IdentityNoteKind, type NoteGuest, type NoteIdentity, type TaxIdLookupState,
 } from "./note-recipient";
 
 /**
@@ -33,8 +33,10 @@ import {
  * O valor mostrado vai junto no pedido. Se o servidor for emitir outro valor, nada é enviado e a confirmação
  * reabre com o valor novo ("O valor da nota mudou para R$ X. Confira e confirme de novo.").
  *
- * Quem recebe a nota: um campo só, "CPF ou CNPJ na nota (opcional)", igual nas duas notas (ver note-recipient.ts).
- * Em branco, a nota sai sem identificação. Número completo e válido dispara a consulta que sugere o nome.
+ * Quem recebe a nota: um campo só, "CPF ou CNPJ na nota", igual nas duas notas (ver note-recipient.ts). Ele já abre
+ * com o titular da reserva (CPF, nome e e-mail da Stays): a nota sai com os dados do beneficiário do serviço e, com
+ * CPF na Stays, não pode sair sem identificação. Sem CPF na Stays, em branco a nota sai sem identificação.
+ * Número completo e válido dispara a consulta que sugere o nome.
  */
 export type NoteIssueOutcome = {
   /** Alguma nota ficou emitida. */ issued: boolean;
@@ -100,8 +102,9 @@ export function LookupCard({ lookup, kind = "lodging", currentName = "", busy = 
  * "Quem recebe a nota": o campo único de CPF ou CNPJ, o resultado da consulta e o nome que vai na nota (mais o
  * e-mail, na nota de hospedagem). O nome e o e-mail só aparecem com um número completo e válido.
  */
-export function RecipientFields({ kind, identity, check, lookup = IDLE_LOOKUP, busy, onIdentity }: {
+export function RecipientFields({ kind, identity, check, lookup = IDLE_LOOKUP, busy, onIdentity, guest }: {
   kind: IdentityNoteKind; identity: NoteIdentity; check: IdentityCheck; lookup?: TaxIdLookupState; busy: boolean; onIdentity: (value: NoteIdentity) => void;
+  /** Titular da reserva (Stays). undefined = a tela não informou; null = não foi possível ler o cadastro. */ guest?: NoteGuest | null;
 }) {
   const fieldId = useId();
   /** A pessoa saiu do campo (ou ele já veio preenchido): só aí 11 números que não fecham um CPF viram erro. */
@@ -119,7 +122,8 @@ export function RecipientFields({ kind, identity, check, lookup = IDLE_LOOKUP, b
   });
   const reading = readTaxId(identity.document);
   // Enquanto a pessoa digita, 11 números que não fecham um CPF ainda não são erro, mas a frase já avisa (ver documentFieldMessage).
-  const { error: documentError, help: documentHelp, warn: documentWarn } = documentFieldMessage(reading, check, !left);
+  const { error: documentError, help: documentHelp, warn: documentWarn } = documentFieldMessage(reading, check, !left, guest);
+  const guestDocument = !!guest?.cpf && reading.status === "valid" && reading.digits === guest.cpf;
   // Enquanto a consulta busca o nome, a falta dele ainda não é erro.
   const waitingName = lookup.status === "loading" && !identity.name.trim();
   const nameError = !check.ok && check.field === "name" && !waitingName ? check.message : null;
@@ -130,7 +134,7 @@ export function RecipientFields({ kind, identity, check, lookup = IDLE_LOOKUP, b
   return <div className={styles.recipientBox} role="group" aria-labelledby={`${fieldId}-title`}>
     <p id={`${fieldId}-title`} className={styles.recipientTitle}>Quem recebe a nota</p>
     <div className={styles.field}>
-      <label htmlFor={`${fieldId}-doc`}>CPF ou CNPJ na nota <small>(opcional)</small></label>
+      <label htmlFor={`${fieldId}-doc`}>CPF ou CNPJ na nota{guest?.cpf ? null : <> <small>(opcional)</small></>}</label>
       <input ref={documentInput} id={`${fieldId}-doc`} autoComplete="off" inputMode="numeric" maxLength={24} placeholder="Só os números" disabled={busy}
         value={identity.document} onBlur={() => setLeft(true)}
         onChange={event => {
@@ -141,6 +145,7 @@ export function RecipientFields({ kind, identity, check, lookup = IDLE_LOOKUP, b
         aria-invalid={documentError !== null} aria-describedby={documentHelp ? `${fieldId}-doc-help` : undefined}/>
       {documentHelp ? <p id={`${fieldId}-doc-help`} className={documentError ? styles.inlineError : documentWarn ? styles.inlineWarn : styles.hint}
         role={documentError ? "alert" : documentWarn ? "status" : undefined}>{documentHelp}</p> : null}
+      {guestDocument ? <p className={styles.hint}>CPF do titular da reserva, do cadastro da Stays.</p> : null}
     </div>
     {showDetails ? <>
       {kind === "consumption" && reading.kind === "cnpj" ? <p className={styles.notice} role="note">{CONSUMPTION_CNPJ_NOTICE}</p> : null}
@@ -182,7 +187,8 @@ export function NoteAmountLines({ breakdown, amountCents }: { breakdown: Lodging
 }
 
 export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, includesConsumption = false, carriesConsumption = false, breakdown = null, identity, lookup = IDLE_LOOKUP,
-  busy, notice, error, onIdentity }: {
+  busy, notice, error, onIdentity, guest }: {
+  /** Titular da reserva (Stays): com CPF, a nota não sai sem identificação. */ guest?: NoteGuest | null;
   amountCents: number; consumptionOutsideCents: number | null;
   /** O que compõe o valor (hospedagem, extras e consumo dentro da nota); sem ela, só a frase. */ breakdown?: LodgingBreakdown | null;
   /** A nota leva o consumo da estadia junto (enquanto a nota de consumo de verdade não está ligada). */ includesConsumption?: boolean;
@@ -191,19 +197,20 @@ export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, in
   /** Consulta do número que está no campo (sem ela, a pessoa só digita o nome). */ lookup?: TaxIdLookupState;
   busy: boolean; notice?: string | null; error?: string | null; onIdentity: (value: NoteIdentity) => void;
 }) {
-  const check = checkIdentity("lodging", identity, lookupInvalidMessage(lookup));
+  const check = checkIdentity("lodging", identity, lookupInvalidMessage(lookup), guest);
   return <>
     <ChangeNotice message={notice}/>
     <IssueConfirmation amountCents={amountCents} target={check.target}/>
     <NoteAmountLines breakdown={breakdown} amountCents={amountCents}/>
-    <RecipientFields kind="lodging" identity={identity} check={check} lookup={lookup} busy={busy} onIdentity={onIdentity}/>
+    <RecipientFields kind="lodging" identity={identity} check={check} lookup={lookup} busy={busy} onIdentity={onIdentity} guest={guest}/>
     {lodgingContentSentences({ includesConsumption, carriesConsumption, consumptionOutsideCents }).map(sentence => <p key={sentence} className={styles.hint}>{sentence}</p>)}
     <p className={styles.hint}>Ao confirmar, você declara que conferiu o valor e que não existe outra nota válida para esta estadia, no portal ou em outro sistema. A nota não pode ser editada depois de emitida.</p>
     {error ? <p className={styles.feedback} data-tone="danger" role="alert">{error}</p> : null}
   </>;
 }
 
-export function ConsumptionConfirmContent({ account, amountCents, test, nfceProduction = null, identity, lookup = IDLE_LOOKUP, busy, notice, error, onIdentity, payment = null }: {
+export function ConsumptionConfirmContent({ account, amountCents, test, nfceProduction = null, identity, lookup = IDLE_LOOKUP, busy, notice, error, onIdentity, payment = null, guest }: {
+  /** Titular da reserva (Stays): com CPF, a nota não sai sem identificação. */ guest?: NoteGuest | null;
   account: ConsumptionAccountPanel; amountCents: number; test: boolean;
   /** Campo da forma de pagamento (conta paga sem forma registrada): fica logo abaixo de quem recebe a nota. */ payment?: ReactNode;
   /** A nota de consumo está ligada de verdade: só então a confirmação afirma o que sai em cada nota. */ nfceProduction?: boolean | null;
@@ -214,12 +221,12 @@ export function ConsumptionConfirmContent({ account, amountCents, test, nfceProd
   const preview = account.preview;
   const courtesy = courtesyLines(preview);
   const paidDay = paymentDay(preview?.paidAt);
-  const check = checkIdentity("consumption", identity, lookupInvalidMessage(lookup));
+  const check = checkIdentity("consumption", identity, lookupInvalidMessage(lookup), guest);
   return <>
     <ChangeNotice message={notice}/>
     <IssueConfirmation amountCents={amountCents} target={check.target} test={test}/>
     <NoteLines lines={preview && preview.amountCents === amountCents ? consumptionAmountLines(preview) : []}/>
-    <RecipientFields kind="consumption" identity={identity} check={check} lookup={lookup} busy={busy} onIdentity={onIdentity}/>
+    <RecipientFields kind="consumption" identity={identity} check={check} lookup={lookup} busy={busy} onIdentity={onIdentity} guest={guest}/>
     {payment}
     {nfceProduction === true && !test ? <p className={styles.hint}>{CONSUMPTION_NOTE_CONTENTS}. As diárias e os extras lançados na reserva saem na nota de hospedagem.</p> : null}
     {preview ? <p className={styles.hint}>{preview.items.length} {preview.items.length === 1 ? "item" : "itens"} da conta {account.label}
@@ -324,11 +331,15 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
 
   const lodgingPlan: LodgingIssuePlan | null = data && kind === "lodging" ? lodgingIssuePlan(data, checkoutPassed) : null;
   const consumptionPlan: ConsumptionIssuePlan | null = data && kind === "consumption" ? consumptionIssuePlan(data, chosenAccount) : null;
-  const identity = typedIdentity ?? (lodgingPlan?.ready ? identityFromSaved(lodgingPlan.recipient) : EMPTY_IDENTITY);
+  // Titular da reserva na Stays: as notas saem em nome dele (ver NoteGuest). Tomador já salvo numa nota de
+  // hospedagem preparada vale primeiro; sem ele, a confirmação abre com o titular.
+  const guest: NoteGuest | null = data?.guest ?? null;
+  const saved = lodgingPlan?.ready && lodgingPlan.recipient?.document ? identityFromSaved(lodgingPlan.recipient) : null;
+  const identity = typedIdentity ?? saved ?? identityFromGuest(kind, guest);
   const reading = readTaxId(identity.document);
   const lookupFn = transport.lookup;
   const lookup = lookupFn ? lookupStateFor(reading, settledLookup) : IDLE_LOOKUP;
-  const check = checkIdentity(kind, identity, lookupInvalidMessage(lookup));
+  const check = checkIdentity(kind, identity, lookupInvalidMessage(lookup), guest);
   const lodgingAmount = lodgingPlan?.ready ? seenOverride ?? lodgingPlan.amountCents : null;
   const ready = phase === "confirm" && !loadError && (lodgingPlan?.ready === true || consumptionPlan?.ready === true);
   // Conta paga sem forma de pagamento registrada: a forma é escolhida aqui.
@@ -412,11 +423,11 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
       {(phase === "confirm" || phase === "sending") && !loadError ? <>
         {lodgingPlan?.ready && lodgingAmount !== null ? <LodgingConfirmContent amountCents={lodgingAmount} consumptionOutsideCents={lodgingPlan.consumptionOutsideCents}
           includesConsumption={lodgingPlan.includesConsumption} carriesConsumption={lodgingPlan.carriesConsumption} breakdown={lodgingPlan.breakdown}
-          identity={identity} lookup={lookup} busy={busy} notice={notice} error={error} onIdentity={setTypedIdentity}/> : null}
+          identity={identity} lookup={lookup} busy={busy} notice={notice} error={error} onIdentity={setTypedIdentity} guest={guest}/> : null}
         {lodgingPlan && !lodgingPlan.ready ? <NotReadyContent message={lodgingPlan.message} blocks={lodgingPlan.blocks}/> : null}
         {consumptionPlan?.ready ? <ConsumptionConfirmContent account={consumptionPlan.account} amountCents={consumptionPlan.amountCents} test={consumptionPlan.test}
           nfceProduction={data?.consumption.nfceProduction}
-          identity={identity} lookup={lookup} busy={busy} notice={notice} error={error} onIdentity={setTypedIdentity}
+          identity={identity} lookup={lookup} busy={busy} notice={notice} error={error} onIdentity={setTypedIdentity} guest={guest}
           payment={<PaymentChoiceField options={paymentOptions} value={paymentMethod} busy={busy} onChange={setPaymentMethod}/>}/> : null}
         {consumptionPlan && !consumptionPlan.ready ? (consumptionPlan.choices.length
           ? <AccountChoiceContent message={consumptionPlan.message} choices={consumptionPlan.choices} onChoose={chosen => { setChosenAccount(chosen); setPaymentMethod(""); }}/>
