@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  parseStaysListings, parseStaysPaymentsPartial, parseStaysReservations, StaysContractError, withStaysExtrasBreakdown,
+  parseStaysListings, parseStaysPaymentProviders, parseStaysPaymentsPartial, parseStaysReservations, StaysContractError, withStaysExtrasBreakdown,
 } from "./stays-contract";
 import { parseStaysExtras } from "./stays-extras";
 
@@ -156,5 +156,24 @@ describe("contrato Stays sanitizado", () => {
       payments: [{ externalId: "p1", amountCents: 1_000 }],
       rejectedCount: 1,
     });
+  });
+
+  it("marca o lançamento do canal (readonly) e deixa o lançado à mão sem a marca", () => {
+    const { payments } = parseStaysPaymentsPartial([
+      { _id: "canal", type: "credit", status: "completed", _f_val: 10, readonly: true },
+      { _id: "balcao", type: "credit", status: "pending", _f_val: 10 },
+      { _id: "texto", type: "credit", status: "pending", _f_val: 10, readonly: "true" },
+    ]);
+    expect(payments.map(payment => [payment.externalId, payment.readOnly])).toEqual([["canal", true], ["balcao", false], ["texto", false]]);
+  });
+
+  it("lê as formas de pagamento sem quebrar com entrada fora do formato", () => {
+    expect(parseStaysPaymentProviders([
+      { _id: "p1", type: "bank", internalName: "Banco sintético" },
+      { _id: "p2", type: "user", _mstitle: { pt_BR: "Recepção" } },
+      { type: "bank" }, "lixo",
+    ])).toEqual([{ externalId: "p1", kind: "bank", label: "Banco sintético" }, { externalId: "p2", kind: "user", label: "Recepção" }]);
+    expect(parseStaysPaymentProviders({ data: [{ _id: "p3", name: "Pix" }] })).toEqual([{ externalId: "p3", kind: "", label: "Pix" }]);
+    expect(() => parseStaysPaymentProviders({ message: "erro" })).toThrow(StaysContractError);
   });
 });

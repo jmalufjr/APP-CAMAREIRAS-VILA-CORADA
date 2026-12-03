@@ -6,6 +6,7 @@ import {
   parseStaysListings,
   parseStaysClient,
   parseStaysGuests,
+  parseStaysPaymentProviders,
   parseStaysPaymentsPartial,
   parseStaysReservations,
   withStaysExtrasBreakdown,
@@ -274,6 +275,11 @@ export class StaysReadOnlyClient {
     return parseStaysPaymentsPartial(await this.getJson(
       `/external/v1/booking/reservations/${encodeURIComponent(reference)}/payments`,
     ));
+  }
+
+  /** Formas de pagamento cadastradas na Stays (provedor de cada lançamento), para saber se foi Pix, banco, cartão ou dinheiro. */
+  async getPaymentProviders() {
+    return parseStaysPaymentProviders(await this.getJson("/external/v1/finance/payment-providers"));
   }
 
   /** Uma reserva pelo código, em qualquer situação (inclusive cancelada, que a listagem da Stays não traz). */

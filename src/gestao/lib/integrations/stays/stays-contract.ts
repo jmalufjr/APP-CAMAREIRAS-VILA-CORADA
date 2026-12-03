@@ -74,7 +74,15 @@ export type StaysPayment = {
   name: string | null;
   description: string | null;
   feeCents: number | null;
+  /**
+   * Lançamento feito pelo canal (repasse e comissão da OTA), que ninguém edita na Stays. Os créditos lançados à mão
+   * (balcão, site, extras pagos ao hotel) vêm sem a marca. Opcional: leituras antigas não traziam o campo.
+   */
+  readOnly?: boolean;
 };
+
+/** Forma de pagamento cadastrada na Stays (o provedor de cada lançamento). O rótulo pode ter nome de pessoa: nunca vai para log nem resposta. */
+export type StaysPaymentProvider = { externalId: string; kind: string; label: string };
 
 export type StaysReservationDetail = StaysReservationCore & {
   guestsList: readonly StaysGuest[];
@@ -310,7 +318,24 @@ function parseStaysPayment(value: unknown): StaysPayment {
     name: optionalString(value, "name"),
     description: optionalString(value, "desc"),
     feeCents: optionalMoney(value._f_fee),
+    readOnly: value.readonly === true,
   };
+}
+
+/** Lista de formas de pagamento da Stays. Entrada fora do formato é ignorada (a forma do lançamento fica "outro"). */
+export function parseStaysPaymentProviders(payload: unknown): StaysPaymentProvider[] {
+  const list = Array.isArray(payload) ? payload : isRecord(payload) && Array.isArray(payload.data) ? payload.data : null;
+  if (!list) throw new StaysContractError();
+  const providers: StaysPaymentProvider[] = [];
+  for (const value of list) {
+    if (!isRecord(value)) continue;
+    const externalId = optionalString(value, "_id");
+    if (!externalId) continue;
+    const title = isRecord(value._mstitle) ? optionalString(value._mstitle, "pt_BR") ?? optionalString(value._mstitle, "en_US") : null;
+    const label = optionalString(value, "internalName") ?? title ?? optionalString(value, "name") ?? "";
+    providers.push({ externalId, kind: optionalString(value, "type") ?? "", label });
+  }
+  return providers;
 }
 
 export function parseStaysPaymentsPartial(payload: unknown): { payments: StaysPayment[]; rejectedCount: number } {
