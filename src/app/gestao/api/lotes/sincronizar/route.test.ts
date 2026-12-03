@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const mock = vi.hoisted(() => ({ allowed: false, sync: vi.fn(), payments: vi.fn() }));
-vi.mock("@/gestao/lib/auth/manual-transaction-request-auth.server", () => ({ requestHasDirectorSession: () => mock.allowed }));
+const mock = vi.hoisted(() => ({ allowed: false, pages: ["financial_receipts"] as string[], sync: vi.fn(), payments: vi.fn() }));
+vi.mock("@/gestao/lib/auth/manual-transaction-request-auth.server", () => ({ requestHasDirectorSession: () => mock.allowed,
+  requestSessionIdentity: () => (mock.allowed ? { pageAccess: mock.pages } : null) }));
 vi.mock("@/gestao/lib/finance/auto-ota-batches.server", () => ({ syncAutomaticOtaBatches: mock.sync }));
 vi.mock("@/gestao/lib/finance/stays-payment-sync.server", () => ({ syncStaysPayments: mock.payments,
   errorCode: (error: unknown) => error instanceof Error && /^[A-Z][A-Z0-9_]{2,63}$/.test(error.message) ? error.message : "UNEXPECTED_ERROR" }));
@@ -17,6 +18,7 @@ const paymentsReady = { state: "ready", simulacao: false, incompleto: false, con
 describe("sincronização automática dos lotes", () => {
   beforeEach(() => {
     mock.allowed = false;
+    mock.pages = ["financial_receipts"];
     mock.sync.mockReset().mockResolvedValue({ state: "ready", added: 2, batchesTouched: 1, reviewCount: 0 });
     mock.payments.mockReset().mockResolvedValue(paymentsReady);
     vi.stubEnv("CRON_SECRET", "synthetic-cron-secret");
@@ -88,6 +90,21 @@ describe("sincronização automática dos lotes", () => {
     mock.sync.mockResolvedValue({ state: "unavailable" });
     expect((await POST(new NextRequest(url, { method: "POST", headers: { origin: "https://example.invalid" } }))).status).toBe(503);
     expect(mock.payments).not.toHaveBeenCalled();
+  });
+  it("?gravar=1 grava na hora só com sessão, acesso a Contas a receber e a trava ligada", async () => {
+    const post = () => POST(new NextRequest(`${url}?gravar=1`, { method: "POST", headers: { origin: "https://example.invalid" } }));
+    expect((await post()).status).toBe(403);
+    mock.allowed = true;
+    expect((await post()).status).toBe(409);
+    vi.stubEnv("FINANCE_STAYS_SYNC_ENABLED", "true");
+    mock.pages = [];
+    expect((await post()).status).toBe(403);
+    expect(mock.payments).not.toHaveBeenCalled();
+    mock.pages = ["financial_receipts"];
+    const response = await post();
+    expect(response.status).toBe(200);
+    expect(mock.payments).toHaveBeenCalledWith(expect.objectContaining({ dryRun: false }));
+    expect(mock.sync).not.toHaveBeenCalled();
   });
   it("falha nos pagamentos no cron devolve 503 com motivo legível, sem esconder o resultado dos lotes; lotes falhos não impedem os pagamentos", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});

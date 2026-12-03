@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requestHasDirectorSession } from "@/gestao/lib/auth/manual-transaction-request-auth.server";
+import { requestHasDirectorSession, requestSessionIdentity } from "@/gestao/lib/auth/manual-transaction-request-auth.server";
 import { syncAutomaticOtaBatches } from "@/gestao/lib/finance/auto-ota-batches.server";
 import { errorCode, syncStaysPayments, type PaymentSyncResult } from "@/gestao/lib/finance/stays-payment-sync.server";
 
@@ -57,6 +57,7 @@ function logPayments(result: PaymentSyncResult, travado: boolean) {
     console.info(JSON.stringify({ evento: "stays-payment-sync-conferencia", parte: start / LOG_CHUNK + 1, itens: result.conferencia.slice(start, start + LOG_CHUNK) }));
 }
 
+const writeNow = (request: NextRequest) => ["1", "true", "sim"].includes(request.nextUrl.searchParams.get("gravar") ?? "");
 const simulation = (request: NextRequest) => ["1", "true", "sim"].includes(request.nextUrl.searchParams.get("simulacao") ?? "");
 
 /**
@@ -87,6 +88,15 @@ export async function POST(request: NextRequest) {
   if (simulation(request)) {
     const pagamentos = await payments(true, Date.now());
     return reply({ simulacao: true, pagamentos }, pagamentos.state === "ready" ? 200 : 503);
+  }
+  // ?gravar=1: grava agora, o mesmo que o cron faz (só com a trava ligada e com acesso a Contas a receber), para não
+  // esperar o horário da madrugada. Nunca é chamado ao abrir a página.
+  if (writeNow(request)) {
+    const identity = requestSessionIdentity(request);
+    if (!identity || identity.readOnly || !identity.pageAccess.includes("financial_receipts")) return reply({ error: "A gravação dos pagamentos exige acesso a Contas a receber." }, 403);
+    if (process.env[WRITE_SWITCH] !== "true") return reply({ error: `Gravação desligada: a variável ${WRITE_SWITCH} não está como "true".` }, 409);
+    const pagamentos = await payments(false, Date.now());
+    return reply({ simulacao: false, pagamentos }, pagamentos.state === "ready" ? 200 : 503);
   }
   const lotes = await batches();
   return reply(lotes, lotes.state === "ready" ? 200 : 503);
