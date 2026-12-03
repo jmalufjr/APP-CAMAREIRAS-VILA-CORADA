@@ -4,6 +4,7 @@
  * Puro (sem banco, sem rede, sem "server-only"): serve à prévia, à emissão, ao painel da reserva e aos testes.
  * O documento nunca entra em log nem em mensagem de erro: as frases daqui não repetem o que foi digitado.
  */
+import { EMAIL_INVALID_MESSAGE, PHONE_INVALID_MESSAGE, cleanEmail, phoneDigits } from "./contact";
 import { NfceError } from "./nfce-errors";
 import { fiscalText } from "./nfce/text";
 import type { NfceSealedPayload } from "./nfce/types";
@@ -23,6 +24,9 @@ export type NfceConsumer = {
   document: string;
   /** Nome como vai na nota (já no conjunto de letras que a nota aceita); null = nota só com o documento. */
   name: string | null;
+  /** E-mail (vai no <dest> da nota) e telefone (só guardado: a nota de consumo só leva telefone com endereço completo). */
+  email?: string | null;
+  phone?: string | null;
 };
 
 export type NfceConsumerInput = {
@@ -31,6 +35,8 @@ export type NfceConsumerInput = {
   /** Campo antigo, só CPF. Continua aceito; se vier junto com consumerDocument, tem de ser o mesmo documento. */
   consumerCpf?: unknown;
   consumerName?: unknown;
+  consumerEmail?: unknown;
+  consumerPhone?: unknown;
 };
 
 const invalid = (text?: string) => new NfceError("CONSUMER_INVALID", text ? { text } : {});
@@ -41,7 +47,7 @@ const absent = (value: unknown) => value === undefined || value === null;
  * Lança NfceError("CONSUMER_INVALID") com a frase certa para cada problema; nada é enviado à SEFAZ.
  */
 export function parseNfceConsumer(input: NfceConsumerInput): NfceConsumer | null {
-  for (const value of [input.consumerDocument, input.consumerCpf, input.consumerName]) {
+  for (const value of [input.consumerDocument, input.consumerCpf, input.consumerName, input.consumerEmail, input.consumerPhone]) {
     if (!absent(value) && typeof value !== "string") throw invalid();
   }
   // consumerCpf segue a regra de sempre: só CPF, com 11 números.
@@ -58,12 +64,18 @@ export function parseNfceConsumer(input: NfceConsumerInput): NfceConsumer | null
   // comprida (como a que vem da Receita) é cortada em 60, que é o que cabe no campo da nota; a prévia mostra o corte.
   const name = typed ? fiscalText(typed, NFCE_CONSUMER_NAME_MAX) : "";
   if (typed && name.length < NFCE_CONSUMER_NAME_MIN) throw invalid("Confira o nome do cliente: escreva pelo menos 2 letras, ou deixe o nome em branco.");
+  const email = cleanEmail(input.consumerEmail);
+  if (email === null) throw invalid(EMAIL_INVALID_MESSAGE);
+  const phone = phoneDigits(input.consumerPhone);
+  if (phone === null) throw invalid(PHONE_INVALID_MESSAGE);
   if (!document) {
     if (name) throw invalid("Para colocar o nome na nota, informe também o CPF ou CNPJ do cliente. Ou apague o nome.");
+    // Telefone e e-mail sem documento não vão a lugar nenhum: a nota sai sem identificação, como sempre.
     return null;
   }
   if (document.length === 14 && !name) throw invalid(NFCE_CNPJ_NAME_REQUIRED);
-  return { kind: document.length === 14 ? "cnpj" : "cpf", document, name: name || null };
+  return { kind: document.length === 14 ? "cnpj" : "cpf", document, name: name || null,
+    ...(email ? { email } : {}), ...(phone ? { phone } : {}) };
 }
 
 /** Como o cliente fica guardado no conteúdo cifrado da nota. Sem cliente, é exatamente o que sempre foi: { cpf: null }. */
@@ -73,6 +85,8 @@ export function sealedNfceConsumer(consumer: NfceConsumer | null): NfceSealedPay
     cpf: consumer.kind === "cpf" ? consumer.document : null,
     ...(consumer.kind === "cnpj" ? { cnpj: consumer.document } : {}),
     ...(consumer.name ? { name: consumer.name } : {}),
+    ...(consumer.email ? { email: consumer.email } : {}),
+    ...(consumer.phone ? { phone: consumer.phone } : {}),
   };
 }
 

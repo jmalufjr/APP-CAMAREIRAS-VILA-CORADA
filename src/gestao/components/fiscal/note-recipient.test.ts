@@ -73,7 +73,7 @@ describe("quem recebe a nota", () => {
   it("campo vazio emite sem identificação, nas duas notas, mesmo com nome sobrando", () => {
     for (const kind of ["lodging", "consumption"] as const)
       expect(checkIdentity(kind, identity({ name: "Hóspede Sintético", email: "x@exemplo.test" })))
-        .toEqual({ ok: true, document: null, kind: null, name: null, email: null, target: "sem identificação" });
+        .toEqual({ ok: true, document: null, kind: null, name: null, email: null, phone: null, target: "sem identificação" });
   });
 
   it("número incompleto ou inválido nunca é enviado", () => {
@@ -86,11 +86,11 @@ describe("quem recebe a nota", () => {
       .toEqual({ ok: false, field: "document", message: "CPF inválido. Confira os números.", target: "quem você informar abaixo" });
   });
 
-  it("nota de consumo: CPF ou CNPJ com nome opcional de até 60 letras, sem e-mail", () => {
+  it("nota de consumo fora de uma reserva: CPF ou CNPJ com nome opcional de até 60 letras e e-mail opcional", () => {
     expect(checkIdentity("consumption", identity({ document: "529.982.247-25" })))
-      .toEqual({ ok: true, document: CPF, kind: "cpf", name: null, email: null, target: "CPF 529.982.247-25" });
-    expect(checkIdentity("consumption", identity({ document: "11.222.333/0001-81", name: "  Empresa   Sintética Ltda ", email: "ignorado@exemplo.test" })))
-      .toEqual({ ok: true, document: CNPJ, kind: "cnpj", name: "Empresa Sintética Ltda", email: null, target: "Empresa Sintética Ltda (CNPJ 11.222.333/0001-81)" });
+      .toEqual({ ok: true, document: CPF, kind: "cpf", name: null, email: null, phone: null, target: "CPF 529.982.247-25" });
+    expect(checkIdentity("consumption", identity({ document: "11.222.333/0001-81", name: "  Empresa   Sintética Ltda ", email: "financeiro@exemplo.test" })))
+      .toEqual({ ok: true, document: CNPJ, kind: "cnpj", name: "Empresa Sintética Ltda", email: "financeiro@exemplo.test", phone: null, target: "Empresa Sintética Ltda (CNPJ 11.222.333/0001-81)" });
     expect(checkIdentity("consumption", identity({ document: "529.982.247-25", name: "N".repeat(60) }))).toMatchObject({ ok: true });
     expect(checkIdentity("consumption", identity({ document: "529.982.247-25", name: "N".repeat(61) }))).toMatchObject({ ok: false, field: "name", message: "O nome pode ter no máximo 60 letras." });
   });
@@ -115,13 +115,13 @@ describe("quem recebe a nota", () => {
     expect(() => parseNfceConsumer({ consumerDocument: CPF, consumerName: "日本" })).toThrowError(expect.objectContaining({ detail: { text: refused.message } }));
     // 2 letras bastam, com acento; em branco continua valendo (o nome é opcional); a nota de hospedagem segue com a frase dela.
     for (const name of ["Jô", "Zé", "", "   "]) expect(checkIdentity("consumption", identity({ document: "529.982.247-25", name })), name).toMatchObject({ ok: true });
-    expect(checkIdentity("lodging", identity({ document: "529.982.247-25", name: "J" }))).toMatchObject({ ok: false, field: "name", message: "Informe o nome de quem recebe a nota." });
+    expect(checkIdentity("lodging", identity({ document: "529.982.247-25", name: "J" }))).toMatchObject({ ok: false, field: "name", message: "Confira o nome: escreva pelo menos 2 letras." });
   });
 
   it("nota de hospedagem: com CPF ou CNPJ o nome é obrigatório; o e-mail é opcional e precisa ter formato de e-mail", () => {
     expect(checkIdentity("lodging", identity({ document: "11.222.333/0001-81" }))).toMatchObject({ ok: false, field: "name", message: "Informe o nome de quem recebe a nota.", target: "CNPJ 11.222.333/0001-81" });
     expect(checkIdentity("lodging", identity({ document: "11.222.333/0001-81", name: "Empresa Sintética Ltda", email: " financeiro@exemplo.test " })))
-      .toEqual({ ok: true, document: CNPJ, kind: "cnpj", name: "Empresa Sintética Ltda", email: "financeiro@exemplo.test", target: "Empresa Sintética Ltda (CNPJ 11.222.333/0001-81)" });
+      .toEqual({ ok: true, document: CNPJ, kind: "cnpj", name: "Empresa Sintética Ltda", email: "financeiro@exemplo.test", phone: null, target: "Empresa Sintética Ltda (CNPJ 11.222.333/0001-81)" });
     expect(checkIdentity("lodging", identity({ document: "11.222.333/0001-81", name: "Empresa Sintética Ltda", email: "sem-arroba" }))).toMatchObject({ ok: false, field: "email", message: "Confira o e-mail ou deixe em branco." });
     expect(checkIdentity("lodging", identity({ document: "529.982.247-25", name: "N".repeat(151) }))).toMatchObject({ ok: false, field: "name" });
   });
@@ -133,9 +133,11 @@ describe("quem recebe a nota", () => {
 });
 
 describe("o que acontece enquanto a pessoa digita", () => {
-  it("o campo recebe a máscara; apagar tudo limpa também o nome e o e-mail", () => {
+  it("o campo recebe a máscara; apagar o número mantém nome, telefone e e-mail digitados (só o nome da consulta sai)", () => {
     expect(changeIdentityDocument(EMPTY_IDENTITY, "52998224725")).toEqual({ document: "529.982.247-25", name: "", email: "" });
-    expect(changeIdentityDocument(identity({ document: "529.982.247-25", name: "Hóspede Sintético", email: "x@exemplo.test" }), "")).toEqual(EMPTY_IDENTITY);
+    const typed = { ...identity({ document: "529.982.247-25", name: "Hóspede Sintético", email: "x@exemplo.test" }), phone: "21999990000" };
+    expect(changeIdentityDocument(typed, "")).toEqual({ ...typed, document: "" });
+    expect(changeIdentityDocument({ ...typed, nameFromLookup: true }, "")).toMatchObject({ document: "", name: "", email: "x@exemplo.test", phone: "21999990000" });
   });
 
   it("o nome que veio da consulta entra no campo vazio e é trocado quando o número muda; nome digitado nunca é trocado", () => {
@@ -159,11 +161,11 @@ describe("o que acontece enquanto a pessoa digita", () => {
     expect(applyLookupToIdentity("consumption", typed, CPF, lookup(CPF, { valid: false, name: "Hóspede Sintético" }))).toBe(typed);
   });
 
-  it("na nota de consumo o nome sugerido cabe em 60 letras; o e-mail só é sugerido na nota de hospedagem e nunca troca o digitado", () => {
+  it("na nota de consumo o nome sugerido cabe em 60 letras; o e-mail da consulta entra nas duas notas e nunca troca o digitado", () => {
     const long = lookup(CNPJ, { name: "E".repeat(90), email: "contato@exemplo.test" });
     const consumption = applyLookupToIdentity("consumption", identity({ document: "11.222.333/0001-81" }), CNPJ, long);
     expect(consumption.name).toHaveLength(60);
-    expect(consumption.email).toBe("");
+    expect(consumption.email).toBe("contato@exemplo.test");
     // O corte fica marcado para a tela avisar, e a marca sai quando a pessoa mexe no nome ou troca o número.
     expect(consumption.nameCut).toBe(true);
     expect(changeIdentityName(consumption, "Empresa Sintética").nameCut).toBe(false);
@@ -343,7 +345,7 @@ describe("nome do hóspede da reserva na nota com CPF", () => {
     const after = applyLookupToIdentity("consumption", typed, CPF, guest);
     expect(after.name).toBe("");
     // Na nota de consumo a nota sai só com o CPF; na de hospedagem o nome continua obrigatório e a pessoa decide.
-    expect(checkIdentity("consumption", after)).toEqual({ ok: true, document: CPF, kind: "cpf", name: null, email: null, target: "CPF 529.982.247-25" });
+    expect(checkIdentity("consumption", after)).toEqual({ ok: true, document: CPF, kind: "cpf", name: null, email: null, phone: null, target: "CPF 529.982.247-25" });
     const lodging = applyLookupToIdentity("lodging", typed, CPF, guest);
     expect(lodging.name).toBe("");
     expect(checkIdentity("lodging", lodging)).toMatchObject({ ok: false, field: "name" });

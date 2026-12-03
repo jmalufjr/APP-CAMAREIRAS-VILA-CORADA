@@ -6,7 +6,7 @@ import {
 import DefaultNoteIssueDialog, {
   AccountChoiceContent, ConsumptionConfirmContent, LodgingConfirmContent, LookupCard, NoteIssueDialog, NotReadyContent, RecipientFields, ResultContent, lodgingContentSentences, paymentDay,
 } from "./note-issue-dialog";
-import { EMPTY_IDENTITY, LOOKUP_UNAVAILABLE_MESSAGE, checkIdentity, normalizeTaxIdLookup, type NoteIdentity, type TaxIdLookupState } from "./note-recipient";
+import { CONSUMPTION_PHONE_NOTE, EMPTY_IDENTITY, LOOKUP_UNAVAILABLE_MESSAGE, checkIdentity, normalizeTaxIdLookup, type NoteIdentity, type TaxIdLookupState } from "./note-recipient";
 
 // Valores fictícios: ids sintéticos, CPF e CNPJ de exemplo com dígitos válidos, nomes inventados.
 const ACCOUNT = "11111111-1111-4111-8111-111111111111";
@@ -50,13 +50,16 @@ describe("confirmação compartilhada de emissão (painel da reserva e seção E
 });
 
 describe("campo único 'CPF ou CNPJ na nota', igual nas duas notas", () => {
-  it("em branco: um campo só, opcional, e a nota sai sem identificação", () => {
+  it("em branco: CPF/CNPJ, nome, telefone e e-mail sempre à vista; fora de uma reserva, a nota sai sem identificação", () => {
     for (const kind of ["lodging", "consumption"] as const) {
       const html = fields(kind, EMPTY_IDENTITY);
       expect(html).toContain("Quem recebe a nota");
       expect(html).toMatch(/CPF ou CNPJ na nota <small>\(opcional\)<\/small>/);
       expect(html).toContain("Em branco, a nota sai sem identificação.");
-      expect((html.match(/<input/g) ?? [])).toHaveLength(1);
+      expect((html.match(/<input/g) ?? [])).toHaveLength(4);
+      expect(html).toContain("Nome na nota");
+      expect(html).toMatch(/Telefone <small>\(opcional\)<\/small>/);
+      expect(html).toMatch(/E-mail <small>\(opcional\)<\/small>/);
       expect(html).toContain('inputMode="numeric"');
       expect(html).toContain('aria-invalid="false"');
       expect(html).not.toContain('role="alert"');
@@ -64,30 +67,36 @@ describe("campo único 'CPF ou CNPJ na nota', igual nas duas notas", () => {
     }
   });
 
-  it("número completo e válido abre o nome na nota (editável); a nota de hospedagem ganha também o e-mail opcional", () => {
-    const lodging = fields("lodging", COMPANY);
+  it("nome, telefone e e-mail editáveis nas duas notas; na de consumo, o aviso de que o telefone não é impresso", () => {
+    const lodging = fields("lodging", { ...COMPANY, phone: "(21) 99999-0000" });
     expect(lodging).toContain('value="11.222.333/0001-81"');
     expect(lodging).toMatch(/<label[^>]*>Nome na nota<\/label><input[^>]*maxLength="150"[^>]*value="Empresa Sintética Ltda"/);
+    expect(lodging).toMatch(/<input[^>]*type="tel"[^>]*value="\(21\) 99999-0000"/);
     expect(lodging).toMatch(/E-mail <small>\(opcional\)<\/small>/);
-    expect((lodging.match(/<input/g) ?? [])).toHaveLength(3);
+    expect(lodging).not.toContain(CONSUMPTION_PHONE_NOTE);
+    expect((lodging.match(/<input/g) ?? [])).toHaveLength(4);
     const consumption = fields("consumption", identity({ document: "529.982.247-25" }));
     expect(consumption).toMatch(/Nome na nota <small>\(opcional\)<\/small>/);
     expect(consumption).toContain('maxLength="60"');
-    expect(consumption).not.toContain("E-mail");
-    expect((consumption.match(/<input/g) ?? [])).toHaveLength(2);
+    expect(consumption).toMatch(/E-mail <small>\(opcional\)<\/small>/);
+    expect(consumption).toContain(CONSUMPTION_PHONE_NOTE);
+    expect((consumption.match(/<input/g) ?? [])).toHaveLength(4);
     expect(consumption).not.toContain('role="alert"');
+    // Telefone torto vira erro no próprio campo.
+    const phone = fields("lodging", { ...COMPANY, phone: "123" });
+    expect(phone).toMatch(/role="alert">Confira o telefone com DDD/);
   });
 
-  it("número incompleto avisa sem acusar erro; número inválido mostra um erro simples; nos dois casos o nome não aparece", () => {
+  it("número incompleto avisa sem acusar erro; número inválido mostra um erro simples; o nome continua à vista, sem erro", () => {
     const typing = fields("consumption", identity({ document: "529.982" }));
     expect(typing).toContain("Faltam números: CPF tem 11 e CNPJ tem 14.");
     expect(typing).not.toContain('role="alert"');
     expect(typing).toContain('aria-invalid="false"');
-    expect(typing).not.toContain("Nome na nota");
+    expect(typing).toContain("Nome na nota");
     const wrong = fields("lodging", identity({ document: "529.982.247-26" }));
     expect(wrong).toMatch(/role="alert">CPF inválido\. Confira os números\. Se for CNPJ, continue digitando\./);
     expect(wrong).toContain('aria-invalid="true"');
-    expect(wrong).not.toContain("Nome na nota");
+    expect((wrong.match(/role="alert"/g) ?? [])).toHaveLength(1);
     expect(fields("lodging", identity({ document: "11.222.333/0001-82" }))).toMatch(/role="alert">CNPJ inválido\. Confira os números\./);
   });
 
@@ -107,8 +116,8 @@ describe("campo único 'CPF ou CNPJ na nota', igual nas duas notas", () => {
   });
 
   it("trava os campos durante o envio", () => {
-    expect((fields("lodging", COMPANY, undefined, true).match(/<input[^>]*disabled=""/g) ?? [])).toHaveLength(3);
-    expect((fields("consumption", EMPTY_IDENTITY, undefined, true).match(/<input[^>]*disabled=""/g) ?? [])).toHaveLength(1);
+    expect((fields("lodging", COMPANY, undefined, true).match(/<input[^>]*disabled=""/g) ?? [])).toHaveLength(4);
+    expect((fields("consumption", EMPTY_IDENTITY, undefined, true).match(/<input[^>]*disabled=""/g) ?? [])).toHaveLength(4);
   });
 
   it("O CASO DO ACOMPANHANTE: com CPF o nome do titular nunca entra sozinho; o cartão diz 'CPF válido.' e oferece o botão com o nome", () => {
@@ -251,7 +260,7 @@ describe("confirmação da nota de hospedagem", () => {
     const html = lodgingConfirm({ identity: COMPANY, lookup: done(CNPJ, { valid: false, message: "CNPJ inválido. Confira os números." }) });
     expect(html).toMatch(/role="alert">CNPJ inválido\. Confira os números\./);
     expect(html).toContain("para quem você informar abaixo");
-    expect(html).not.toContain("Nome na nota");
+    expect((html.match(/role="alert"/g) ?? [])).toHaveLength(1);
   });
 
   it("diz quanto de consumo fica fora da nota", () => {
@@ -306,7 +315,7 @@ describe("confirmação da nota de hospedagem", () => {
 
   it("mostra o motivo quando a nota não saiu e trava os campos durante o envio", () => {
     expect(lodgingConfirm({ error: "A emissão só é permitida depois do check-out." })).toMatch(/data-tone="danger" role="alert">A emissão só é permitida depois do check-out\./);
-    expect((lodgingConfirm({ busy: true, identity: COMPANY }).match(/<input[^>]*disabled=""/g) ?? [])).toHaveLength(3);
+    expect((lodgingConfirm({ busy: true, identity: COMPANY }).match(/<input[^>]*disabled=""/g) ?? [])).toHaveLength(4);
   });
 });
 
@@ -424,10 +433,12 @@ describe("switch \"Só passaporte\" na confirmação", () => {
   const render = (foreignGuest: boolean) => plain(renderToStaticMarkup(<RecipientFields kind="lodging" identity={EMPTY_IDENTITY}
     check={checkIdentity("lodging", EMPTY_IDENTITY, null, guest, foreignGuest)} busy={false} onIdentity={nothing} guest={guest}
     foreignGuest={foreignGuest} onForeignGuest={nothing}/>));
-  it("desligado: o campo de CPF ou CNPJ aparece, sem \"(opcional)\", com o switch abaixo", () => {
+  it("desligado: CPF ou CNPJ e nome aparecem sem \"(opcional)\" (obrigatórios); telefone e e-mail, opcionais; o switch abaixo", () => {
     const html = render(false);
     expect(html).toContain("CPF ou CNPJ na nota");
-    expect(html).not.toContain("(opcional)");
+    expect(html).not.toMatch(/CPF ou CNPJ na nota <small>/);
+    expect(html).toMatch(/<label[^>]*>Nome na nota<\/label>/);
+    expect((html.match(/\(opcional\)/g) ?? [])).toHaveLength(2);
     expect(html).toContain('role="switch"');
     expect(html).not.toContain("checked");
   });

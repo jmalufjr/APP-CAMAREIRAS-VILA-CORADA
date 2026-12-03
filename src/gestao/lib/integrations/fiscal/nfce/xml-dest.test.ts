@@ -178,3 +178,12 @@ describe("regressão: a nota SEM documento continua idêntica à de antes", () =
     expect(sha256(GOLDEN_PRODUCTION_WITHOUT_RECIPIENT)).toBe("aad07666124797315a733864eb445c54656fc47bed66d005c2eb294c5197c6f4");
   });
 });
+
+describe("<dest> com e-mail (03/12/2026)", () => {
+  it("o e-mail é o último filho de <dest>, depois de <indIEDest>; sem documento não existe", () => {
+    expect(pairs(dest({ ...production, consumerDocument: SYNTHETIC_CPF, consumerName: NAME, consumerEmail: "h@exemplo.test" })))
+      .toEqual([["CPF", SYNTHETIC_CPF], ["xNome", NAME], ["indIEDest", "9"], ["email", "h@exemplo.test"]]);
+    expect(() => buildNfceXml(buildInput({ ...production, consumerEmail: "h@exemplo.test" }))).toThrow("NFCE_CONSUMER_EMAIL_INVALID");
+    expect(() => buildNfceXml(buildInput({ ...production, consumerDocument: SYNTHETIC_CPF, consumerEmail: "sem-arroba" }))).toThrow("NFCE_CONSUMER_EMAIL_INVALID");
+  });
+});

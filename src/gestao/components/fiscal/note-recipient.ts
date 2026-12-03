@@ -12,6 +12,7 @@
  *  - não existe consulta de nome por CPF: com CPF, o nome que vem é o do hóspede da reserva. Ele nunca entra sozinho
  *    no campo (o CPF pode ser de outra pessoa): fica como sugestão, com o botão "Usar o nome do hóspede (...)".
  */
+import { EMAIL_INVALID_MESSAGE, EMAIL_MAX, PHONE_INVALID_MESSAGE, cleanEmail, formatPhone, phoneDigits } from "@/gestao/lib/integrations/fiscal/contact";
 import { fiscalText } from "@/gestao/lib/integrations/fiscal/nfce/text";
 import { formatTaxId as formatTaxIdDigits, isValidTaxId, maskTaxId as hideTaxId, onlyDigits, type TaxIdKind } from "@/gestao/lib/integrations/fiscal/tax-id";
 
@@ -83,6 +84,7 @@ export type NoteIdentity = {
   /** Como aparece no campo (com a máscara). */ document: string;
   name: string;
   email: string;
+  /** Telefone como aparece no campo (opcional; as telas antigas não mandam). */ phone?: string;
   /** O nome veio da consulta e a pessoa ainda não mexeu nele: uma consulta nova pode trocá-lo. */ nameFromLookup?: boolean;
   /** O nome da consulta não coube inteiro (na nota de consumo cabem 60 letras): a tela avisa até a pessoa mexer no nome. */ nameCut?: boolean;
 };
@@ -101,15 +103,25 @@ export const CONSUMPTION_CNPJ_NOTICE = "Nota de consumo para empresa: se a SEFAZ
 /** A mesma frase da rota da nota de consumo (nfce-consumer.ts): com CNPJ, o nome da empresa é obrigatório. */
 export const CONSUMPTION_CNPJ_NAME_REQUIRED = "Com CNPJ, escreva o nome da empresa. Ou apague o CNPJ.";
 /** O nome é obrigatório nesta nota? Hospedagem: sempre que houver documento. Consumo: só com CNPJ. */
-export function nameRequired(kind: IdentityNoteKind, documentKind: TaxIdKind | null | undefined): boolean {
+export function nameRequired(kind: IdentityNoteKind, documentKind: TaxIdKind | null | undefined, guest?: NoteGuest | null): boolean {
+  // Nota de uma reserva (guest informado, mesmo null): nome e CPF/CNPJ são obrigatórios nas duas notas (03/12/2026).
+  if (guest !== undefined) return true;
   return !!documentKind && (kind === "lodging" || documentKind === "cnpj");
 }
+/** Nota de uma reserva sem nome: a mesma frase nas duas notas. */
+export const NAME_REQUIRED_MESSAGE = "Informe o nome de quem recebe a nota.";
+export const NAME_TOO_SHORT_MESSAGE = "Confira o nome: escreva pelo menos 2 letras.";
+/** Na nota de consumo a SEFAZ só aceita telefone junto com o endereço completo, que este sistema não tem. */
+export const CONSUMPTION_PHONE_NOTE = "Na nota de consumo o telefone não é impresso: a SEFAZ só aceita telefone junto com o endereço completo.";
 
 const cleanText = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
 
 /** Identificação a partir de quem já estava salvo na nota (hospedagem). */
-export function identityFromSaved(saved: { document: string; name: string; email: string } | null | undefined): NoteIdentity {
-  return saved ? { document: maskTaxId(saved.document), name: saved.name, email: saved.email } : EMPTY_IDENTITY;
+export function identityFromSaved(saved: { document: string; name: string; email: string; phone?: string | null } | null | undefined): NoteIdentity {
+  if (!saved) return EMPTY_IDENTITY;
+  const identity: NoteIdentity = { document: maskTaxId(saved.document), name: saved.name, email: saved.email };
+  if (saved.phone) identity.phone = formatPhone(saved.phone);
+  return identity;
 }
 
 export const UNIDENTIFIED_TARGET = "sem identificação";
@@ -142,14 +154,21 @@ function targetLabel(document: string | null | undefined, name: string | null | 
  * em branco. A única exceção (03/12/2026, até a contabilidade decidir como identificar estrangeiros): hóspede
  * estrangeiro só com passaporte, marcado no switch "Só passaporte"; aí a nota sai sem dados.
  */
-export type NoteGuest = { name: string; email: string | null; cpf: string | null; foreignDocument?: boolean };
+export type NoteGuest = { name: string; email: string | null; cpf: string | null; foreignDocument?: boolean; /** Só os números. */ phone?: string | null };
 
-/** Identificação inicial com o titular da reserva; vazia quando a Stays não tem o CPF dele. */
+/**
+ * Identificação inicial com o titular da reserva: CPF, nome, telefone e e-mail da Stays, todos editáveis. Sem CPF
+ * na Stays, o campo do CPF abre vazio (a pessoa digita), mas nome, telefone e e-mail já vêm preenchidos.
+ */
 export function identityFromGuest(kind: IdentityNoteKind, guest: NoteGuest | null | undefined): NoteIdentity {
-  if (!guest?.cpf || !isValidTaxId(guest.cpf) || guest.cpf.length !== 11) return EMPTY_IDENTITY;
+  if (!guest) return EMPTY_IDENTITY;
+  const cpf = guest.cpf && isValidTaxId(guest.cpf) && guest.cpf.length === 11 ? guest.cpf : null;
   const name = cleanText(guest.name);
   const fitted = name.slice(0, NAME_MAX[kind]).trim();
-  const identity: NoteIdentity = { document: maskTaxId(guest.cpf), name: fitted, email: kind === "lodging" ? guest.email?.trim() ?? "" : "" };
+  const email = guest.email?.trim() ?? "";
+  const identity: NoteIdentity = { document: cpf ? maskTaxId(cpf) : "", name: fitted, email: email.length <= EMAIL_MAX ? email : "" };
+  const phone = phoneDigits(guest.phone ?? "");
+  if (phone) identity.phone = formatPhone(phone);
   if (fitted.length < name.length) identity.nameCut = true;
   return identity;
 }
@@ -172,8 +191,8 @@ export function guestDocumentHelp(guest: NoteGuest | null | undefined): string {
 
 export type IdentityCheck =
   | { ok: true; /** Só números; null = nota sem identificação. */ document: string | null; kind: TaxIdKind | null;
-      name: string | null; email: string | null; /** Para a frase da confirmação. */ target: string }
-  | { ok: false; field: "document" | "name" | "email"; message: string; target: string };
+      name: string | null; email: string | null; /** Só números. */ phone: string | null; /** Para a frase da confirmação. */ target: string }
+  | { ok: false; field: "document" | "name" | "email" | "phone"; message: string; target: string };
 
 /**
  * Confere o que foi preenchido para a nota. Sem CPF ou CNPJ a nota sai sem identificação (nome e e-mail são
@@ -181,23 +200,31 @@ export type IdentityCheck =
  */
 export function checkIdentity(kind: IdentityNoteKind, identity: NoteIdentity, serverInvalid?: string | null, guest?: NoteGuest | null, foreignGuest = false): IdentityCheck {
   // Switch "Só passaporte" ligado: a nota sai sem dados (ver NoteGuest).
-  if (foreignGuest) return { ok: true, document: null, kind: null, name: null, email: null, target: UNIDENTIFIED_TARGET };
+  if (foreignGuest) return { ok: true, document: null, kind: null, name: null, email: null, phone: null, target: UNIDENTIFIED_TARGET };
   const reading = readTaxId(identity.document);
   // Nota de uma reserva (guest informado, mesmo null): sem identificação não sai (ver NoteGuest).
   if (reading.status === "empty" && guest !== undefined) return { ok: false, field: "document", message: GUEST_IDENTITY_REQUIRED, target: PENDING_TARGET };
-  if (reading.status === "empty") return { ok: true, document: null, kind: null, name: null, email: null, target: UNIDENTIFIED_TARGET };
+  if (reading.status === "empty") return { ok: true, document: null, kind: null, name: null, email: null, phone: null, target: UNIDENTIFIED_TARGET };
   if (reading.status !== "valid") return { ok: false, field: "document", message: reading.message, target: PENDING_TARGET };
   if (serverInvalid) return { ok: false, field: "document", message: serverInvalid, target: PENDING_TARGET };
   const name = cleanText(identity.name);
-  const email = kind === "lodging" ? identity.email.trim() : "";
   const target = noteTargetLabel(reading.digits, name);
-  if (kind === "lodging" && name.length < 2) return { ok: false, field: "name", message: "Informe o nome de quem recebe a nota.", target };
+  const forReservation = guest !== undefined;
+  if (kind === "lodging" && !name) return { ok: false, field: "name", message: NAME_REQUIRED_MESSAGE, target };
+  if (kind === "lodging" && name.length < 2) return { ok: false, field: "name", message: NAME_TOO_SHORT_MESSAGE, target };
   if (kind === "consumption" && reading.kind === "cnpj" && !name) return { ok: false, field: "name", message: CONSUMPTION_CNPJ_NAME_REQUIRED, target };
+  // Nota de consumo de uma reserva: o nome também é obrigatório (pedido de 03/12/2026).
+  if (kind === "consumption" && forReservation && !name) return { ok: false, field: "name", message: NAME_REQUIRED_MESSAGE, target };
   if (name.length > NAME_MAX[kind]) return { ok: false, field: "name", message: `O nome pode ter no máximo ${NAME_MAX[kind]} letras.`, target };
-  // Nota de consumo: o nome é opcional, mas, se vier, precisa de 2 letras do jeito que sai na nota (a rota recusa menos que isso).
-  if (kind === "consumption" && name && fiscalText(name, NAME_MAX.consumption).length < 2) return { ok: false, field: "name", message: CONSUMPTION_NAME_TOO_SHORT, target };
-  if (email && (email.length > 80 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return { ok: false, field: "email", message: "Confira o e-mail ou deixe em branco.", target };
-  return { ok: true, document: reading.digits, kind: reading.kind, name: name || null, email: email || null, target };
+  // Nota de consumo: o nome precisa de 2 letras do jeito que sai na nota (a rota recusa menos que isso).
+  if (kind === "consumption" && name && fiscalText(name, NAME_MAX.consumption).length < 2)
+    return { ok: false, field: "name", message: forReservation ? NAME_TOO_SHORT_MESSAGE : CONSUMPTION_NAME_TOO_SHORT, target };
+  const phone = phoneDigits(identity.phone ?? "");
+  if (phone === null) return { ok: false, field: "phone", message: PHONE_INVALID_MESSAGE, target };
+  const email = cleanEmail(identity.email);
+  // Na nota de consumo o e-mail vai no <dest>, que aceita até 60 letras.
+  if (email === null || (kind === "consumption" && email.length > 60)) return { ok: false, field: "email", message: EMAIL_INVALID_MESSAGE, target };
+  return { ok: true, document: reading.digits, kind: reading.kind, name: name || null, email: email || null, phone: phone || null, target };
 }
 
 export const UNIDENTIFIED_HELP = "Em branco, a nota sai sem identificação.";
@@ -221,12 +248,14 @@ export function documentFieldMessage(reading: TaxIdReading, check: IdentityCheck
 /** A pessoa mexeu no campo do CPF ou CNPJ: aplica a máscara e solta o nome que tinha vindo da consulta anterior. */
 export function changeIdentityDocument(identity: NoteIdentity, input: string): NoteIdentity {
   const document = maskTaxId(input);
-  if (!document) return EMPTY_IDENTITY;
+  // Campo apagado: nome, telefone e e-mail digitados ficam (os campos estão sempre à vista); só o nome da consulta sai.
+  if (!document) return identity.nameFromLookup ? { ...identity, document: "", name: "", nameFromLookup: false, nameCut: false } : { ...identity, document: "" };
   if (taxIdDigits(document) === taxIdDigits(identity.document)) return { ...identity, document };
   return identity.nameFromLookup ? { ...identity, document, name: "", nameFromLookup: false, nameCut: false } : { ...identity, document };
 }
 export const changeIdentityName = (identity: NoteIdentity, name: string): NoteIdentity => ({ ...identity, name, nameFromLookup: false, nameCut: false });
 export const changeIdentityEmail = (identity: NoteIdentity, email: string): NoteIdentity => ({ ...identity, email });
+export const changeIdentityPhone = (identity: NoteIdentity, phone: string): NoteIdentity => ({ ...identity, phone });
 
 /** O nome da consulta entra no campo, no tamanho que ele aceita; se precisou ser cortado, a tela avisa. */
 function withLookupName(kind: IdentityNoteKind, identity: NoteIdentity, name: string): NoteIdentity {
@@ -253,7 +282,7 @@ export function applyLookupToIdentity(kind: IdentityNoteKind, identity: NoteIden
   if (taxIdDigits(identity.document) !== digits || !result.valid) return identity;
   let next = { ...identity };
   if (result.name && !lookupNameIsSuggestionOnly(result) && (!identity.name.trim() || identity.nameFromLookup)) next = withLookupName(kind, next, result.name);
-  if (kind === "lodging" && result.email && !identity.email.trim()) next.email = result.email;
+  if (result.email && !identity.email.trim()) next.email = result.email;
   return next;
 }
 

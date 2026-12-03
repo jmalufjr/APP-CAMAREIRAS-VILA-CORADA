@@ -5,7 +5,7 @@ import { staysClientDocuments } from "@/gestao/lib/integrations/stays/stays-cont
 import { guestForNote } from "@/gestao/lib/integrations/fiscal/nfce-reservation-notes.server";
 import {
   EMPTY_IDENTITY, GUEST_IDENTITY_REQUIRED, UNIDENTIFIED_HELP, UNIDENTIFIED_TARGET, checkIdentity, documentFieldMessage, foreignGuestByDefault,
-  guestDocumentHelp, identityFromGuest, readTaxId,
+  guestDocumentHelp, identityFromGuest, nameRequired, readTaxId, NAME_REQUIRED_MESSAGE, NAME_TOO_SHORT_MESSAGE,
 } from "./note-recipient";
 
 // Decisão de 02/12/2026: as notas saem com os dados do beneficiário (o titular da reserva). CPF sintético.
@@ -49,16 +49,39 @@ describe("a confirmação abre com o titular", () => {
   it("nota de hospedagem: CPF, nome e e-mail do titular", () => {
     expect(identityFromGuest("lodging", guest)).toEqual({ document: "529.982.247-25", name: guest.name, email: guest.email });
   });
-  it("nota de consumo: sem e-mail e com o nome cortado em 60 letras, avisando", () => {
+  it("nota de consumo: com o e-mail do titular e o nome cortado em 60 letras, avisando", () => {
     const long = { ...guest, name: "Hóspede ".repeat(10).trim() };
     const identity = identityFromGuest("consumption", long);
-    expect(identity.email).toBe("");
+    expect(identity.email).toBe(guest.email);
     expect(identity.name.length).toBeLessThanOrEqual(60);
     expect(identity.nameCut).toBe(true);
   });
-  it("sem CPF na Stays, o campo abre vazio", () => {
-    expect(identityFromGuest("lodging", { ...guest, cpf: null })).toBe(EMPTY_IDENTITY);
+  it("sem CPF na Stays, o campo do CPF abre vazio, mas nome e e-mail já vêm preenchidos", () => {
+    expect(identityFromGuest("lodging", { ...guest, cpf: null })).toEqual({ document: "", name: guest.name, email: guest.email });
     expect(identityFromGuest("lodging", null)).toBe(EMPTY_IDENTITY);
+  });
+  it("o telefone da Stays entra formatado; telefone que não parece telefone fica de fora", () => {
+    expect(identityFromGuest("lodging", { ...guest, phone: "21999990000" }).phone).toBe("(21) 99999-0000");
+    expect(identityFromGuest("consumption", { ...guest, phone: "5521999990000" }).phone).toBe("+55 (21) 99999-0000");
+    expect(identityFromGuest("lodging", { ...guest, phone: "123" }).phone).toBeUndefined();
+  });
+  it("nota de uma reserva: nome obrigatório também na nota de consumo; telefone e e-mail opcionais, mas conferidos", () => {
+    const base = { document: "529.982.247-25", name: "", email: "" };
+    for (const kind of ["lodging", "consumption"] as const) {
+      expect(checkIdentity(kind, base, null, guest)).toMatchObject({ ok: false, field: "name", message: NAME_REQUIRED_MESSAGE });
+      expect(checkIdentity(kind, { ...base, name: "J" }, null, guest)).toMatchObject({ ok: false, field: "name", message: NAME_TOO_SHORT_MESSAGE });
+      expect(checkIdentity(kind, { ...base, name: "Hóspede Sintético" }, null, guest)).toMatchObject({ ok: true, phone: null, email: null });
+      expect(checkIdentity(kind, { ...base, name: "Hóspede Sintético", phone: "(21) 99999-0000", email: "h@exemplo.test" }, null, guest))
+        .toMatchObject({ ok: true, phone: "21999990000", email: "h@exemplo.test" });
+      expect(checkIdentity(kind, { ...base, name: "Hóspede Sintético", phone: "9999" }, null, guest)).toMatchObject({ ok: false, field: "phone" });
+      expect(checkIdentity(kind, { ...base, name: "Hóspede Sintético", phone: "abc" }, null, guest)).toMatchObject({ ok: false, field: "phone" });
+      expect(nameRequired(kind, null, guest)).toBe(true);
+      expect(nameRequired(kind, null, null)).toBe(true);
+    }
+    // Na nota de consumo o e-mail vai no <dest>, que aceita até 60 letras.
+    const long = `${"a".repeat(55)}@exemplo.test`;
+    expect(checkIdentity("consumption", { ...base, name: "Hóspede Sintético", email: long }, null, guest)).toMatchObject({ ok: false, field: "email" });
+    expect(checkIdentity("lodging", { ...base, name: "Hóspede Sintético", email: long }, null, guest)).toMatchObject({ ok: true });
   });
 });
 
@@ -104,7 +127,7 @@ describe("switch \"Só passaporte\" (estrangeiro sem CPF, até a contabilidade d
   });
   it("ligado, a nota sai sem dados nas duas notas, mesmo com algo digitado no campo", () => {
     for (const kind of ["lodging", "consumption"] as const) {
-      expect(checkIdentity(kind, EMPTY_IDENTITY, null, passport, true)).toEqual({ ok: true, document: null, kind: null, name: null, email: null, target: UNIDENTIFIED_TARGET });
+      expect(checkIdentity(kind, EMPTY_IDENTITY, null, passport, true)).toEqual({ ok: true, document: null, kind: null, name: null, email: null, phone: null, target: UNIDENTIFIED_TARGET });
       expect(checkIdentity(kind, { document: "529.98", name: "", email: "" }, null, passport, true)).toMatchObject({ ok: true, document: null });
     }
   });

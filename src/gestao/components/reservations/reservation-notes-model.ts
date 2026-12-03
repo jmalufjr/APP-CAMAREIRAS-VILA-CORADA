@@ -207,6 +207,8 @@ export type ReservationGuest = {
   cpf: string | null;
   /** Sem CPF, mas com passaporte (hóspede estrangeiro). */
   foreignDocument: boolean;
+  /** Telefone do cadastro da Stays, só os números; null = não tem. */
+  phone?: string | null;
 };
 export type ReservationNotesPanelData = {
   /** false = a sessão só consulta. Ausente na resposta = true (a rota de emissão recusa quem não pode). */
@@ -411,7 +413,8 @@ function distinctLabels(accounts: ConsumptionAccountPanel[]): ConsumptionAccount
 function recipient(raw: unknown): Recipient | null {
   if (!isRecord(raw)) return null;
   const document = typeof raw.document === "string" ? raw.document.replace(/\D/g, "").slice(0, 14) : "";
-  return { document, name: text(raw.name, 150) ?? "", email: text(raw.email, 80) ?? "" };
+  const phone = typeof raw.phone === "string" && /^\d{10,15}$/.test(raw.phone) ? raw.phone : "";
+  return { document, name: text(raw.name, 150) ?? "", email: text(raw.email, 80) ?? "", ...(phone ? { phone } : {}) };
 }
 
 /** Composição do valor da nota de hospedagem. Partes que não somam o valor da nota não são mostradas. */
@@ -460,7 +463,9 @@ export function reservationGuest(raw: unknown): ReservationGuest | null {
   if (!name) return null;
   const email = text(raw.email, 80);
   const cpf = typeof raw.cpf === "string" && isValidCpf(raw.cpf) ? raw.cpf : null;
-  return { name, email: email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null, cpf, foreignDocument: !cpf && raw.foreignDocument === true };
+  const phone = typeof raw.phone === "string" && /^\d{10,15}$/.test(raw.phone) ? raw.phone : null;
+  return { name, email: email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null, cpf, foreignDocument: !cpf && raw.foreignDocument === true,
+    ...(phone ? { phone } : {}) };
 }
 
 /**

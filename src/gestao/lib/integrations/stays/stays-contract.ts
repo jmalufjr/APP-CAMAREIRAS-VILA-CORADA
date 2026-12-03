@@ -60,6 +60,8 @@ export type StaysClient = {
   cpf: string | null;
   /** O titular tem passaporte ou outro documento estrangeiro cadastrado (e nenhum CPF). */
   foreignDocument: boolean;
+  /** Primeiro telefone do cadastro que parece telefone (só os números, de 10 a 15); null = nenhum. Dado pessoal, como o CPF. */
+  phone?: string | null;
 };
 
 export type StaysPayment = {
@@ -349,6 +351,26 @@ export function staysClientDocuments(payload: Record<string, unknown>): Pick<Sta
   return { cpf, foreignDocument: !cpf && foreign };
 }
 
+/**
+ * Telefone do titular. O formato de phones[] na Stays não é documentado com precisão: cada item pode ser texto ou um
+ * objeto com o número em iso, number, phone ou value. Fica o primeiro valor com 10 a 15 números; nada aqui lança.
+ */
+export function staysClientPhone(payload: Record<string, unknown>): string | null {
+  const list = Array.isArray(payload.phones) ? payload.phones : [];
+  for (const entry of list) {
+    const candidates = typeof entry === "string" || typeof entry === "number" ? [entry]
+      : isRecord(entry) ? [entry.iso, entry.number, entry.phone, entry.value] : [];
+    for (const candidate of candidates) {
+      if (typeof candidate !== "string" && typeof candidate !== "number") continue;
+      const text = String(candidate).trim();
+      if (!/^[\d\s()+\-.]+$/.test(text)) continue;
+      const digits = onlyDigits(text);
+      if (digits.length >= 10 && digits.length <= 15) return digits;
+    }
+  }
+  return null;
+}
+
 export function parseStaysClient(payload: unknown): StaysClient {
   if (!isRecord(payload)) throw new StaysContractError();
   return {
@@ -357,6 +379,7 @@ export function parseStaysClient(payload: unknown): StaysClient {
     source: optionalString(payload, "clientSource"),
     createdAt: optionalString(payload, "creationDate"),
     ...staysClientDocuments(payload),
+    phone: staysClientPhone(payload),
   };
 }
 
