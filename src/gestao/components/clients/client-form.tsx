@@ -7,7 +7,7 @@ import { gestaoPath } from "@/gestao/lib/base-path";
 import { checkClientInput, type ClientRecord } from "@/gestao/lib/clients/clients";
 import { formatPhone } from "@/gestao/lib/integrations/fiscal/contact";
 import { formatTaxId } from "@/gestao/lib/integrations/fiscal/tax-id";
-import { saveClientRequest } from "./clients-client";
+import { addReservationGuestRequest, saveClientRequest } from "./clients-client";
 import styles from "./clients.module.css";
 
 type Values = { name: string; document: string; passport: string; phone: string; email: string };
@@ -21,7 +21,8 @@ const fromClient = (client: ClientRecord | null): Values => ({
  * e-mail, quando vêm, são conferidos aqui e de novo no servidor. Novo cliente com documento que já existe: avisa e
  * leva ao cadastro de antes, sem criar outro.
  */
-export function ClientForm({ client, readOnly = false, onCancel, onSaved, stacked = false }: { client: ClientRecord | null; readOnly?: boolean;
+export function ClientForm({ client, readOnly = false, onCancel, onSaved, stacked = false, reservation }: { client: ClientRecord | null; readOnly?: boolean;
+  /** Cliente novo para um lugar vazio desta reserva (reference) e o título do lugar ("Hóspede 3"). */ reservation?: { reference: string; title: string };
   /** No diálogo: botão "Cancelar". */ onCancel?: () => void; /** Depois de salvar uma correção (o diálogo fecha). */ onSaved?: () => void;
   /** Campos um embaixo do outro (coluna estreita). */ stacked?: boolean }) {
   const router = useRouter();
@@ -40,6 +41,14 @@ export function ClientForm({ client, readOnly = false, onCancel, onSaved, stacke
     const check = checkClientInput(values);
     if (!check.ok) { setFeedback({ field: check.field, message: check.message }); return; }
     setSaving(true); setFeedback(null); setDone(null);
+    if (!client && reservation) {
+      const added = await addReservationGuestRequest({ reference: reservation.reference, ...values });
+      setSaving(false);
+      if (!added.ok) { setFeedback({ field: added.field, message: added.message }); return; }
+      router.refresh();
+      onSaved?.();
+      return;
+    }
     const result = await saveClientRequest({ id: client?.id ?? null, revision: client?.revision ?? null, ...values });
     setSaving(false);
     if (!result.ok) { setFeedback({ field: result.field, message: result.message }); return; }
@@ -59,8 +68,10 @@ export function ClientForm({ client, readOnly = false, onCancel, onSaved, stacke
 
   return <form className={styles.card} onSubmit={event => void submit(event)} noValidate>
     <div className={styles.cardHead}><div>
-      <h2>{client ? "Dados do cadastro" : "Novo cliente"}</h2>
-      <p>{client ? "Corrigir aqui vale para as próximas notas. A Stays nunca troca o que foi corrigido." : "Só o nome é obrigatório. Com o CPF/CNPJ, as notas emitidas para ele entram neste cadastro."}</p>
+      <h2>{client ? "Dados do cadastro" : reservation ? reservation.title : "Novo cliente"}</h2>
+      <p>{client ? "Corrigir aqui vale para as próximas notas. A Stays nunca troca o que foi corrigido."
+        : reservation ? "Quem é esta pessoa da reserva. Só o nome é obrigatório; com o CPF, ela entra no mesmo cadastro das outras estadias."
+        : "Só o nome é obrigatório. Com o CPF/CNPJ, as notas emitidas para ele entram neste cadastro."}</p>
     </div></div>
     <div className={styles.form} data-layout={stacked ? "stack" : undefined}>
       {input("name", "Nome", { maxLength: 150, required: true })}
@@ -74,7 +85,7 @@ export function ClientForm({ client, readOnly = false, onCancel, onSaved, stacke
       ? <> <Link href={gestaoPath(`/clientes/${feedback.existingId}`)}>Abrir o cadastro</Link></> : null}</p> : null}
     {done ? <p className={styles.hint} role="status">{done}</p> : null}
     {readOnly ? <p className={styles.hint}>Seu acesso é somente leitura.</p> : <div className={styles.actions}>
-      <button type="submit" className={styles.button} disabled={saving}>{saving ? "Salvando…" : client ? "Salvar alterações" : "Cadastrar cliente"}</button>
+      <button type="submit" className={styles.button} disabled={saving}>{saving ? "Salvando…" : client ? "Salvar alterações" : reservation ? "Salvar na reserva" : "Cadastrar cliente"}</button>
       {onCancel ? <button type="button" className={styles.ghost} disabled={saving} onClick={onCancel}>Cancelar</button> : null}
     </div>}
   </form>;

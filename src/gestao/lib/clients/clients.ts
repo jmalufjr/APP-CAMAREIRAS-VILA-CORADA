@@ -263,12 +263,20 @@ export function clientsFromStaysReservation(detail: Pick<StaysReservationDetail,
       name: name.slice(0, CLIENT_NAME_MAX).trim(), cpf, passport, phone: validPhone(guest.phone), email: validEmail(guest.email), stays_key: key });
   }
   if (!people.length) return null;
-  return {
-    reservation: { external_id: detail.externalId, reference: detail.reference,
-      check_in: DATE.test(detail.checkInDate) ? detail.checkInDate : null,
-      check_out: DATE.test(detail.checkOutDate) && (!DATE.test(detail.checkInDate) || detail.checkOutDate >= detail.checkInDate) ? detail.checkOutDate : null },
-    people: people.slice(0, 60),
-  };
+  return { reservation: staysReservationPayload(detail), people: people.slice(0, 60) };
+}
+
+/** A reserva como a função gestao.sync_stays_clients espera (datas que não existem ou fora de ordem ficam null). */
+export function staysReservationPayload(detail: Pick<StaysReservationDetail, "externalId" | "reference" | "checkInDate" | "checkOutDate">): StaysReservationClients["reservation"] {
+  return { external_id: detail.externalId, reference: detail.reference,
+    check_in: DATE.test(detail.checkInDate) ? detail.checkInDate : null,
+    check_out: DATE.test(detail.checkOutDate) && (!DATE.test(detail.checkInDate) || detail.checkOutDate >= detail.checkInDate) ? detail.checkOutDate : null };
+}
+
+/** Quantas pessoas a reserva tem (um lugar para cada no cadastro): o total da Stays ou a soma por idade, o maior. */
+export function reservationGuestSlots(detail: { guestCount?: number | null; adults?: number | null; children?: number | null; infants?: number | null }): number {
+  const sum = (detail.adults ?? 0) + (detail.children ?? 0) + (detail.infants ?? 0);
+  return Math.min(Math.max(detail.guestCount ?? 0, sum, 0), 60);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CLIENT_DOCUMENT_INVALID, CLIENT_NAME_REQUIRED, CLIENT_PASSPORT_INVALID, checkClientInput, cleanPassport, clientDocumentLabel, clientInitials,
-  clientDigitsFilter, clientsFromStaysReservation, comparableName, isClientsSchemaMissing, isPlaceholderGuestName, nameDigest, parseClientSearch, sortClients,
+  clientDigitsFilter, clientsFromStaysReservation, comparableName, isClientsSchemaMissing, isPlaceholderGuestName, reservationGuestSlots, nameDigest, parseClientSearch, sortClients,
 } from "./clients";
 
 // Dados sintéticos: CPF 52998224725 e CNPJ 11222333000181 são números de exemplo (dígitos válidos, de ninguém).
@@ -172,5 +172,14 @@ describe("isPlaceholderGuestName", () => {
       expect(isPlaceholderGuestName(name), name).toBe(true);
     for (const name of ["Ana Teste", "Bruno Adulto", "Guest Smith", "Li", "Maria da Silva"])
       expect(isPlaceholderGuestName(name), name).toBe(false);
+  });
+});
+
+describe("reservationGuestSlots", () => {
+  it("um lugar por pessoa: o total da Stays ou a soma por idade, o maior", () => {
+    expect(reservationGuestSlots({ guestCount: 4, adults: 2, children: 1, infants: 0 })).toBe(4);
+    expect(reservationGuestSlots({ guestCount: 2, adults: 2, children: 1, infants: 1 })).toBe(4);
+    expect(reservationGuestSlots({ guestCount: 0, adults: null, children: null, infants: null })).toBe(0);
+    expect(reservationGuestSlots({ guestCount: 500 })).toBe(60);
   });
 });

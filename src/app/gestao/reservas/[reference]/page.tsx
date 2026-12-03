@@ -32,7 +32,7 @@ import { measureServerPage } from "@/gestao/lib/observability/performance-observ
 import { mapReservationReceivables } from "@/gestao/lib/integrations/stays/stays-receivables";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import { reservationClients, syncReservationClients } from "@/gestao/lib/clients/clients.server";
-import { isPlaceholderGuestName } from "@/gestao/lib/clients/clients";
+import { isPlaceholderGuestName, reservationGuestSlots } from "@/gestao/lib/clients/clients";
 import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { ReservationClients } from "@/gestao/components/clients/reservation-clients";
 import styles from "./reservation-detail.module.css";
@@ -212,7 +212,7 @@ export default async function ReservationDetailPage({ params }: { params: Promis
         <SectionHeading eyebrow="Estadia" title="Pessoas, acomodação e período" description="As informações operacionais mais usadas ficam reunidas antes dos controles financeiros."/>
         <div className="reservationOverviewGrid">
           <DetailCard className="reservationGuestCard" eyebrow="Hóspedes · acesso restrito" title="Quem está nesta reserva">
-            <ReservationClients clients={people.state === "ready" ? people.clients : null} readOnly={readOnly}
+            <ReservationClients reference={detail.reference} slots={reservationGuestSlots(detail)} clients={people.state === "ready" ? people.clients : null} readOnly={readOnly}
               fallback={{ titular: staysTitular, companions: companions.map((guest) => guest.name) }}/>
           </DetailCard>
           <DetailCard eyebrow="Acomodação e ocupação" title={listingName}><KeyValue items={[["Categoria", listing?.propertyType ?? "Não informada pela Stays"], ["Capacidade", listing ? `${listing.maxGuests} hóspede${listing.maxGuests === 1 ? "" : "s"}` : "Não informada pela Stays"], ["Ocupação", `${detail.adults ?? 0} adulto(s) · ${detail.children ?? 0} criança(s) · ${detail.infants ?? 0} bebê(s)`], ["Diária média", money(adrCents)]]}/></DetailCard>

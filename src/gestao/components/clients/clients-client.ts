@@ -83,6 +83,14 @@ export async function saveClientRequest(input: { id?: string | null; revision?: 
   return failure(answer, "Não foi possível salvar o cliente agora. Tente de novo.");
 }
 
+/** Preenche um lugar vazio da reserva com esta pessoa (a reserva é conferida no servidor, na Stays). */
+export async function addReservationGuestRequest(input: { reference: string; name: string; document: string; passport?: string; phone?: string; email?: string }): Promise<ClientsCall<{ id: string | null }>> {
+  const answer = await post("/api/clientes/reserva", input);
+  const body = answer?.body;
+  if (answer?.status === 200 && body?.ok === true) return { ok: true, value: { id: typeof body.id === "string" && UUID.test(body.id) ? body.id.toLowerCase() : null } };
+  return failure(answer, "Não foi possível cadastrar a pessoa nesta reserva agora. Tente de novo.");
+}
+
 /**
  * Depois da nota emitida: guarda no cadastro de quem é a nota. Melhor esforço (a nota já saiu de qualquer jeito). Quem
  * recebeu a nota o servidor lê da própria nota; clientId = o cliente escolhido (só vale se tiver o documento da nota).

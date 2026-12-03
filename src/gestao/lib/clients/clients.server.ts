@@ -1,7 +1,9 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import {
-  clientDigitsFilter, clientListItem, clientsFromStaysReservation, isClientsSchemaMissing, parseClientSearch, PLACEHOLDER_NAME_SQL, sortClients,
+  clientDigitsFilter, clientListItem, clientsFromStaysReservation, isClientsSchemaMissing, parseClientSearch, PLACEHOLDER_NAME_SQL, reservationGuestSlots, sortClients,
+  staysReservationPayload,
   type ClientContact, type ClientFields, type ClientListItem, type ClientNoteKind, type ClientRecord, type ClientRole, type ClientSource,
 } from "./clients";
 
@@ -209,6 +211,46 @@ export async function reservationClients(reference: string): Promise<Reservation
       .map(record => ({ ...record, role: roles.get(record.id) ?? "tomador" as ClientRole }))
       .sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
     return { state: "ready", clients };
+  } catch {
+    return { state: "unavailable" };
+  }
+}
+
+export type AddReservationGuestResult =
+  | { state: "added"; id: string | null } | { state: "full"; slots: number } | { state: "already" } | { state: "company" } | Unavailable;
+
+/**
+ * Preenche um lugar vazio da reserva (pessoa que a Stays não informou, ou mandou como "adult2"): cria o cliente e o
+ * liga à reserva, como titular se ela ainda não tem um, senão como acompanhante. CPF ou passaporte que já é de outro
+ * cadastro: liga esse cadastro (sem trocar o nome dele). Nunca passa do número de pessoas da reserva.
+ */
+export async function addReservationGuest(input: {
+  detail: Parameters<typeof staysReservationPayload>[0] & Parameters<typeof reservationGuestSlots>[0]; fields: ClientFields; actor: string;
+}): Promise<AddReservationGuestResult> {
+  const { detail, fields } = input;
+  if (fields.cnpj) return { state: "company" };
+  const current = await reservationClients(detail.reference);
+  if (current.state !== "ready") return current;
+  const people = current.clients.filter(client => client.role !== "tomador");
+  const slots = reservationGuestSlots(detail);
+  if (people.length >= slots) return { state: "full", slots };
+  if (people.some(client => (fields.cpf && client.cpf === fields.cpf) || (fields.passport && client.passport === fields.passport))) return { state: "already" };
+  const person = { role: people.some(client => client.role === "titular") ? "acompanhante" : "titular", name: fields.name,
+    cpf: fields.cpf, passport: fields.cpf ? null : fields.passport, phone: fields.phone, email: fields.email,
+    // Sem documento, uma chave nova: cada lugar preenchido é uma pessoa (dois "João" sem CPF não viram um só).
+    stays_key: fields.cpf || fields.passport ? null : `added:${randomUUID()}` };
+  try {
+    const { client, property } = await context();
+    const { error } = await client.rpc("sync_stays_clients", {
+      p_property: property, p_reservation: staysReservationPayload(detail), p_people: [person], p_actor: input.actor.slice(0, 120),
+    } as never);
+    if (error) {
+      if (!isClientsSchemaMissing(error)) logCode("sync_stays_clients (lugar da reserva)", error);
+      return unavailable(error);
+    }
+    const after = await reservationClients(detail.reference);
+    const added = after.state === "ready" ? after.clients.find(client => !people.some(before => before.id === client.id)) : undefined;
+    return { state: "added", id: added?.id ?? null };
   } catch {
     return { state: "unavailable" };
   }
