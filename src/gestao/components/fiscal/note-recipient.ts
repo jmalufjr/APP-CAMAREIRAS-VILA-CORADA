@@ -420,9 +420,9 @@ export const CPF_VALID_MESSAGE = "CPF válido.";
 /** Texto do botão que põe o nome do hóspede da reserva no campo. */
 export const guestNameButtonLabel = (name: string) => `Usar o nome do hóspede (${name})`;
 /** O cartãozinho com o resultado da consulta; null quando não há o que mostrar. kind = a nota que está sendo emitida. */
-export function lookupCardView(state: TaxIdLookupState, kind: IdentityNoteKind = "lodging"): LookupCardView | null {
+export function lookupCardView(state: TaxIdLookupState, kind: IdentityNoteKind = "lodging", guest?: NoteGuest | null): LookupCardView | null {
   if (state.status === "idle") return null;
-  const optional = !nameRequired(kind, state.digits.length === 14 ? "cnpj" : "cpf");
+  const optional = !nameRequired(kind, state.digits.length === 14 ? "cnpj" : "cpf", guest);
   const phrase = (message: string) => optional ? optionalNameMessage(message) : message;
   if (state.status === "loading") return { tone: "loading", title: null, lines: [], status: null, message: "Buscando os dados…", suggestion: null };
   if (state.status === "unavailable") return { tone: "muted", title: null, lines: [], status: null, message: phrase(state.message), suggestion: null };

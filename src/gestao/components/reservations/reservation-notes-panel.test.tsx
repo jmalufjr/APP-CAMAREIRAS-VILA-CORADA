@@ -60,7 +60,7 @@ const barButtons = (html: string) => [...actionBarOf(html).matchAll(/<button[^>]
 describe("cartão da nota de hospedagem", () => {
   it("pendente: mostra valor, quem recebe a nota e um único botão de emitir", () => {
     const html = lodgingCard(lodging());
-    for (const text of ["Nota de hospedagem (NFS-e)", "Pendente", "R$ 1.500,00", "Quem recebe a nota", "A definir ao emitir", "CPF ou CNPJ é opcional.", "Emitir nota", ISSUE_HINT])
+    for (const text of ["Nota de hospedagem (NFS-e)", "Pendente", "R$ 1.500,00", "Quem recebe a nota", "A definir ao emitir", "Nome e CPF ou CNPJ obrigatórios; telefone e e-mail, opcionais.", "Emitir nota", ISSUE_HINT])
       expect(html).toContain(text);
     expect(ISSUE_HINT).toBe("Você confere o valor e quem recebe antes de enviar.");
     expect(barButtons(html)).toEqual(["Emitir nota"]);

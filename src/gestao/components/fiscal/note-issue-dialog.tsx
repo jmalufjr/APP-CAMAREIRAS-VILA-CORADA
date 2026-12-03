@@ -80,12 +80,13 @@ export function NotReadyContent({ message, blocks }: { message: string; blocks: 
  * ou alerta). Com CPF não existe consulta de nome: o cartão diz "CPF válido." em tom neutro e o hóspede da reserva
  * aparece só no botão "Usar o nome do hóspede (...)", enquanto o campo não tiver esse nome.
  */
-export function LookupCard({ lookup, kind = "lodging", currentName = "", busy = false, onUseName }: {
+export function LookupCard({ lookup, kind = "lodging", currentName = "", busy = false, onUseName, guest }: {
   lookup: TaxIdLookupState; kind?: IdentityNoteKind;
+  /** Titular da reserva: numa nota de reserva o nome é obrigatório, e as frases da consulta pedem o nome. */ guest?: NoteGuest | null;
   /** O que está no campo "Nome na nota": com o nome sugerido já lá, o botão não aparece. */ currentName?: string;
   busy?: boolean; onUseName?: () => void;
 }) {
-  const view = lookupCardView(lookup, kind);
+  const view = lookupCardView(lookup, kind, guest);
   if (!view) return null;
   const suggestion = view.suggestion;
   const offer = !!suggestion && !!onUseName && currentName.trim() !== suggestion.name.slice(0, NAME_MAX[kind]).trim();
@@ -164,7 +165,7 @@ export function RecipientFields({ kind, identity, check, lookup = IDLE_LOOKUP, b
     {foreignSwitch}
     {showLookup ? <>
       {kind === "consumption" && reading.kind === "cnpj" ? <p className={styles.notice} role="note">{CONSUMPTION_CNPJ_NOTICE}</p> : null}
-      <LookupCard lookup={lookup} kind={kind} currentName={identity.name} busy={busy} onUseName={() => onIdentity(applySuggestedName(kind, identity, lookup))}/>
+      <LookupCard lookup={lookup} kind={kind} guest={guest} currentName={identity.name} busy={busy} onUseName={() => onIdentity(applySuggestedName(kind, identity, lookup))}/>
     </> : null}
     <div className={styles.field}>
       <label htmlFor={`${fieldId}-name`}>Nome na nota{nameRequired(kind, reading.kind, guest) ? null : <> <small>(opcional)</small></>}</label>

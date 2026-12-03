@@ -49,7 +49,7 @@ export const ISSUE_HINT = "Você confere o valor e quem recebe antes de enviar."
 /** Barra de ações de uma nota enviada e ainda sem resposta: a consulta está em destaque, logo acima. */
 const AWAITING_BAR_NOTE = "Aguardando a resposta da nota.";
 /** Quem recebe a nota, enquanto ela não foi emitida e ninguém foi informado. */
-const RECIPIENT_TO_CHOOSE = { value: "A definir ao emitir", note: "CPF ou CNPJ é opcional." };
+const RECIPIENT_TO_CHOOSE = { value: "A definir ao emitir", note: "Nome e CPF ou CNPJ obrigatórios; telefone e e-mail, opcionais." };
 
 /** Nota de verdade já emitida: em verde, para ninguém ficar em dúvida se ela vale. */
 function OfficialNote() {
