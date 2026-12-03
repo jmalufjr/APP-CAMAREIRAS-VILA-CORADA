@@ -276,6 +276,25 @@ export async function checkInvoice(reference: string, actor: string, invoiceId?:
   return {status:"issued" as const,checkedAt:new Date().toISOString()};
 }
 
+/**
+ * Quem recebeu uma nota de hospedagem EMITIDA, lido do conteúdo cifrado da própria nota: é o que liga a nota ao
+ * cadastro de clientes (nunca o que a tela mandou). O conteúdo não sai daqui além do destinatário; nada vai para log.
+ */
+export async function issuedInvoiceRecipient(id: string): Promise<{ state: "issued"; externalId: string; recipient: Recipient } | { state: "not_issued" } | { state: "unavailable" }> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return { state: "not_issued" };
+  try {
+    const { db, property } = await context();
+    const { data, error } = await db.from("reservation_invoices").select("id,property_id,reservation_external_id,status,sealed_payload")
+      .eq("property_id", property).eq("id", id.toLowerCase()).maybeSingle();
+    if (error) return { state: "unavailable" };
+    const row = data as Pick<InvoiceRow, "property_id" | "reservation_external_id" | "status" | "sealed_payload"> | null;
+    if (!row || row.status !== "issued") return { state: "not_issued" };
+    return { state: "issued", externalId: row.reservation_external_id, recipient: unseal(row).recipient };
+  } catch {
+    return { state: "unavailable" };
+  }
+}
+
 /** Read-only PDF access is independent of Stays availability and present-day prices. */
 export async function getInvoicePdfSource(id:string, identity:SessionIdentity, requestedNumber?:string) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) return null;

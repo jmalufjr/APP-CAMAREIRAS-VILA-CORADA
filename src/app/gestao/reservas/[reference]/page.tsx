@@ -30,6 +30,7 @@ import { listReservationCommissions } from "@/gestao/lib/finance/reservation-com
 import { measureServerPage } from "@/gestao/lib/observability/performance-observability.server";
 import { mapReservationReceivables } from "@/gestao/lib/integrations/stays/stays-receivables";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import { syncReservationClients } from "@/gestao/lib/clients/clients.server";
 import styles from "./reservation-detail.module.css";
 
 export const dynamic = "force-dynamic";
@@ -173,6 +174,8 @@ export default async function ReservationDetailPage({ params }: { params: Promis
     const receivables = mapReservationReceivables(detail, detail.payments, listings, result.syncedAt.slice(0, 10), primaryGuest);
     const completePaymentRead = detail.paymentsState === "available" && (detail.paymentsRejectedCount ?? 0) === 0 && receivables.conflictCount === 0;
     after(() => synchronizeStaysReservationTransactions(receivables.items, { reconcileStale: completePaymentRead }));
+    // Cadastro de clientes: titular e acompanhantes desta reserva (melhor esforço; banco sem o 07 só não grava).
+    after(() => syncReservationClients(detail));
     const [receivableStore, chargeStore, prices, commissionStore, noteStore] = await Promise.all([
       listReservationReceivables({ reservationExternalId: detail.externalId, pageSize: 100 }),
       listStayCharges(detail.externalId),

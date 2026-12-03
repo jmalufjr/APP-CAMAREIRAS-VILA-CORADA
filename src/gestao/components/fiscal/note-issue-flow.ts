@@ -20,6 +20,7 @@ import {
 } from "@/gestao/components/reservations/reservation-notes-model";
 import { AWAITING_PAYMENT_STATE, INCLUDED_IN_LODGING_STATE, TEST_NOTE_STATE, noteStateDescription } from "./note-state-display";
 import type { TaxIdLookup } from "./note-recipient";
+import type { ClientsTransport } from "./note-client";
 
 export type NoteIssueKind = "lodging" | "consumption";
 
@@ -29,6 +30,8 @@ export type IssueTransport = {
   post: (path: string, payload: unknown, fallback: string) => Promise<FiscalPostResult>;
   /** Consulta do CPF ou CNPJ digitado (opcional: sem ela, a pessoa só digita o nome). null = não deu para consultar. */
   lookup?: (digits: string, reference: string | null, signal: AbortSignal) => Promise<TaxIdLookup | null>;
+  /** Cadastro de clientes (opcional: sem ele, a confirmação não oferece cliente cadastrado e nada é vinculado). */
+  clients?: ClientsTransport;
 };
 
 export type IssueResult =

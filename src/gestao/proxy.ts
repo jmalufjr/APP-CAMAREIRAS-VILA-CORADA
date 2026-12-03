@@ -115,7 +115,9 @@ export async function gestaoProxy(request: NextRequest): Promise<NextResponse> {
       }
       return finish(NextResponse.redirect(new URL(gestaoPath(firstAccessiblePath(identity.pageAccess)), request.url), 303));
     }
-    if (identity.readOnly && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+    // Busca e leitura de um cliente vão por POST só para o CPF não ficar no endereço: valem também para quem só consulta.
+    const readOnlyPost = request.method === "POST" && (path === "/api/clientes/buscar" || path === "/api/clientes/escolher");
+    if (identity.readOnly && !readOnlyPost && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
       return finish(NextResponse.json({ error: "Acesso somente para consulta." }, { status: 403, headers: NO_STORE }));
     }
 

@@ -14,6 +14,8 @@ import {
   withCnpjRejectionHint, type ConsumptionIssuePlan, type IssueResult, type IssueTransport, type LodgingIssuePlan, type NoteIssueKind,
 } from "./note-issue-flow";
 import { IssueConfirmation, NoteBlockList, NoteFeedbackLine, NoteItemsTable, NoteLines } from "./note-pieces";
+import { activePickedClient, identityFromClient, issuedNoteDocumentId, noteLinkRequest, pickedFromClient, type PickedClient } from "./note-client";
+import { NoteClientPicker } from "./note-client-picker";
 import {
   CONSUMPTION_CNPJ_NOTICE, CONSUMPTION_PHONE_NOTE, NAME_CUT_MESSAGE, NAME_MAX, applyLookupToIdentity, applySuggestedName, caretAfterDigits,
   changeIdentityDocument, changeIdentityEmail, changeIdentityName, changeIdentityPhone, checkIdentity, createTaxIdLookupScheduler, digitsBeforeCaret, documentFieldMessage,
@@ -211,7 +213,8 @@ export function NoteAmountLines({ breakdown, amountCents }: { breakdown: Lodging
 }
 
 export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, includesConsumption = false, carriesConsumption = false, breakdown = null, identity, lookup = IDLE_LOOKUP,
-  busy, notice, error, onIdentity, guest, foreignGuest = false, onForeignGuest }: {
+  busy, notice, error, onIdentity, guest, foreignGuest = false, onForeignGuest, clientPicker = null }: {
+  /** "Cliente cadastrado": escolher ou cadastrar o cliente da nota (some com o switch "Só passaporte"). */ clientPicker?: ReactNode;
   /** Titular da reserva (Stays): a nota não sai sem identificação, salvo com o switch "Só passaporte". */ guest?: NoteGuest | null;
   foreignGuest?: boolean; onForeignGuest?: (on: boolean) => void;
   amountCents: number; consumptionOutsideCents: number | null;
@@ -227,6 +230,7 @@ export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, in
     <ChangeNotice message={notice}/>
     <IssueConfirmation amountCents={amountCents} target={check.target}/>
     <NoteAmountLines breakdown={breakdown} amountCents={amountCents}/>
+    {foreignGuest ? null : clientPicker}
     <RecipientFields kind="lodging" identity={identity} check={check} lookup={lookup} busy={busy} onIdentity={onIdentity} guest={guest}
       foreignGuest={foreignGuest} onForeignGuest={onForeignGuest}/>
     {lodgingContentSentences({ includesConsumption, carriesConsumption, consumptionOutsideCents }).map(sentence => <p key={sentence} className={styles.hint}>{sentence}</p>)}
@@ -235,7 +239,8 @@ export function LodgingConfirmContent({ amountCents, consumptionOutsideCents, in
   </>;
 }
 
-export function ConsumptionConfirmContent({ account, amountCents, test, nfceProduction = null, identity, lookup = IDLE_LOOKUP, busy, notice, error, onIdentity, payment = null, guest, foreignGuest = false, onForeignGuest }: {
+export function ConsumptionConfirmContent({ account, amountCents, test, nfceProduction = null, identity, lookup = IDLE_LOOKUP, busy, notice, error, onIdentity, payment = null, guest, foreignGuest = false, onForeignGuest, clientPicker = null }: {
+  /** "Cliente cadastrado": escolher ou cadastrar o cliente da nota (some com o switch "Só passaporte"). */ clientPicker?: ReactNode;
   /** Titular da reserva (Stays): a nota não sai sem identificação, salvo com o switch "Só passaporte". */ guest?: NoteGuest | null;
   foreignGuest?: boolean; onForeignGuest?: (on: boolean) => void;
   account: ConsumptionAccountPanel; amountCents: number; test: boolean;
@@ -253,6 +258,7 @@ export function ConsumptionConfirmContent({ account, amountCents, test, nfceProd
     <ChangeNotice message={notice}/>
     <IssueConfirmation amountCents={amountCents} target={check.target} test={test}/>
     <NoteLines lines={preview && preview.amountCents === amountCents ? consumptionAmountLines(preview) : []}/>
+    {foreignGuest ? null : clientPicker}
     <RecipientFields kind="consumption" identity={identity} check={check} lookup={lookup} busy={busy} onIdentity={onIdentity} guest={guest}
       foreignGuest={foreignGuest} onForeignGuest={onForeignGuest}/>
     {payment}
@@ -315,6 +321,10 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
   const [foreignChoice, setForeignChoice] = useState<boolean | null>(null);
   /** Última resposta da consulta do CPF ou CNPJ. */
   const [settledLookup, setSettledLookup] = useState<TaxIdLookupState>(IDLE_LOOKUP);
+  /** Cliente cadastrado escolhido (ou cadastrado) na confirmação; vale enquanto o CPF/CNPJ do campo for o dele. */
+  const [pickedClient, setPickedClient] = useState<PickedClient | null>(null);
+  /** Quem recebeu a nota no último pedido: depois da nota emitida, é vinculada a esse cliente no cadastro. */
+  const issuedFor = useRef<{ check: IdentityCheck; picked: PickedClient | null } | null>(null);
   /** Forma de pagamento escolhida, quando a conta não tem forma registrada. */
   const [paymentMethod, setPaymentMethod] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -378,6 +388,10 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
   const paymentChosen = !paymentOptions.length || paymentOptions.some(option => option.method === paymentMethod);
   const canConfirm = ready && check.ok && (kind === "lodging" ? lodgingAmount !== null : paymentChosen);
   const busy = phase === "sending";
+  const clientsTransport = transport.clients;
+  const clientPicker = clientsTransport ? <NoteClientPicker reference={reference} identity={identity} check={check} busy={busy} transport={clientsTransport}
+    picked={pickedClient} onRegistered={setPickedClient}
+    onPick={client => { setTypedIdentity(identityFromClient(kind, client)); setPickedClient(pickedFromClient(client)); }}/> : null;
 
   // A consulta do CPF ou CNPJ: espera a pessoa parar de digitar, cancela a anterior e nunca trava a emissão.
   const latestIdentity = useRef(identity);
@@ -408,6 +422,11 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
       return;
     }
     outcome.current = { ...outcome.current, feedback: step.feedback, issued: outcome.current.issued || step.issued };
+    // Nota emitida: guarda no cadastro de clientes de quem é (melhor esforço, nunca muda o resultado mostrado).
+    const clients = transport.clients;
+    const link = step.issued && clients ? noteLinkRequest({ reference, kind, documentId: issuedNoteDocumentId(kind, outcomeResult.data, account),
+      picked: issuedFor.current?.picked ?? null, check: issuedFor.current?.check ?? null }) : null;
+    if (clients && link) void clients.link(link).catch(() => undefined);
     setNotice(null); setSeenOverride(null); setError(null); setResult(step.feedback); setPhase("result");
   }
 
@@ -417,6 +436,7 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
     const recipient = kind === "lodging" ? parseRecipient({ document: check.document ?? "", name: check.name ?? "", email: check.email ?? "", phone: check.phone ?? "" }) : null;
     if (kind === "lodging" && !recipient) return;
     inFlight.current = true; setPhase("sending"); setError(null);
+    issuedFor.current = { check, picked: activePickedClient(identity, pickedClient) };
     // A partir daqui a situação das notas pode mudar, mesmo que a janela seja fechada antes da resposta.
     outcome.current = { ...outcome.current, changed: true };
     try {
@@ -456,11 +476,12 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
         {lodgingPlan?.ready && lodgingAmount !== null ? <LodgingConfirmContent amountCents={lodgingAmount} consumptionOutsideCents={lodgingPlan.consumptionOutsideCents}
           includesConsumption={lodgingPlan.includesConsumption} carriesConsumption={lodgingPlan.carriesConsumption} breakdown={lodgingPlan.breakdown}
           identity={identity} lookup={lookup} busy={busy} notice={notice} error={error} onIdentity={setTypedIdentity} guest={guest}
-          foreignGuest={foreignGuest} onForeignGuest={setForeignChoice}/> : null}
+          foreignGuest={foreignGuest} onForeignGuest={setForeignChoice} clientPicker={clientPicker}/> : null}
         {lodgingPlan && !lodgingPlan.ready ? <NotReadyContent message={lodgingPlan.message} blocks={lodgingPlan.blocks}/> : null}
         {consumptionPlan?.ready ? <ConsumptionConfirmContent account={consumptionPlan.account} amountCents={consumptionPlan.amountCents} test={consumptionPlan.test}
           nfceProduction={data?.consumption.nfceProduction}
           identity={identity} lookup={lookup} busy={busy} notice={notice} error={error} onIdentity={setTypedIdentity} guest={guest} foreignGuest={foreignGuest} onForeignGuest={setForeignChoice}
+          clientPicker={clientPicker}
           payment={<PaymentChoiceField options={paymentOptions} value={paymentMethod} busy={busy} onChange={setPaymentMethod}/>}/> : null}
         {consumptionPlan && !consumptionPlan.ready ? (consumptionPlan.choices.length
           ? <AccountChoiceContent message={consumptionPlan.message} choices={consumptionPlan.choices} onChoose={chosen => { setChosenAccount(chosen); setPaymentMethod(""); }}/>
@@ -472,7 +493,7 @@ export function NoteIssueDialog({ reference, kind, accountId, onDone, checkoutPa
       <button type="button" className={styles.secondary} onClick={close} disabled={busy}>{ready || busy ? "Voltar" : "Fechar"}</button>
       {phase !== "loading" && loadError ? <button type="button" className={styles.button} onClick={retryLoad}>Tentar de novo</button> : null}
       {phase === "result" && next.length ? <button type="button" className={styles.button}
-        onClick={() => { setChosenAccount(next.length === 1 ? next[0].accountId : null); setTypedIdentity(null); setPaymentMethod(""); setResult(null); setPhase("confirm"); }}>
+        onClick={() => { setChosenAccount(next.length === 1 ? next[0].accountId : null); setTypedIdentity(null); setPickedClient(null); setPaymentMethod(""); setResult(null); setPhase("confirm"); }}>
         Emitir a nota de outra conta</button> : null}
       {ready || busy ? <button type="button" className={styles.button} onClick={() => void confirm()} disabled={busy || !canConfirm} aria-busy={busy}>
         {confirmLabel}</button> : null}

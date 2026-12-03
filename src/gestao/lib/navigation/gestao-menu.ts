@@ -14,6 +14,7 @@ export const gestaoMenuItems: readonly GestaoMenuItem[] = [
   { href: "/gestao/reservas", label: "Reservas", section: "Hospedagem" },
   { href: "/gestao/reservas/mapa", label: "Mapa de reservas", section: "Hospedagem" },
   { href: "/gestao/recepcao", label: "Recepção", section: "Hospedagem" },
+  { href: "/gestao/clientes", label: "Clientes", section: "Hospedagem" },
   { href: "/gestao/consumo", label: "Consumo", section: "Hospedagem" },
   { href: "/gestao/lotes", label: "Lotes", section: "Hospedagem" },
   { href: "/gestao/financeiro/contas", label: "Contas", section: "Financeiro" },

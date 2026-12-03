@@ -71,6 +71,10 @@ export function pagesForPath(pathname: string): readonly AppPageKey[] {
   if (/^\/api\/reservations\/invoices\/[^/]+\/pdf$/.test(pathname)) return ["reservations","fiscal_documents"];
   if (pathname.startsWith("/api/reservations/")) return ["reservations"];
   if (pathname === "/lotes" || pathname.startsWith("/lotes/") || pathname === "/api/lotes" || pathname.startsWith("/api/lotes/")) return ["batches"];
+  // Vínculo da nota ao cliente: só quem emite notas.
+  if (pathname === "/api/clientes/notas") return ["fiscal_documents"];
+  // Clientes: quem vê reservas ou emite notas (a confirmação da nota busca e cadastra clientes).
+  if (pathname === "/clientes" || pathname.startsWith("/clientes/") || pathname === "/api/clientes" || pathname.startsWith("/api/clientes/")) return ["reservations", "fiscal_documents"];
   if (pathname === "/fiscal" || pathname.startsWith("/fiscal/") || pathname.startsWith("/api/fiscal/")) return ["fiscal_documents"];
   if (pathname.startsWith("/hospedagem/receita") || pathname.startsWith("/api/hospedagem/receita")) return ["lodging_revenue"];
   if (pathname.startsWith("/hospedagem/despesas")) return ["lodging_expenses"];

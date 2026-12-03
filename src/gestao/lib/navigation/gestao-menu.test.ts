@@ -20,6 +20,7 @@ describe("subitens de Gestão no menu do sistema principal", () => {
       "Hospedagem: Reservas -> /gestao/reservas",
       "Hospedagem: Mapa de reservas -> /gestao/reservas/mapa",
       "Hospedagem: Recepção -> /gestao/recepcao",
+      "Hospedagem: Clientes -> /gestao/clientes",
       "Hospedagem: Consumo -> /gestao/consumo",
       "Hospedagem: Lotes -> /gestao/lotes",
       "Financeiro: Contas -> /gestao/financeiro/contas",

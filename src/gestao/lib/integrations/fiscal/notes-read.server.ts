@@ -396,6 +396,37 @@ export async function listNfceConsumers(ids: readonly string[]): Promise<Map<str
   return consumers;
 }
 
+/**
+ * Quem recebeu uma nota de consumo EMITIDA em produção (CPF ou CNPJ inteiro, nome, e-mail e telefone), lido do
+ * conteúdo cifrado da própria nota, para o cadastro de clientes. consumer null = nota sem cliente identificado.
+ * O documento nunca vai para log nem sai daqui para a tela.
+ */
+export async function issuedNfceRecipient(id: string): Promise<
+  | { state: "issued"; externalId: string; reference: string; consumer: { document: string; name: string | null; email: string | null; phone: string | null } | null }
+  | { state: "not_issued" } | { state: "unavailable" }> {
+  if (!UUID.test(id)) return { state: "not_issued" };
+  try {
+    const { db, property } = await context();
+    const { data, error } = await db.from("nfce_documents")
+      .select("id,property_id,environment,status,account_id,request_id,reservation_external_id,reservation_reference,consumer_identified,sealed_payload")
+      .eq("property_id", property).eq("id", id.toLowerCase()).maybeSingle();
+    if (error) return { state: "unavailable" };
+    const row = data as (Pick<NfceDocumentRowWithPayload, "id" | "property_id" | "environment" | "account_id" | "request_id" | "sealed_payload">
+      & { status: string; reservation_external_id: string; reservation_reference: string; consumer_identified: boolean }) | null;
+    if (!row || row.property_id !== property || row.status !== "issued" || row.environment !== "production") return { state: "not_issued" };
+    if (!row.consumer_identified) return { state: "issued", externalId: row.reservation_external_id, reference: row.reservation_reference, consumer: null };
+    const consumer = unsealNfcePayload(row).consumer;
+    const cnpj = typeof consumer?.cnpj === "string" && /^\d{14}$/.test(consumer.cnpj) ? consumer.cnpj : null;
+    const cpf = typeof consumer?.cpf === "string" && /^\d{11}$/.test(consumer.cpf) ? consumer.cpf : null;
+    const document = cnpj ?? cpf;
+    const textOf = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : null;
+    return { state: "issued", externalId: row.reservation_external_id, reference: row.reservation_reference,
+      consumer: document ? { document, name: textOf(consumer?.name), email: textOf(consumer?.email), phone: textOf(consumer?.phone) } : null };
+  } catch {
+    return { state: "unavailable" };
+  }
+}
+
 /** Quantas notas de teste aceitas são abertas para ler a versão do QR Code. */
 const TEST_PROOF_CANDIDATES = 10;
 /**

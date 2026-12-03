@@ -517,3 +517,46 @@ SHA-256 (conteúdo do git):
 | `06-gestao-consumo-produtos-verificacao.sql` | `7fb6e19de7c6fc2fc1864a114df4ebde9ea0f82ba46df27af8a6e058bba737eb` |
 | `06-gestao-consumo-produtos-rollback.sql` | `36f29c67dcb032f87fb77dd693d677565a5f8280949e91576a6476b3cf0087b0` |
 | `tests/consumo-produtos.sql` | `02df091e41d99ee9286d9f5feda00690869f05797cf2e3fff930634ec4e9e759` |
+
+## Cadastro de clientes (07)
+
+`07-gestao-clientes.sql` cria o cadastro de clientes: `gestao.clients` (nome, CPF ou CNPJ, passaporte, telefone,
+e-mail), `gestao.client_history` (histórico imutável, por gatilho), `gestao.client_reservations` (titular, acompanhante
+ou quem recebeu a nota, por reserva) e `gestao.client_notes` (nota emitida para o cliente, imutável), com as funções
+`gestao.save_client`, `gestao.sync_stays_clients` e `gestao.link_client_note`. RLS ligado e nenhuma política;
+`service_role` só lê as tabelas e executa as 3 funções; nada para `PUBLIC`, `anon` e `authenticated`. Não altera tabela,
+função nem linha que já exista: as tabelas das notas e `stay_charges` só são lidas por `link_client_note`.
+
+Regras que o banco garante:
+
+- o mesmo CPF, CNPJ ou passaporte nunca vira dois clientes; editar pede a revisão lida (`CLIENT_CHANGED`);
+- a Stays só preenche campo vazio (nunca troca nome nem valor que alguém corrigiu);
+- uma nota só é vinculada a um cliente que tenha o CPF/CNPJ de quem recebeu a nota (o servidor lê esse documento do
+  conteúdo cifrado da própria nota; `CLIENT_DOCUMENT_MISMATCH`), e só com a referência da reserva da nota
+  (`NOTE_REFERENCE_UNKNOWN`). O vínculo não muda depois.
+
+**Ordem:** o código funciona antes do 07 (a tela de clientes avisa "aguardando atualização do banco" e a emissão de
+notas segue igual, sem gravar o vínculo). Pode aplicar antes ou depois de publicar; o 04 tem de estar aplicado.
+
+Como aplicar (conteúdo do git, fim de linha LF, como os outros):
+
+```
+git show HEAD:supabase/gestao/07-gestao-clientes.sql | <psql do banco> -v ON_ERROR_STOP=1 -f -
+git show HEAD:supabase/gestao/07-gestao-clientes-verificacao.sql | <psql do banco> -f -
+```
+
+No SQL Editor do Supabase: colar o arquivo inteiro e rodar; depois colar a verificação. As linhas da verificação têm de
+vir com `ok = true`, exceto as marcadas "(so registrar)", que só mostram um valor. Desfazer (só enquanto não houver
+cliente cadastrado): `07-gestao-clientes-rollback.sql`.
+
+Ensaiado em banco local descartável (imagem do Postgres do Supabase 17.6): 01+02, 04, 06, 07, verificação,
+`tests/clientes.sql` (todos os casos passaram, termina em `ROLLBACK`), rollback e reaplicação.
+
+SHA-256 (conteúdo do git):
+
+| Arquivo | SHA-256 |
+|---|---|
+| `07-gestao-clientes.sql` | `2a764d433a88e5b74618a92e5a43ab517ed75737d46daa5d8d9d25212a99c84a` |
+| `07-gestao-clientes-verificacao.sql` | `849236f18ffd11e561ba7f571c20b96bd1a081a22e5583a0db399aef4bb944c9` |
+| `07-gestao-clientes-rollback.sql` | `6681d8127fb50706a018b9402b50e8e5cf4e56a09ce3b92455badb587639c66c` |
+| `tests/clientes.sql` | `11c3d508acf5fe307795ccf504f48d8c48c86f178d3763999739b30f28ceb633` |

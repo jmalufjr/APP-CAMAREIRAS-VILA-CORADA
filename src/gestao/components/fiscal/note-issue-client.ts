@@ -9,6 +9,7 @@ import {
 } from "@/gestao/components/reservations/reservation-notes-model";
 import type { IssueTransport } from "./note-issue-flow";
 import { normalizeTaxIdLookup, type TaxIdLookup } from "./note-recipient";
+import { linkNoteRequest, pickClientRequest, saveClientRequest, searchClients } from "@/gestao/components/clients/clients-client";
 
 export const NOTES_LOAD_FAILED = "Não foi possível carregar as notas fiscais desta reserva agora.";
 
@@ -67,4 +68,5 @@ export async function lookupTaxId(digits: string, reference: string | null, sign
   }
 }
 
-export const browserIssueTransport: IssueTransport = { load: reference => loadReservationNotes(reference), post: postFiscal, lookup: lookupTaxId };
+export const browserIssueTransport: IssueTransport = { load: reference => loadReservationNotes(reference), post: postFiscal, lookup: lookupTaxId,
+  clients: { search: searchClients, pick: pickClientRequest, save: saveClientRequest, link: linkNoteRequest } };

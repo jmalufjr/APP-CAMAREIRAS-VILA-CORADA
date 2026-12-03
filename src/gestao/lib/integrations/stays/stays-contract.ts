@@ -46,6 +46,19 @@ export type StaysGuest = {
   phoneCountry: string | null;
   type: string | null;
   primary: boolean;
+  /**
+   * Dados do cadastro do hóspede na lista da reserva (guestsDetails.list), quando a Stays os traz: mesmo formato do
+   * cadastro do titular (documents[], phones[]). Opcionais: leituras antigas e reservas sem ficha não trazem. Dado
+   * pessoal: só vai para o cadastro de clientes da gestão; nunca entra em log nem em lista.
+   */
+  cpf?: string | null;
+  /** Número do passaporte (letras e números, até 20), quando há e não há CPF. */
+  passport?: string | null;
+  phone?: string | null;
+  /** Identificador do hóspede na Stays (_idclient ou _id do item da lista), quando vier. */
+  staysId?: string | null;
+  /** Cadastro de cliente da Stays do hóspede (_idclient), quando vier: é o mesmo id do titular quando é ele. */
+  staysClientId?: string | null;
 };
 
 export type StaysClient = {
@@ -62,6 +75,8 @@ export type StaysClient = {
   foreignDocument: boolean;
   /** Primeiro telefone do cadastro que parece telefone (só os números, de 10 a 15); null = nenhum. Dado pessoal, como o CPF. */
   phone?: string | null;
+  /** Número do passaporte do titular (letras e números, até 20), quando ele não tem CPF. Dado pessoal, como o CPF. */
+  passport?: string | null;
 };
 
 export type StaysPayment = {
@@ -396,6 +411,21 @@ export function staysClientPhone(payload: Record<string, unknown>): string | nul
   return null;
 }
 
+/**
+ * Número do passaporte do cadastro (documents: [{ type: "passport", numb }]): só letras e números, de 5 a 20, em
+ * maiúsculas. Serve para não duplicar o cliente estrangeiro sem CPF. Nada aqui lança: documento torto é ignorado.
+ */
+export function staysPassport(payload: Record<string, unknown>): string | null {
+  const list = Array.isArray(payload.documents) ? payload.documents.filter(isRecord) : [];
+  for (const document of list) {
+    if (typeof document.type !== "string" || document.type.trim().toLowerCase() !== "passport") continue;
+    const raw = typeof document.numb === "string" || typeof document.numb === "number" ? String(document.numb) : "";
+    const clean = raw.replace(/[\s.\-/]/g, "").toUpperCase();
+    if (/^[A-Z0-9]{5,20}$/.test(clean)) return clean;
+  }
+  return null;
+}
+
 export function parseStaysClient(payload: unknown): StaysClient {
   if (!isRecord(payload)) throw new StaysContractError();
   return {
@@ -405,6 +435,7 @@ export function parseStaysClient(payload: unknown): StaysClient {
     createdAt: optionalString(payload, "creationDate"),
     ...staysClientDocuments(payload),
     phone: staysClientPhone(payload),
+    passport: staysPassport(payload),
   };
 }
 
@@ -420,13 +451,26 @@ export function parseStaysGuests(payload: unknown): StaysGuest[] {
     if (!name) continue;
     const phones = Array.isArray(value.phones) ? value.phones : [];
     const firstPhone = phones.find(isRecord);
-    guests.push({
+    // Documentos e telefone do hóspede: a Stays pode trazer na ficha de cada hóspede o mesmo documents[]/phones[] do
+    // cadastro do titular (formato não documentado; sem eles, ficam nulos e o cliente é reconhecido pelo nome na reserva).
+    const { cpf } = staysClientDocuments(value);
+    const guest: StaysGuest = {
       name,
       email: optionalString(value, "email"),
       phoneCountry: firstPhone ? optionalString(firstPhone, "iso") : null,
       type: optionalString(value, "type"),
       primary: value.primary === true,
-    });
+    };
+    const passport = cpf ? null : staysPassport(value);
+    const phone = staysClientPhone(value);
+    const staysId = optionalString(value, "_idclient") ?? optionalString(value, "_id");
+    if (cpf) guest.cpf = cpf;
+    if (passport) guest.passport = passport;
+    if (phone) guest.phone = phone;
+    if (staysId) guest.staysId = staysId;
+    const staysClientId = optionalString(value, "_idclient");
+    if (staysClientId) guest.staysClientId = staysClientId;
+    guests.push(guest);
   }
   return guests;
 }
