@@ -45,6 +45,7 @@ import {
 } from "@/lib/extra-cleaning";
 import { revalidatePath } from "next/cache";
 import { regenerateWorkSchedule } from "@/lib/work-schedule/generate";
+import { syncWorkloadIndex } from "@/lib/workload-sync";
 
 // Existe algum lançamento de verdade (frigobar ou bar) numa conta? Usado
 // só pra decidir se uma conta órfã (ver abaixo) pode ser apagada sozinha
@@ -1037,7 +1038,7 @@ export async function syncStaysAll(options?: SyncOptions) {
   const denied = await requireRole(options?.force ? ["admin"] : ["admin", "gerente_operacional"]);
   if (denied) {
     const e = { error: denied.error };
-    return { planning: e, arrivalsDepartures: e, breakfastTables: e, channelStats: e, guestReviews: e, indicators: e, workSchedule: e };
+    return { planning: e, arrivalsDepartures: e, breakfastTables: e, channelStats: e, guestReviews: e, indicators: e, workSchedule: e, workload: e };
   }
   const planning = await syncStaysPlanning(options);
   const arrivalsDepartures = await syncStaysArrivalsDepartures(options);
@@ -1047,9 +1048,11 @@ export async function syncStaysAll(options?: SyncOptions) {
   const indicators = await syncStaysIndicators();
   // Escala de Trabalho: a Parcial preserva as edições do admin/gerente; a Total recalcula tudo de hoje em diante.
   const workSchedule = await regenerateWorkSchedule({ force: options?.force ?? false });
+  const workload = await syncWorkloadIndex();
+  revalidatePath("/dashboard");
   revalidatePath("/operacional/escala");
   revalidatePath("/escala");
-  return { planning, arrivalsDepartures, breakfastTables, channelStats, guestReviews, indicators, workSchedule };
+  return { planning, arrivalsDepartures, breakfastTables, channelStats, guestReviews, indicators, workSchedule, workload };
 }
 
 // Ticket médio de canais de venda (tela "Ticket médio de canais de venda"): busca na

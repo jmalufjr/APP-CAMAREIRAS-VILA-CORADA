@@ -161,6 +161,12 @@
   * {
     @apply border-border outline-ring/50;
   }
+  /* Rolagem horizontal no celular: um item de grade ou de linha (flex) que contém uma área rolável (tabela larga,
+     matriz de consumo, escala) não estica além da tela — sem isso, a grade cresce até a largura da tabela, o cartão
+     corta o excesso e nada rola. Fica na camada base: uma largura mínima posta de propósito num elemento continua valendo. */
+  :is(.grid, .inline-grid, .flex, .inline-flex) > :has(.overflow-x-auto, .overflow-auto, .overflow-x-scroll, [data-slot="table-container"]) {
+    min-width: 0;
+  }
   body {
     @apply bg-background text-foreground;
   }

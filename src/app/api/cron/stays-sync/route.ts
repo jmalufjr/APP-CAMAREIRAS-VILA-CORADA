@@ -10,6 +10,7 @@ import {
 import { createAdminClient } from "@/lib/supabase/admin";
 import { generateRecurringExpenses } from "@/lib/recurring";
 import { regenerateWorkSchedule } from "@/lib/work-schedule/generate";
+import { syncWorkloadIndex } from "@/lib/workload-sync";
 
 // Sincronização automática (Vercel Cron, ver vercel.json) do Planejamento
 // Diário, Chegadas & Saídas e Mesas do Café — as três, hoje+amanhã, na
@@ -47,5 +48,8 @@ export async function GET(request: NextRequest) {
   // Escala de Trabalho: mantém sempre as próximas 4 semanas (sem mexer nas edições do admin/gerente).
   const workSchedule = await regenerateWorkSchedule();
 
-  return NextResponse.json({ planning, arrivalsDepartures, breakfastTables, channelStats, guestReviews, indicators, recurring, workSchedule });
+  // Índice de carga de trabalho das camareiras (Resumo executivo).
+  const workload = await syncWorkloadIndex();
+
+  return NextResponse.json({ planning, arrivalsDepartures, breakfastTables, channelStats, guestReviews, indicators, recurring, workSchedule, workload });
 }
