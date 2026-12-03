@@ -23,6 +23,8 @@ export async function syncAutomaticOtaBatches() {
   const propertyResult = await client.from("properties").select("id").eq("name", "Vila Corada").single();
   if (propertyResult.error || !propertyResult.data?.id) return { state: "unavailable" as const };
   const property = propertyResult.data.id as string;
+  const removal = await removeCancelledFromOpenBatches(client, property, source.reservations);
+  if (removal.state !== "ready") return { state: "unavailable" as const };
   const reservations = source.reservations.filter(r => r.currency === "BRL" && ["reserved", "booked", "contract"].includes(r.status)
     && Object.hasOwn(otaChannels, canonicalChannel(r.originName ?? "")));
   const [pricing, commissions] = await Promise.all([
@@ -103,5 +105,46 @@ export async function syncAutomaticOtaBatches() {
     }
     if (!complete) return { state: "unavailable" as const };
   }
-  return { state: "ready" as const, added, batchesTouched, reviewCount };
+  return { state: "ready" as const, added, batchesTouched, reviewCount, removed: removal.removed };
+}
+
+// Cliente já apontado para o schema gestao (o mesmo criado em syncAutomaticOtaBatches).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type BatchClient = import("@supabase/supabase-js").SupabaseClient<any, "public", "gestao", any, any>;
+type OpenBatchRow = { id: string; version: number; title: string; channel: string; expected_date: string | null;
+  items: { charge_id: string; source_cents: number; commission_cents: number; commission_confirmed: boolean; active: boolean;
+    charge: { reservation_external_id: string; reservation_reference: string | null } | null }[] };
+
+/**
+ * Reserva cancelada na Stays e sem nenhum pagamento registrado (a OTA não vai repassar nada) sai dos lotes abertos,
+ * para o valor do lote bater com o repasse. Cancelada COM pagamento (multa de cancelamento, tarifa não reembolsável)
+ * continua no lote: a OTA repassa. Lote recebido ou cancelado nunca é tocado. A retirada fica no histórico do lote e,
+ * como o robô não recoloca reserva que já passou por um lote, ela não volta sozinha.
+ */
+export async function removeCancelledFromOpenBatches(client: BatchClient, property: string,
+  reservations: readonly { externalId: string; status: string; paidCents: number }[]): Promise<{ state: "ready"; removed: number } | { state: "unavailable" }> {
+  const cancelled = new Set(reservations.filter(r => r.status === "canceled" && r.paidCents === 0).map(r => r.externalId));
+  if (!cancelled.size) return { state: "ready", removed: 0 };
+  const page = await client.from("ota_settlement_batches")
+    .select("id,version,title,channel,expected_date,items:ota_settlement_items(charge_id,source_cents,commission_cents,commission_confirmed,active,charge:stay_charges(reservation_external_id,reservation_reference))")
+    .eq("property_id", property).eq("status", "open").range(0, 499);
+  if (page.error) return { state: "unavailable" };
+  let removed = 0;
+  for (const batch of (page.data ?? []) as unknown as OpenBatchRow[]) {
+    const active = (batch.items ?? []).filter(item => item.active);
+    const leaving = active.filter(item => item.charge && cancelled.has(item.charge.reservation_external_id));
+    if (!leaving.length) continue;
+    const staying = active.filter(item => !leaving.includes(item));
+    const references = leaving.map(item => item.charge?.reservation_reference ?? item.charge?.reservation_external_id).join(", ");
+    const response = await client.rpc("mutate_ota_batch_reviewed", {
+      target_property: property, target_batch: batch.id, expected_version: batch.version, request_key: randomUUID(), action_name: "save",
+      actor_name: "Sistema Vila Corada", reason_text: `Reserva cancelada na Stays, sem pagamento: ${references}`.slice(0, 300),
+      payload: { client_input: { automatic: "cancelled-reservations", removed: leaving.map(item => item.charge_id) }, title: batch.title, channel: batch.channel,
+        expected_date: batch.expected_date, items: staying.map(item => ({ charge_id: item.charge_id, source_cents: Number(item.source_cents),
+          commission_cents: Number(item.commission_cents), commission_confirmed: item.commission_confirmed })) },
+    });
+    if (response.error) return { state: "unavailable" };
+    removed += leaving.length;
+  }
+  return { state: "ready", removed };
 }

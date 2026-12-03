@@ -10,6 +10,8 @@ vi.mock("./reservation-commission.server", () => ({ listReservationCommissions: 
 import { parseStaysReservations } from "@/gestao/lib/integrations/stays/stays-contract";
 import { syncAutomaticOtaBatches } from "./auto-ota-batches.server";
 
+import { removeCancelledFromOpenBatches } from "./auto-ota-batches.server";
+
 const reservation = parseStaysReservations([{ _id: "synthetic-booking", id: "QA", _idlisting: "room", type: "booked",
   checkInDate: "2026-10-27", checkOutDate: "2026-10-31", guests: 1, partner: { name: "Booking.com" },
   price: { currency: "BRL", _f_total: 100, hostingDetails: { _f_total: 100 }, extrasDetails: { _f_total: 0 } },
@@ -41,7 +43,7 @@ describe("agrupamento automático OTA", () => {
   });
 
   it("inclui a hospedagem no mês do checkout sem confirmar comissão ausente", async () => {
-    expect(await syncAutomaticOtaBatches()).toEqual({ state: "ready", added: 1, batchesTouched: 1, reviewCount: 0 });
+    expect(await syncAutomaticOtaBatches()).toEqual({ state: "ready", added: 1, batchesTouched: 1, reviewCount: 0, removed: 0 });
     const call = mock.rpc.mock.calls.find(([name]) => name === "append_automatic_ota_batch")![1];
     expect(call).toMatchObject({ target_key: "booking:2026-10:1", target_date: "2026-11-06",
       candidate_items: [{ source_cents: 10000, commission_cents: 0, commission_confirmed: false }] });
@@ -49,7 +51,45 @@ describe("agrupamento automático OTA", () => {
 
   it("respeita uma reserva já colocada ou retirada manualmente de um lote", async () => {
     mock.history = [{ charge: { reservation_external_id: reservation.externalId } }];
-    expect(await syncAutomaticOtaBatches()).toEqual({ state: "ready", added: 0, batchesTouched: 0, reviewCount: 0 });
+    expect(await syncAutomaticOtaBatches()).toEqual({ state: "ready", added: 0, batchesTouched: 0, reviewCount: 0, removed: 0 });
     expect(mock.rpc).not.toHaveBeenCalled();
+  });
+});
+
+describe("reserva cancelada sai do lote aberto", () => {
+  const batch = (items: unknown[]) => ({ id: "b1", version: 7, title: "Booking · check-outs 2026-11", channel: "booking", expected_date: "2026-12-04", items });
+  const item = (charge: string, ext: string, ref: string, active = true) => ({ charge_id: charge, source_cents: 10000, commission_cents: 1800,
+    commission_confirmed: true, active, charge: { reservation_external_id: ext, reservation_reference: ref } });
+  const fakeClient = (rows: unknown[]) => {
+    const rpc = vi.fn(async () => ({ data: "b1", error: null }));
+    const chain = { select: () => chain, eq: () => chain, range: async () => ({ data: rows, error: null }) };
+    return { client: { from: () => chain, rpc } as never, rpc };
+  };
+
+  it("tira só a cancelada sem pagamento e mantém as outras com os mesmos valores", async () => {
+    const { client, rpc } = fakeClient([batch([item("c1", "r1", "QA01"), item("c2", "r2", "QA02"), item("c3", "r3", "QA03", false)])]);
+    const result = await removeCancelledFromOpenBatches(client, "property", [
+      { externalId: "r1", status: "canceled", paidCents: 0 }, { externalId: "r2", status: "booked", paidCents: 0 }]);
+    expect(result).toEqual({ state: "ready", removed: 1 });
+    const [name, args] = rpc.mock.calls[0] as unknown as [string, { payload: unknown } & Record<string, unknown>];
+    expect(name).toBe("mutate_ota_batch_reviewed");
+    expect(args).toMatchObject({ target_batch: "b1", expected_version: 7, action_name: "save", actor_name: "Sistema Vila Corada",
+      reason_text: "Reserva cancelada na Stays, sem pagamento: QA01" });
+    expect(args.payload).toMatchObject({ title: "Booking · check-outs 2026-11", channel: "booking", expected_date: "2026-12-04",
+      items: [{ charge_id: "c2", source_cents: 10000, commission_cents: 1800, commission_confirmed: true }] });
+  });
+
+  it("cancelada com pagamento (multa, não reembolsável) continua no lote", async () => {
+    const { client, rpc } = fakeClient([batch([item("c1", "r1", "QA01")])]);
+    expect(await removeCancelledFromOpenBatches(client, "property", [{ externalId: "r1", status: "canceled", paidCents: 5000 }]))
+      .toEqual({ state: "ready", removed: 0 });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("sem cancelada não consulta nem grava nada", async () => {
+    const { client, rpc } = fakeClient([]);
+    expect(await removeCancelledFromOpenBatches(client, "property", [{ externalId: "r2", status: "booked", paidCents: 0 }]))
+      .toEqual({ state: "ready", removed: 0 });
+    expect(rpc).not.toHaveBeenCalled();
   });
 });
