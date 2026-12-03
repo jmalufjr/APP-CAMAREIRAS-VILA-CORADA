@@ -93,7 +93,7 @@ describe("PDF do DANFE NFC-e", () => {
     expect(lines).toContain(groups.slice(6).join(" "));
     expect(lines.join("").replace(/\s/g, "")).toContain(accessKey);
     for (const expected of ["Pousada Sintética", "EMPRESA SINTETICA DE HOSPEDAGEM LTDA", "CNPJ 11.222.333/0001-81 · IE 200000001", "DANFE NFC-e", "Documento Auxiliar da Nota Fiscal de Consumidor Eletrônica",
-      "001 Água mineral sem gás 500 ml", "MB-AGUA · 2 UN x 5,00", "10,00", "PB-CAIPIRINHA · 3 COPO x 28,90", "86,70", "Qtde. total de itens", "3", "Valor total R$", "VALOR A PAGAR R$", "161,70",
+      "001 Água mineral sem gás 500 ml", "2 UN x 5,00", "Cód. MB-AGUA", "10,00", "3 COPO x 28,90", "Cód. PB-CAIPIRINHA", "86,70", "QTDE · UN x VL. UNIT. R$", "Qtde. total de itens", "3", "Valor total R$", "VALOR A PAGAR R$", "161,70",
       "PIX", "Consulte pela Chave de Acesso em", URL_CHAVE, "CONSUMIDOR - CPF 111.444.777-35", "NFC-e nº 000000007 · Série 001", "Emissão 29/11/2026 12:00:00",
       "Protocolo de autorização 324260000000123", "Data de autorização 29/11/2026 12:00:04"]) {
       expect(lines, expected).toContain(expected);
@@ -132,6 +132,12 @@ describe("PDF do DANFE NFC-e", () => {
     const { nfeProc } = authorizedProc({ environment: "production", items, payments: [{ tPag: "01", amountCents: 7687 }, { tPag: "04", amountCents: 10000 }], additionalInfo: "Reserva AB12C - suíte 04" });
     const lines = await pdfLines(await renderDanfeNfcePdf(nfeProc));
     for (const expected of ["Taxa de serviço 10% (bar) R$", "15,17", "176,87", "Dinheiro", "76,87", "Cartão de débito", "100,00", "Reserva AB12C - suíte 04"]) expect(lines, expected).toContain(expected);
+  });
+
+  it("código longo do produto não quebra a linha de quantidade, unidade e preço unitário", async () => {
+    const items = [{ ...waterItem, code: "FRG-0FDC7217080746B6B316FBB5892F0347" }, { ...drinkItem, code: "BAR-9A1B2C3D4E5F60718293A4B5C6D7E8F9" }];
+    const lines = await pdfLines(await renderDanfeNfcePdf(authorizedProc({ environment: "production", items, payments: [{ tPag: "17", amountCents: 9670 }] }).nfeProc));
+    for (const expected of ["2 UN x 5,00", "3 COPO x 28,90", "Cód. FRG-0FDC7217080746B6B316FBB5892F0347", "Cód. BAR-9A1B2C3D4E5F60718293A4B5C6D7E8F9"]) expect(lines, expected).toContain(expected);
   });
 
   it("cresce com a quantidade de itens e continua em uma página", async () => {

@@ -227,11 +227,14 @@ async function render(data: DanfeNfceData): Promise<Uint8Array> {
   // III. Itens
   roll.rule();
   roll.text("ITEM · DESCRIÇÃO", { font: bold, size: 6.3, color: GRAY });
-  roll.pair("CÓDIGO · QTDE · UN x VL. UNIT. R$", "VL. TOTAL R$", { font: bold, size: 6.3, color: GRAY });
+  roll.pair("QTDE · UN x VL. UNIT. R$", "VL. TOTAL R$", { font: bold, size: 6.3, color: GRAY });
   roll.space(2);
   for (const item of data.items) {
     roll.text(`${String(item.lineNumber).padStart(3, "0")}  ${item.description}`, { font: bold, size: 7.6, maxLines: 4 });
-    roll.pair(`${item.code} · ${quantityText(item.quantity)} ${item.unit} x ${money(item.unitPriceCents)}`, money(item.totalCents), { font: normal, size: 7.2, color: GRAY, maxLines: 3 }, { font: normal, size: 7.6 });
+    // Mesmo desenho para todo item: quantidade, unidade e preço unitário numa linha só, total à direita;
+    // o código do produto (às vezes longo) vai numa linha própria, para nunca quebrar a linha de valores.
+    roll.pair(`${quantityText(item.quantity)} ${item.unit.trim().toUpperCase()} x ${money(item.unitPriceCents)}`, money(item.totalCents), { font: normal, size: 7.4 }, { font: bold, size: 7.6 });
+    roll.text(`Cód. ${item.code}`, { font: normal, size: 6.2, color: GRAY, maxLines: 1 });
     roll.space(2.2);
   }
 
