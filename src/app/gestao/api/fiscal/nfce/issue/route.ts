@@ -31,6 +31,7 @@ export async function POST(request: NextRequest) {
     if (body[field] !== undefined && body[field] !== null && typeof body[field] !== "string") return invalid();
   }
   if (body.accountVersion !== undefined && typeof body.accountVersion !== "number") return invalid();
+  if (body.foreignGuest !== undefined && typeof body.foreignGuest !== "boolean") return invalid();
   if (body.itemsHash !== undefined && typeof body.itemsHash !== "string") return invalid();
   if (body.expectedItemsHash !== undefined && typeof body.expectedItemsHash !== "string") return invalid();
   if (body.expectedAmountCents !== undefined && typeof body.expectedAmountCents !== "number") return invalid();
@@ -38,7 +39,7 @@ export async function POST(request: NextRequest) {
   try {
     const result = await issueNfce({
       accountId: body.accountId, requestId: body.requestId, consumerCpf: (body.consumerCpf as string | null | undefined) ?? null, actor: access.identity.username,
-      requireConfirmation: true, ...issueOptions,
+      requireConfirmation: true, ...issueOptions, requireConsumer: true, foreignGuest: body.foreignGuest === true,
       ...(typeof body.consumerDocument === "string" ? { consumerDocument: body.consumerDocument } : {}),
       ...(typeof body.consumerName === "string" ? { consumerName: body.consumerName } : {}),
       ...(body.accountVersion !== undefined ? { expectedAccountVersion: body.accountVersion } : {}),

@@ -47,9 +47,11 @@ export async function issueLodgingNote(transport: IssueTransport, input: {
   reference: string; recipient: Recipient;
   /** Valor que a pessoa viu na confirmação. */ seenAmountCents: number;
   /** Revisão da nota quando a confirmação foi aberta. */ revision: number;
+  /** Switch "Só passaporte" ligado: a nota pode sair sem identificação (sem ele, o servidor recusa). */ foreignGuest?: boolean;
 }): Promise<IssueResult> {
   const { reference, recipient, seenAmountCents } = input;
-  const prepared = await transport.post(ISSUANCE, { action: "prepare", reference, revision: input.revision, recipient, expectedAmountCents: seenAmountCents },
+  const prepared = await transport.post(ISSUANCE, { action: "prepare", reference, revision: input.revision, recipient, expectedAmountCents: seenAmountCents,
+    ...(input.foreignGuest && !recipient.document ? { foreignGuest: true } : {}) },
     "Não foi possível preparar a nota. Nada foi enviado.");
   if (!prepared.ok) {
     const data = await safeLoad(transport, reference);
@@ -106,10 +108,12 @@ export async function issueConsumptionNote(transport: IssueTransport, input: {
   /** O que a pessoa viu na confirmação. */ seen: { amountCents: number; itemsHash: string; accountVersion: number | null };
   /** Forma de pagamento escolhida na confirmação (conta paga sem forma registrada, ou consumo lançado à mão). */ paymentMethod?: string | null;
   /** "manual" = a nota é de um consumo lançado à mão (accountId é a cobrança da reserva). */ source?: "account" | "manual";
+  /** Switch "Só passaporte" ligado: a nota pode sair sem identificação (sem ele, o servidor recusa). */ foreignGuest?: boolean;
 }): Promise<IssueResult & { /** O servidor respondeu a este pedido (o identificador do pedido não deve ser reaproveitado). */ answered: boolean }> {
   const { reference, accountId, seen } = input;
   const result = await transport.post(NFCE_ISSUE, {
     accountId, requestId: input.requestId, ...consumerPayload(input.consumerDocument ?? input.consumerCpf, input.consumerName),
+    ...(input.foreignGuest ? { foreignGuest: true } : {}),
     ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
     ...(input.source === "manual" ? { source: "manual" } : {}),
     // Os dois nomes: a rota lê accountVersion/itemsHash; expectedAmountCents/expectedItemsHash são os da regra do valor confirmado.

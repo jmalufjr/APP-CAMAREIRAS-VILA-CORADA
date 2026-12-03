@@ -4,7 +4,8 @@ import { reservationGuest } from "@/gestao/components/reservations/reservation-n
 import { staysClientDocuments } from "@/gestao/lib/integrations/stays/stays-contract";
 import { guestForNote } from "@/gestao/lib/integrations/fiscal/nfce-reservation-notes.server";
 import {
-  EMPTY_IDENTITY, GUEST_IDENTITY_REQUIRED, UNIDENTIFIED_HELP, checkIdentity, documentFieldMessage, guestDocumentHelp, identityFromGuest, readTaxId,
+  EMPTY_IDENTITY, GUEST_IDENTITY_REQUIRED, UNIDENTIFIED_HELP, UNIDENTIFIED_TARGET, checkIdentity, documentFieldMessage, foreignGuestByDefault,
+  guestDocumentHelp, identityFromGuest, readTaxId,
 } from "./note-recipient";
 
 // Decisão de 02/12/2026: as notas saem com os dados do beneficiário (o titular da reserva). CPF sintético.
@@ -72,11 +73,43 @@ describe("o titular não pode pedir nota sem identificação", () => {
   it("pode trocar pelo CPF ou CNPJ de quem paga", () => {
     expect(checkIdentity("lodging", { document: "11.222.333/0001-81", name: "Empresa Sintética Ltda", email: "" }, null, guest)).toMatchObject({ ok: true, kind: "cnpj" });
   });
-  it("sem CPF na Stays, em branco continua saindo sem identificação, com o aviso para pedir o CPF", () => {
+  it("sem CPF na Stays (ou sem ler a Stays), em branco também não emite: o campo pede o CPF, sem vermelho", () => {
     const noCpf = { ...guest, cpf: null };
-    expect(checkIdentity("lodging", EMPTY_IDENTITY, null, noCpf)).toMatchObject({ ok: true, document: null });
+    for (const who of [noCpf, null]) {
+      const check = checkIdentity("lodging", EMPTY_IDENTITY, null, who);
+      expect(check).toMatchObject({ ok: false, field: "document" });
+      const field = documentFieldMessage(readTaxId(""), check, false, who);
+      expect(field.error).toBeNull();
+      expect(field.help).toBe(guestDocumentHelp(who));
+    }
     expect(guestDocumentHelp(noCpf)).toContain("Peça o CPF");
-    expect(guestDocumentHelp({ ...noCpf, foreignDocument: true })).toContain("estrangeiro");
-    expect(guestDocumentHelp(null)).toBe(UNIDENTIFIED_HELP);
+    expect(guestDocumentHelp(null)).toContain("Informe o CPF ou CNPJ");
+    // fora de uma reserva (sem titular informado), a regra antiga continua
+    expect(checkIdentity("lodging", EMPTY_IDENTITY)).toMatchObject({ ok: true, document: null });
+    expect(guestDocumentHelp(undefined)).toBe(UNIDENTIFIED_HELP);
+  });
+  it("CPF digitado à mão vale como o da Stays", () => {
+    expect(checkIdentity("lodging", { document: "529.982.247-25", name: "Hóspede Sintético", email: "" }, null, { ...guest, cpf: null }))
+      .toMatchObject({ ok: true, document: CPF });
+  });
+});
+
+describe("switch \"Só passaporte\" (estrangeiro sem CPF, até a contabilidade decidir)", () => {
+  const passport = { ...guest, cpf: null, foreignDocument: true };
+  it("abre ligado quando a Stays só tem passaporte; com CPF, desligado", () => {
+    expect(foreignGuestByDefault(passport)).toBe(true);
+    expect(foreignGuestByDefault({ ...passport, cpf: CPF })).toBe(false);
+    expect(foreignGuestByDefault({ ...guest, cpf: null })).toBe(false);
+    expect(foreignGuestByDefault(null)).toBe(false);
+  });
+  it("ligado, a nota sai sem dados nas duas notas, mesmo com algo digitado no campo", () => {
+    for (const kind of ["lodging", "consumption"] as const) {
+      expect(checkIdentity(kind, EMPTY_IDENTITY, null, passport, true)).toEqual({ ok: true, document: null, kind: null, name: null, email: null, target: UNIDENTIFIED_TARGET });
+      expect(checkIdentity(kind, { document: "529.98", name: "", email: "" }, null, passport, true)).toMatchObject({ ok: true, document: null });
+    }
+  });
+  it("desligado, o estrangeiro precisa de CPF ou CNPJ como qualquer hóspede", () => {
+    expect(checkIdentity("lodging", EMPTY_IDENTITY, null, passport, false)).toMatchObject({ ok: false, field: "document" });
+    expect(guestDocumentHelp(passport)).toContain("Só passaporte");
   });
 });

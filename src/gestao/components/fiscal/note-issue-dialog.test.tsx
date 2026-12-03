@@ -418,3 +418,28 @@ describe("forma de pagamento na confirmação da nota de consumo", () => {
     expect(consumptionConfirm()).not.toContain("CAMPO-DA-FORMA-DE-PAGAMENTO");
   });
 });
+
+describe("switch \"Só passaporte\" na confirmação", () => {
+  const guest = { name: "Guest Synthetic", email: null, cpf: null, foreignDocument: true };
+  const render = (foreignGuest: boolean) => plain(renderToStaticMarkup(<RecipientFields kind="lodging" identity={EMPTY_IDENTITY}
+    check={checkIdentity("lodging", EMPTY_IDENTITY, null, guest, foreignGuest)} busy={false} onIdentity={nothing} guest={guest}
+    foreignGuest={foreignGuest} onForeignGuest={nothing}/>));
+  it("desligado: o campo de CPF ou CNPJ aparece, sem \"(opcional)\", com o switch abaixo", () => {
+    const html = render(false);
+    expect(html).toContain("CPF ou CNPJ na nota");
+    expect(html).not.toContain("(opcional)");
+    expect(html).toContain('role="switch"');
+    expect(html).not.toContain("checked");
+  });
+  it("ligado: some o campo e fica o aviso de que a nota sai sem dados", () => {
+    const html = render(true);
+    expect(html).not.toContain("CPF ou CNPJ na nota");
+    expect(html).toContain("checked");
+    expect(html).toContain("A nota sai sem os dados do hóspede");
+  });
+  it("sem onForeignGuest (fora de uma reserva) o switch não aparece", () => {
+    const html = plain(renderToStaticMarkup(<RecipientFields kind="lodging" identity={EMPTY_IDENTITY} check={checkIdentity("lodging", EMPTY_IDENTITY)} busy={false} onIdentity={nothing}/>));
+    expect(html).not.toContain('role="switch"');
+    expect(html).toContain("(opcional)");
+  });
+});

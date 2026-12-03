@@ -181,13 +181,16 @@ export class InvoiceAmountChangedError extends Error {
  * expectedAmountCents é o valor que a pessoa viu na confirmação. Se o valor recalculado agora for outro, nada é
  * gravado e o erro leva o valor novo, para a tela pedir a confirmação de novo.
  */
-export async function prepareInvoice(reference: string, recipient: Recipient, expectedRevision: number, actor: string, expectedAmountCents?: number) {
+export async function prepareInvoice(reference: string, recipient: Recipient, expectedRevision: number, actor: string, expectedAmountCents?: number,
+  /** requireRecipient (é o que a rota usa): sem CPF/CNPJ a nota não sai, salvo com foreignGuest (switch "Só passaporte"). */
+  options: { requireRecipient?: boolean; foreignGuest?: boolean } = {}) {
   const {current,db,property,row} = await getRow(reference);
   if (row && (!["draft","rejected","cancelled"].includes(row.status) || row.revision!==expectedRevision)) throw new Error("INVOICE_LOCKED");
   if (!row && expectedRevision!==0) throw new Error("INVOICE_CHANGED");
   if (expectedAmountCents !== undefined && expectedAmountCents !== current.amountCents) throw new InvoiceAmountChangedError(current.amountCents);
-  // Decisão de 02/12/2026: a nota sai com os dados do beneficiário (o titular). Com CPF dele na Stays, não sai sem identificação.
-  if (!recipient.document && current.reservation.client?.cpf) throw new Error("RECIPIENT_REQUIRED");
+  // Decisão de 02/12/2026: a nota sai com os dados do beneficiário (o titular) e não sai sem identificação. A exceção,
+  // até a contabilidade decidir (03/12/2026): hóspede estrangeiro só com passaporte, marcado no switch da confirmação.
+  if (!recipient.document && options.requireRecipient && !options.foreignGuest) throw new Error("RECIPIENT_REQUIRED");
   const description = current.description;
   // scope vai explícito em toda preparação: o banco não escolhe mais o scope sozinho (nem ao reabrir nota cancelada).
   const changes = {status:"draft",number:null,revision:(row?.revision ?? 0)+1,amount_cents:current.amountCents,scope:current.scope,snapshot_hash:current.hash,actor,

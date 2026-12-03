@@ -84,7 +84,7 @@ describe("forma de pagamento escolhida na confirmação e consumo lançado à m�
     expect(mocks.preview).toHaveBeenCalledExactlyOnceWith(ACCOUNT, { paymentMethod: "pix", source: "manual" });
     await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, paymentMethod: "dinheiro" }));
     expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin",
-      requireConfirmation: true, paymentMethod: "dinheiro" });
+      requireConfirmation: true, requireConsumer: true, foreignGuest: false, paymentMethod: "dinheiro" });
     mocks.preview.mockClear(); mocks.issue.mockClear();
     const item = { category: "minibar", productId: ACCOUNT, quantity: 1, unitPriceCents: 500 };
     for (const body of [{ paymentMethod: "cheque" }, { paymentMethod: 7 }, { source: "outra" }, { source: "manual", manualItems: [item] }, { manualItems: [] }]) {
@@ -103,17 +103,17 @@ describe("POST issue", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, outcome: "issued", document, message: "Nota de consumo nº 1 emitida." });
     expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: "52998224725", actor: "synthetic-admin",
-      requireConfirmation: true, expectedAccountVersion: 9, expectedItemsHash: "a".repeat(64) });
+      requireConfirmation: true, requireConsumer: true, foreignGuest: false, expectedAccountVersion: 9, expectedItemsHash: "a".repeat(64) });
     mocks.issue.mockClear();
     await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST }));
-    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true });
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true, requireConsumer: true, foreignGuest: false });
   });
 
   it("leva o valor e o resumo da prévia que a pessoa confirmou, e sempre exige a confirmação", async () => {
     mocks.issue.mockResolvedValue({ outcome: "issued", document, message: "Nota de consumo nº 1 emitida." });
     await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, expectedAmountCents: 7000, expectedItemsHash: "b".repeat(64), requireConfirmation: false }));
     expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin",
-      requireConfirmation: true, expectedAmountCents: 7000, expectedItemsHash: "b".repeat(64) });
+      requireConfirmation: true, requireConsumer: true, foreignGuest: false, expectedAmountCents: 7000, expectedItemsHash: "b".repeat(64) });
     for (const body of [{ expectedAmountCents: "7000" }, { expectedItemsHash: 7 }]) {
       const response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, ...body }));
       expect(response.status).toBe(400);
@@ -280,17 +280,24 @@ describe("cliente na nota de consumo: CPF ou CNPJ e nome", () => {
     const response = await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, consumerDocument: "11.444.777/0001-61", consumerName: "EMPRESA SINTETICA LTDA",
       expectedAmountCents: 7000, expectedItemsHash: "b".repeat(64) }));
     expect(response.status).toBe(200);
-    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true,
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true, requireConsumer: true, foreignGuest: false,
       consumerDocument: "11.444.777/0001-61", consumerName: "EMPRESA SINTETICA LTDA", expectedAmountCents: 7000, expectedItemsHash: "b".repeat(64) });
     // nulos explícitos = sem cliente: o serviço recebe o pedido de sempre
     mocks.issue.mockClear();
     await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, consumerDocument: null, consumerName: null, consumerCpf: null }));
-    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true });
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true, requireConsumer: true, foreignGuest: false });
     // CPF pelo campo novo, com nome
     mocks.issue.mockClear();
     await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, consumerDocument: "52998224725", consumerName: "Hóspede Sintético" }));
-    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true,
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true, requireConsumer: true, foreignGuest: false,
       consumerDocument: "52998224725", consumerName: "Hóspede Sintético" });
+    // switch "Só passaporte": vai para o serviço, que só então aceita a nota sem cliente
+    mocks.issue.mockClear();
+    await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, foreignGuest: true }));
+    expect(mocks.issue).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT, requestId: REQUEST, consumerCpf: null, actor: "synthetic-admin", requireConfirmation: true, requireConsumer: true, foreignGuest: true });
+    mocks.issue.mockClear();
+    expect((await issue(post("issue", { accountId: ACCOUNT, requestId: REQUEST, foreignGuest: "sim" }))).status).toBe(400);
+    expect(mocks.issue).not.toHaveBeenCalled();
   });
 
   it("emissão: campo do cliente que não é texto é recusado antes de chegar ao serviço", async () => {

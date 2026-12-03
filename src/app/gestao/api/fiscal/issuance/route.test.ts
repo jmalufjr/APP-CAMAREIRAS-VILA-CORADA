@@ -40,10 +40,18 @@ describe("fiscal authorization route",()=>{
 describe("valor confirmado pela pessoa (expectedAmountCents)",()=>{
   it("leva o valor confirmado para a preparação e para a emissão",async()=>{
     expect((await POST(req({action:"prepare",reference:"QA",revision:0,recipient,expectedAmountCents:100000}))).status).toBe(200);
-    expect(mocks.prepare).toHaveBeenCalledExactlyOnceWith("QA",recipient,0,"synthetic",100000);
+    expect(mocks.prepare).toHaveBeenCalledExactlyOnceWith("QA",recipient,0,"synthetic",100000,{requireRecipient:true,foreignGuest:false});
     // Preparar sem valor confirmado continua valendo (a tela antiga mostra o valor depois de preparar).
     await POST(req({action:"prepare",reference:"QA",revision:0,recipient}));
-    expect(mocks.prepare).toHaveBeenLastCalledWith("QA",recipient,0,"synthetic",undefined);
+    expect(mocks.prepare).toHaveBeenLastCalledWith("QA",recipient,0,"synthetic",undefined,{requireRecipient:true,foreignGuest:false});
+  });
+  it("sempre exige quem recebe a nota; só o switch \"Só passaporte\" libera a nota sem dados",async()=>{
+    const blank={document:"",name:"",email:""};
+    await POST(req({action:"prepare",reference:"QA",revision:0,recipient:blank,expectedAmountCents:100000,foreignGuest:true}));
+    expect(mocks.prepare).toHaveBeenLastCalledWith("QA",expect.anything(),0,"synthetic",100000,{requireRecipient:true,foreignGuest:true});
+    mocks.prepare.mockClear();
+    const invalid=await POST(req({action:"prepare",reference:"QA",revision:0,recipient:blank,foreignGuest:"sim"}));
+    expect(invalid.ok).toBe(false);expect(mocks.prepare).not.toHaveBeenCalled();
   });
   it("não emite sem o valor confirmado: responde o valor de agora para a tela confirmar",async()=>{
     const response=await POST(req({action:"authorize",reference:"QA",revision:1,authorized:true,notIssuedElsewhere:true}));

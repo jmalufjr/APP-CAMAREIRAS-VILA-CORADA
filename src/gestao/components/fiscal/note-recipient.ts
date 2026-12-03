@@ -138,7 +138,9 @@ function targetLabel(document: string | null | undefined, name: string | null | 
 /**
  * Decisão de 02/12/2026: as notas saem com os dados do beneficiário do serviço, o titular da reserva. Ele não pode
  * pedir nota sem identificação. Quando a Stays tem o CPF dele, a confirmação já abre com CPF, nome e e-mail do
- * titular; a pessoa pode trocar por outro CPF ou CNPJ (quem paga a conta), mas não deixar em branco.
+ * titular; sem CPF na Stays, a pessoa digita. Pode trocar por outro CPF ou CNPJ (quem paga a conta), mas não deixar
+ * em branco. A única exceção (03/12/2026, até a contabilidade decidir como identificar estrangeiros): hóspede
+ * estrangeiro só com passaporte, marcado no switch "Só passaporte"; aí a nota sai sem dados.
  */
 export type NoteGuest = { name: string; email: string | null; cpf: string | null; foreignDocument?: boolean };
 
@@ -152,13 +154,19 @@ export function identityFromGuest(kind: IdentityNoteKind, guest: NoteGuest | nul
   return identity;
 }
 
-/** O titular tem CPF na Stays e o campo foi apagado: a nota não pode sair sem identificação. */
-export const GUEST_IDENTITY_REQUIRED = "A nota sai com os dados do hóspede: use o CPF dele ou o CPF/CNPJ de quem paga. Ela não pode sair sem identificação.";
+/** Campo em branco sem o switch "Só passaporte": a nota não pode sair sem identificação. */
+export const GUEST_IDENTITY_REQUIRED = "A nota sai com os dados do hóspede: informe o CPF dele ou o CPF/CNPJ de quem paga. Hóspede estrangeiro só com passaporte: ligue \"Só passaporte\".";
+/** Rótulo do switch e a frase de quando ele está ligado. */
+export const FOREIGN_GUEST_LABEL = "Só passaporte (hóspede estrangeiro, sem CPF)";
+export const FOREIGN_GUEST_NOTE = "A nota sai sem os dados do hóspede. Como identificar estrangeiros na nota ainda será definido com a contabilidade.";
+/** O switch abre ligado quando a Stays só tem passaporte do titular. */
+export const foreignGuestByDefault = (guest: NoteGuest | null | undefined) => !!guest?.foreignDocument && !guest.cpf;
 /** Frase abaixo do campo, quando ele está vazio, conforme o que a Stays tem do titular. */
 export function guestDocumentHelp(guest: NoteGuest | null | undefined): string {
   if (guest?.cpf) return GUEST_IDENTITY_REQUIRED;
-  if (guest?.foreignDocument) return `Hóspede estrangeiro (passaporte na Stays, sem CPF): a nota sai sem CPF. Se ${guest.name} tiver CPF, informe aqui.`;
-  if (guest) return `A Stays não tem o CPF de ${guest.name}. Peça o CPF ao hóspede e informe aqui; em branco, a nota sai sem identificação.`;
+  if (guest?.foreignDocument) return `A Stays só tem o passaporte de ${guest.name}. Informe um CPF ou CNPJ, ou ligue "Só passaporte" para a nota sair sem dados.`;
+  if (guest) return `A Stays não tem o CPF de ${guest.name}. Peça o CPF ao hóspede (ou o CPF/CNPJ de quem paga) e informe aqui.`;
+  if (guest === null) return "Informe o CPF ou CNPJ de quem recebe a nota.";
   return UNIDENTIFIED_HELP;
 }
 
@@ -171,10 +179,12 @@ export type IdentityCheck =
  * Confere o que foi preenchido para a nota. Sem CPF ou CNPJ a nota sai sem identificação (nome e e-mail são
  * ignorados). serverInvalid: a consulta respondeu que o número não vale.
  */
-export function checkIdentity(kind: IdentityNoteKind, identity: NoteIdentity, serverInvalid?: string | null, guest?: NoteGuest | null): IdentityCheck {
+export function checkIdentity(kind: IdentityNoteKind, identity: NoteIdentity, serverInvalid?: string | null, guest?: NoteGuest | null, foreignGuest = false): IdentityCheck {
+  // Switch "Só passaporte" ligado: a nota sai sem dados (ver NoteGuest).
+  if (foreignGuest) return { ok: true, document: null, kind: null, name: null, email: null, target: UNIDENTIFIED_TARGET };
   const reading = readTaxId(identity.document);
-  // Titular com CPF na Stays: sem identificação não sai (ver NoteGuest).
-  if (reading.status === "empty" && guest?.cpf) return { ok: false, field: "document", message: GUEST_IDENTITY_REQUIRED, target: PENDING_TARGET };
+  // Nota de uma reserva (guest informado, mesmo null): sem identificação não sai (ver NoteGuest).
+  if (reading.status === "empty" && guest !== undefined) return { ok: false, field: "document", message: GUEST_IDENTITY_REQUIRED, target: PENDING_TARGET };
   if (reading.status === "empty") return { ok: true, document: null, kind: null, name: null, email: null, target: UNIDENTIFIED_TARGET };
   if (reading.status !== "valid") return { ok: false, field: "document", message: reading.message, target: PENDING_TARGET };
   if (serverInvalid) return { ok: false, field: "document", message: serverInvalid, target: PENDING_TARGET };
@@ -198,7 +208,10 @@ export const UNIDENTIFIED_HELP = "Em branco, a nota sai sem identificação.";
  */
 export function documentFieldMessage(reading: TaxIdReading, check: IdentityCheck, typing: boolean, guest?: NoteGuest | null): { error: string | null; help: string | null; warn: boolean } {
   const maybeCnpj = reading.status === "invalid" && reading.kind === "cpf" && typing;
-  const error = !check.ok && check.field === "document" && reading.status !== "incomplete" && !maybeCnpj ? check.message : null;
+  // Campo ainda vazio numa reserva sem CPF na Stays: é o pedido para digitar, não erro. Vira erro só quando o CPF
+  // do titular estava lá e foi apagado.
+  const quietEmpty = reading.status === "empty" && guest !== undefined && !guest?.cpf;
+  const error = !check.ok && check.field === "document" && reading.status !== "incomplete" && !maybeCnpj && !quietEmpty ? check.message : null;
   const help = error ?? (maybeCnpj ? TAX_ID_MAYBE_CNPJ_MESSAGE : reading.status === "incomplete" ? reading.message
     : reading.status === "empty" ? (guest === undefined ? UNIDENTIFIED_HELP : guestDocumentHelp(guest)) : null);
   // warn = aviso em tom de alerta já enquanto digita: o número não fecha um CPF, mas ainda pode virar CNPJ.
