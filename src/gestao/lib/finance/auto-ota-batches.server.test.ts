@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mock = vi.hoisted(() => ({ source: vi.fn(), from: vi.fn(), rpc: vi.fn(), pricing: vi.fn(), commissions: vi.fn(), history: [] as unknown[] }));
 vi.mock("server-only", () => ({}));
 vi.mock("@supabase/supabase-js", () => ({ createClient: () => ({ from: mock.from, rpc: mock.rpc }) }));
-vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server", () => ({ getStaysHospitalitySnapshot: mock.source }));
+vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server", () => ({ getStaysHospitalitySnapshot: mock.source, getStaysReservationCores: vi.fn(async () => new Map()) }));
 vi.mock("./reservation-pricing.server", () => ({ listPriceBooks: mock.pricing }));
 vi.mock("./reservation-commission.server", () => ({ listReservationCommissions: mock.commissions }));
 
@@ -86,10 +86,24 @@ describe("reserva cancelada sai do lote aberto", () => {
     expect(rpc).not.toHaveBeenCalled();
   });
 
-  it("sem cancelada não consulta nem grava nada", async () => {
-    const { client, rpc } = fakeClient([]);
-    expect(await removeCancelledFromOpenBatches(client, "property", [{ externalId: "r2", status: "booked", paidCents: 0 }]))
+  it("lote sem cancelada não grava nada nem consulta a Stays", async () => {
+    const { client, rpc } = fakeClient([batch([item("c2", "r2", "QA02")])]);
+    const lookup = vi.fn(async () => new Map());
+    expect(await removeCancelledFromOpenBatches(client, "property", [{ externalId: "r2", status: "booked", paidCents: 0 }], lookup))
       .toEqual({ state: "ready", removed: 0 });
     expect(rpc).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it("a listagem da Stays não traz cancelada: a reserva do lote que sumiu dela é consultada pelo código", async () => {
+    const { client, rpc } = fakeClient([batch([item("c1", "r1", "QA01"), item("c2", "r2", "QA02"), item("c4", "r4", "QA04")])]);
+    const lookup = vi.fn(async (refs: readonly string[]) => new Map([["QA01", { externalId: "r1", status: "canceled", paidCents: 0 }],
+      ["QA04", { externalId: "outra-reserva", status: "canceled", paidCents: 0 }]].filter(([ref]) => refs.includes(ref as string)) as [string, { externalId: string; status: string; paidCents: number }][]));
+    const result = await removeCancelledFromOpenBatches(client, "property", [{ externalId: "r2", status: "booked", paidCents: 0 }], lookup);
+    expect(lookup).toHaveBeenCalledWith(["QA01", "QA04"]);
+    // QA04 voltou com outro identificador: não é a mesma reserva, fica no lote.
+    expect(result).toEqual({ state: "ready", removed: 1 });
+    const args = (rpc.mock.calls[0] as unknown as [string, { payload: { items: { charge_id: string }[] } }])[1];
+    expect(args.payload.items.map(i => i.charge_id)).toEqual(["c2", "c4"]);
   });
 });

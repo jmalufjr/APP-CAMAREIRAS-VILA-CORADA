@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
-import { getStaysHospitalitySnapshot } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
+import { getStaysHospitalitySnapshot, getStaysReservationCores } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
 import { autoBatchPeriod, type AutoBatchPeriod } from "./ota-batch-policy";
 import { batchAmounts, otaChannels, type OtaChannel } from "./ota-batches";
 import { canonicalChannel } from "./reservation-receivables";
@@ -109,6 +109,7 @@ export async function syncAutomaticOtaBatches() {
 }
 
 // Cliente já apontado para o schema gestao (o mesmo criado em syncAutomaticOtaBatches).
+type ReservationState = { externalId: string; status: string; paidCents: number };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type BatchClient = import("@supabase/supabase-js").SupabaseClient<any, "public", "gestao", any, any>;
 type OpenBatchRow = { id: string; version: number; title: string; channel: string; expected_date: string | null;
@@ -122,17 +123,30 @@ type OpenBatchRow = { id: string; version: number; title: string; channel: strin
  * como o robô não recoloca reserva que já passou por um lote, ela não volta sozinha.
  */
 export async function removeCancelledFromOpenBatches(client: BatchClient, property: string,
-  reservations: readonly { externalId: string; status: string; paidCents: number }[]): Promise<{ state: "ready"; removed: number } | { state: "unavailable" }> {
-  const cancelled = new Set(reservations.filter(r => r.status === "canceled" && r.paidCents === 0).map(r => r.externalId));
-  if (!cancelled.size) return { state: "ready", removed: 0 };
+  reservations: readonly ReservationState[],
+  lookup: (references: readonly string[]) => Promise<ReadonlyMap<string, ReservationState>> = references => getStaysReservationCores(references),
+): Promise<{ state: "ready"; removed: number } | { state: "unavailable" }> {
+  const known = new Map(reservations.map(r => [r.externalId, r] as const));
   const page = await client.from("ota_settlement_batches")
     .select("id,version,title,channel,expected_date,items:ota_settlement_items(charge_id,source_cents,commission_cents,commission_confirmed,active,charge:stay_charges(reservation_external_id,reservation_reference))")
     .eq("property_id", property).eq("status", "open").range(0, 499);
   if (page.error) return { state: "unavailable" };
+  const batches = (page.data ?? []) as unknown as OpenBatchRow[];
+  // A listagem da Stays não traz reserva cancelada: o que está num lote aberto e sumiu da listagem é consultado
+  // uma a uma pelo código, para saber se foi cancelada.
+  const missing = [...new Set(batches.flatMap(batch => (batch.items ?? []).flatMap(item =>
+    item.active && item.charge && !known.has(item.charge.reservation_external_id) && item.charge.reservation_reference ? [item.charge.reservation_reference] : [])))];
+  const fetched = missing.length ? await lookup(missing) : new Map<string, ReservationState>();
+  const isCancelledUnpaid = (charge: NonNullable<OpenBatchRow["items"][number]["charge"]>) => {
+    const fromList = known.get(charge.reservation_external_id);
+    const fromLookup = charge.reservation_reference ? fetched.get(charge.reservation_reference) : undefined;
+    const state = fromList ?? (fromLookup && fromLookup.externalId === charge.reservation_external_id ? fromLookup : undefined);
+    return !!state && state.status === "canceled" && state.paidCents === 0;
+  };
   let removed = 0;
-  for (const batch of (page.data ?? []) as unknown as OpenBatchRow[]) {
+  for (const batch of batches) {
     const active = (batch.items ?? []).filter(item => item.active);
-    const leaving = active.filter(item => item.charge && cancelled.has(item.charge.reservation_external_id));
+    const leaving = active.filter(item => item.charge && isCancelledUnpaid(item.charge));
     if (!leaving.length) continue;
     const staying = active.filter(item => !leaving.includes(item));
     const references = leaving.map(item => item.charge?.reservation_reference ?? item.charge?.reservation_external_id).join(", ");

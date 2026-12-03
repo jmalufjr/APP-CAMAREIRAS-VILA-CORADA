@@ -264,6 +264,27 @@ export async function getStaysReservationDetail(
   }
 }
 
+/**
+ * Situação atual de reservas pelo código, consultadas uma a uma na Stays (até 5 de cada vez). Serve para as
+ * reservas que sumiram da listagem, como as canceladas. Reserva que não deu para ler fica de fora do resultado.
+ */
+export async function getStaysReservationCores(
+  references: readonly string[],
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): Promise<ReadonlyMap<string, StaysReservationCore>> {
+  const connection = resolveStaysConnection(environment);
+  const found = new Map<string, StaysReservationCore>();
+  if (connection.state !== "ready") return found;
+  const client = new StaysReadOnlyClient({ baseUrl: connection.baseUrl, login: connection.login, password: connection.password, maxAttempts: 2 });
+  const unique = [...new Set(references)].filter(reference => /^[A-Za-z0-9_-]{1,80}$/.test(reference));
+  for (let start = 0; start < unique.length; start += 5) {
+    const results = await Promise.all(unique.slice(start, start + 5).map(reference =>
+      client.getReservationCore(reference).then(core => [reference, core] as const).catch(() => null)));
+    for (const result of results) if (result) found.set(result[0], result[1]);
+  }
+  return found;
+}
+
 export async function getVisiblePrimaryGuestNames(
   reservations: readonly StaysReservationCore[],
   environment: Readonly<Record<string, string | undefined>> = process.env,

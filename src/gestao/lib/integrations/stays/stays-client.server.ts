@@ -276,6 +276,13 @@ export class StaysReadOnlyClient {
     ));
   }
 
+  /** Uma reserva pelo código, em qualquer situação (inclusive cancelada, que a listagem da Stays não traz). */
+  async getReservationCore(reference: string): Promise<StaysReservationCore> {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(reference)) throw new StaysApiError("STAYS_HTTP_ERROR", 400);
+    const payload = await this.getJson(`/external/v1/booking/reservations/${encodeURIComponent(reference)}`);
+    return parseStaysReservations([payload])[0];
+  }
+
   async getReservationPrimaryGuestName(reference: string, fallbackClientId?: string | null) {
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(reference)) throw new StaysApiError("STAYS_HTTP_ERROR", 400);
     const payload = await this.getJson(`/external/v1/booking/reservations/${encodeURIComponent(reference)}`);
