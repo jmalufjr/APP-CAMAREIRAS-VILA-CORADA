@@ -476,3 +476,44 @@ Guardas dentro do arquivo: `GESTAO_BANCO_ERRADO (05)` (as mesmas sentinelas do `
 `lock_timeout` de 10 segundos (os `alter table` pedem uma trava exclusiva curta em `nfce_numbering`; se uma emissão
 estiver segurando a tabela, o ajuste desiste e pode ser repetido). Como em qualquer comando de estrutura, a Data API
 recarrega o cache de schema quando a transação confirma.
+
+## Consumo com produtos (06)
+
+Arquivos escritos à mão (03/12/2026): `06-gestao-consumo-produtos.sql`, `06-gestao-consumo-produtos-verificacao.sql`
+(somente leitura), `06-gestao-consumo-produtos-rollback.sql` e o teste `tests/consumo-produtos.sql`.
+
+O 06 troca só o corpo de `gestao.save_manual_consumption` (mesma assinatura, dono, `security definer`,
+`search_path` e grants; só o `service_role` executa). O consumo lançado à mão na reserva passa a gravar os produtos
+do cardápio (frigobar e bar da piscina) em `stay_charges.local_items`, conferidos no banco (ids `minibar:<uuid>` /
+`pool_bar:<uuid>`, categoria igual ao prefixo, quantidade inteira, total que divide pela quantidade, soma igual ao
+valor, sem taxa de serviço). Com isso o consumo à mão pode sair na nota de consumo. Editar ou excluir um consumo com
+nota de consumo viva (enviando, sem resposta ou emitida) para com `CONSUMPTION_NOTE_LIVE`. Sem `items`, a função
+grava como antes: o código antigo continua funcionando com o banco novo. Não cria nem altera tabela, nem toca linha.
+
+**Ordem: aplicar o 06 ANTES de publicar o código.** O código novo manda os produtos; o banco sem o 06 os ignoraria. Por
+isso o servidor confere depois de gravar e, se os produtos não ficaram gravados, mostra
+`MIGRATION_REQUIRED_PRODUCTS` ("o banco ainda não recebeu a atualização").
+
+Como aplicar (conteúdo do git, fim de linha LF, como os outros):
+
+```
+git show HEAD:supabase/gestao/06-gestao-consumo-produtos.sql | <psql do banco> -v ON_ERROR_STOP=1 -f -
+git show HEAD:supabase/gestao/06-gestao-consumo-produtos-verificacao.sql | <psql do banco> -f -
+```
+
+No SQL Editor do Supabase: colar o arquivo inteiro e rodar; depois colar a verificação. Todas as linhas da verificação
+têm de vir com `ok = true`. Depois do 06, a linha 11 do `04-gestao-notas-fiscais-verificacao.sql` (md5 dos corpos das
+funções) deixa de bater **de propósito** (o corpo desta função mudou); o rollback do 06 a faz bater de novo.
+
+Ensaiado em banco local descartável (imagem do Postgres do Supabase 17.6): 01+02, 04, 06, verificação (8/8 ok),
+`tests/consumo-produtos.sql` (todos os casos passaram, termina em `ROLLBACK`), rollback (linha 11 do 04 volta a bater)
+e reaplicação.
+
+SHA-256 (conteúdo do git):
+
+| Arquivo | SHA-256 |
+|---|---|
+| `06-gestao-consumo-produtos.sql` | `b552ca6be85105706549d1291e945b0589eb22101a19c2c156bf451cf6d54636` |
+| `06-gestao-consumo-produtos-verificacao.sql` | `7fb6e19de7c6fc2fc1864a114df4ebde9ea0f82ba46df27af8a6e058bba737eb` |
+| `06-gestao-consumo-produtos-rollback.sql` | `36f29c67dcb032f87fb77dd693d677565a5f8280949e91576a6476b3cf0087b0` |
+| `tests/consumo-produtos.sql` | `02df091e41d99ee9286d9f5feda00690869f05797cf2e3fff930634ec4e9e759` |

@@ -703,7 +703,7 @@ describe("f) consumo lançado à mão: nota de consumo pela cobrança da reserva
     expect(preview).toMatchObject({ accountId: CHARGE, source: "manual", canIssue: false, manualItemsRequired: true, items: [], reservationReference: "QA01",
       suiteLabel: "Suíte 07", paidCents: 7000, paymentChoice: { required: true, chosen: null } });
     expect(preview.blocks).toEqual([{ code: "MANUAL_ITEMS_REQUIRED", href: "/gestao/reservas/QA01",
-      message: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão." }]);
+      message: "Consumo lançado sem os produtos. Para emitir a nota de consumo, edite este consumo e escolha os produtos do cardápio." }]);
     expect(JSON.stringify(preview)).not.toContain("nota de hospedagem");
     await expect(issueManual()).rejects.toMatchObject({ code: "MANUAL_ITEMS_REQUIRED" });
     await expect(issueManual(REQUEST_B, { paymentMethod: "pix", requireConfirmation: true, expectedAmountCents: 7000, expectedItemsHash: preview.itemsHash }))

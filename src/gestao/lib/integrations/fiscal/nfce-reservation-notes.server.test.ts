@@ -268,7 +268,7 @@ describe("reservation notes panel (lodging note + each consumption account)", ()
     const manualPreview = (extra: Record<string, unknown> = {}) => preview(MANUAL, { source: "manual", items: [], amountCents: 0, paidCents: 4000, serviceFeeCents: 0,
       canIssue: false, manualItemsRequired: true, payment: { method: null, label: "Forma de pagamento não registrada", tPag: null },
       paymentChoice: { required: true, chosen: null, options: [{ method: "pix", label: "PIX" }] },
-      blocks: [{ code: "MANUAL_ITEMS_REQUIRED", message: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão." }], ...extra });
+      blocks: [{ code: "MANUAL_ITEMS_REQUIRED", message: "Consumo lançado sem os produtos. Para emitir a nota de consumo, edite este consumo e escolha os produtos do cardápio." }], ...extra });
     state.previews.set(MANUAL, manualPreview());
     seen.options.length = 0;
     let panel = await getReservationNotesPanel("QA01");
@@ -276,7 +276,7 @@ describe("reservation notes panel (lodging note + each consumption account)", ()
     expect(panel.consumption.accounts.map(account => [account.accountId, account.source, account.title, account.state])).toEqual([
       [PAID, "account", null, "pending"], [MANUAL, "manual", "Consumo da piscina", "pending"]]);
     expect(panel.consumption.accounts[1]).toMatchObject({ route: "consumption_note", routeReason: "manual_without_items",
-      routeMessage: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão.", paymentChoiceRequired: true, serviceFeeNote: null,
+      routeMessage: "Consumo lançado sem os produtos. Para emitir a nota de consumo, edite este consumo e escolha os produtos do cardápio.", paymentChoiceRequired: true, serviceFeeNote: null,
       routeHref: "/gestao/reservas/QA01", actions: { issue: false } });
     // a prévia do consumo lançado à mão é pedida como tal, e as notas são lidas também pela chave dele (a cobrança)
     expect(seen.options).toEqual([{ source: "account", oldLodgingNote: { kind: "none" } }, { source: "manual", oldLodgingNote: { kind: "none" } }]);

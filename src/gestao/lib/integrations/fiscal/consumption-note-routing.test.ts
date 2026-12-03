@@ -294,9 +294,9 @@ describe("R2 f) consumo lançado à mão", () => {
   it("sem os produtos: pendente, com a frase que manda lançar os produtos pelo aplicativo de consumo (conta da suíte); nunca na nota de hospedagem", () => {
     for (const context of [ON, { nfceProduction: false }, { nfceProduction: false, nfceMode: "test" as const }]) {
       expect(routeConsumptionCharge(manual(), context)).toEqual({ route: "consumption_note", reason: "manual_without_items",
-        message: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão.", nfceBlocked: true, resolve: "reservation",
+        message: "Consumo lançado sem os produtos. Para emitir a nota de consumo, edite este consumo e escolha os produtos do cardápio.", nfceBlocked: true, resolve: "reservation",
         paymentChoiceRequired: true, warning: null });
-      expect(consumptionAccountState({ charge: manual(), documents: [] }, context)).toMatchObject({ state: "pending", resolve: "reservation", message: expect.stringContaining("aplicativo de consumo") });
+      expect(consumptionAccountState({ charge: manual(), documents: [] }, context)).toMatchObject({ state: "pending", resolve: "reservation", message: expect.stringContaining("escolha os produtos do cardápio") });
     }
     expect(lodgingNoteAmount(LODGING_ONLY + 700, [lodging, extra, manual()]).amountCents).toBe(LODGING_ONLY);
   });

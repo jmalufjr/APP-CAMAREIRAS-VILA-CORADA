@@ -1,0 +1,20 @@
+.picker{display:grid;gap:.8rem;min-width:0}
+.add{display:grid;gap:.35rem}
+.add label{font-size:.8rem;font-weight:700}
+.add>div{display:flex;gap:.5rem;min-width:0}
+.add select{flex:1;min-width:0;min-height:44px}
+.add button{min-height:44px}
+.rows{list-style:none;margin:0;padding:0;display:grid;gap:0;max-height:42vh;overflow-y:auto}
+.rows li{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;align-items:center;gap:.6rem;border-top:1px solid var(--ledger-border,#ddd);padding:.55rem 0;font-size:.85rem}
+.name{min-width:0;overflow-wrap:anywhere}
+.name small{display:block;color:var(--ledger-muted,#666);font-size:.75rem}
+.quantity{display:inline-flex;align-items:center;gap:.25rem}
+.quantity button{min-width:36px;min-height:36px}
+.quantity input{width:4rem;text-align:center;min-height:36px}
+.rows strong{white-space:nowrap;font-variant-numeric:tabular-nums}
+.remove{min-height:36px}
+.empty{color:var(--ledger-muted,#666);font-size:.85rem;margin:0}
+.total{display:flex;align-items:center;justify-content:space-between;gap:1rem;border-top:1px solid var(--ledger-border,#ddd);padding-top:.8rem;margin:0;font-weight:700;font-variant-numeric:tabular-nums}
+@media(max-width:600px){.rows li{grid-template-columns:minmax(0,1fr) auto}.rows li .quantity{grid-column:1}.rows li .remove{justify-self:end}}
+.error{color:var(--danger,#a40000);font-size:.8rem;margin:.2rem 0 0;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+.hint{color:var(--ledger-muted,#666);font-size:.75rem;margin:.2rem 0 0}

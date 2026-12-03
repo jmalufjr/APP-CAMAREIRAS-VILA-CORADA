@@ -510,7 +510,7 @@ describe("o que cada estado permite", () => {
     expect(accountStateNotes(off)).toEqual(["A nota de consumo está desligada."]);
     expect(routeLink(off)).toEqual({ href: "/gestao/fiscal/situacao", label: "Ver em Fiscal > Situação" });
     // Consumo lançado à mão sem os produtos: o caminho é o lançamento à mão, na seção de consumo da reserva.
-    const manual = account({ state: "pending", source: "manual", routeMessage: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão.",
+    const manual = account({ state: "pending", source: "manual", routeMessage: "Consumo lançado sem os produtos. Para emitir a nota de consumo, edite este consumo e escolha os produtos do cardápio.",
       routeHref: "/gestao/reservas/QA01" });
     expect(routeLink(manual)).toEqual({ href: "/gestao/reservas/QA01#consumos", label: "Ver o lançamento à mão na reserva" });
     // Aviso que não bloqueia (conta antiga): aparece junto, sem repetir o da prévia.

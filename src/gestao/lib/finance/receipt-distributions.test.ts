@@ -40,12 +40,22 @@ describe("single receipt and stay charges", () => {
     expect(chargeBalance({ amountCents: 1000, distributedCents: 1000, collectionMode: "direct" }).status).toBe("paid");
     expect(chargeBalance({ amountCents: 1000, distributedCents: 1000, collectionMode: "ota" }).status).toBe("awaiting_settlement");
   });
-  const consumption = { chargeId: null, expectedRevision: null, requestId: id, description: "Synthetic minibar", amountCents: 1500, competenceDate: "2026-09-23", cancel: false };
-  it("validates manual consumption independently of receipt confirmation", () => {
-    expect(parseManualConsumptionInput(consumption)).toEqual(consumption);
+  const product = "0f0e0d0c-0b0a-4908-8706-050403020100";
+  const consumption = { chargeId: null, expectedRevision: null, requestId: id, competenceDate: "2026-09-23", cancel: false,
+    items: [{ category: "minibar", productId: product, quantity: 2, unitCents: 600 }] };
+  it("consumo à mão: só produtos do cardápio com quantidade; descrição e valor só na exclusão", () => {
+    expect(parseManualConsumptionInput(consumption)).toEqual({ ...consumption, description: "", amountCents: 0 });
     expect(parseManualConsumptionInput({ ...consumption, competenceDate: "2026-02-30" })).toBeNull();
-    expect(parseManualConsumptionInput({ ...consumption, amountCents: 0 })).toBeNull();
+    // Sem produtos, produto repetido, quantidade torta ou id que não é de produto: recusa.
+    for (const items of [undefined, [], [consumption.items[0], consumption.items[0]], [{ ...consumption.items[0], quantity: 0 }],
+      [{ ...consumption.items[0], quantity: 1.5 }], [{ ...consumption.items[0], productId: "item-1" }], [{ ...consumption.items[0], category: "spa" }]])
+      expect(parseManualConsumptionInput({ ...consumption, items })).toBeNull();
+    // O texto livre antigo (descrição e valor) não lança mais consumo.
+    expect(parseManualConsumptionInput({ chargeId: null, expectedRevision: null, requestId: id, description: "Synthetic minibar", amountCents: 1500, competenceDate: "2026-09-23", cancel: false })).toBeNull();
     expect(parseManualConsumptionInput({ ...consumption, cancel: true })).toBeNull();
+    const cancel = { chargeId: id, expectedRevision: 1, requestId: id, competenceDate: "2026-09-23", cancel: true, description: "Synthetic", amountCents: 1500 };
+    expect(parseManualConsumptionInput(cancel)).toEqual({ ...cancel, items: [] });
+    expect(parseManualConsumptionInput({ ...cancel, amountCents: 0 })).toBeNull();
   });
   it("validates audited local corrections item by item in cents", () => {
     const edit = { chargeId: id, expectedRevision: 2, requestId: id, competenceDate: "2026-09-23",

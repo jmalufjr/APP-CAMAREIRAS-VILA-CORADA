@@ -46,9 +46,9 @@ it("consumo lançado à mão fica no grupo Consumo e a tela avisa que faltam os 
   const html = render([consumptionCharge({ id: "manual-1", source: "manual", sourceKey: "manual:1", description: "Vinho da casa", amountCents: 4000, sourceItems: undefined, sourceAmountCents: undefined }), consumptionCharge()]);
   const consumption = group(html, "Consumo");
   expect(consumption).toContain("<span>R$ 52,00</span>");
-  expect(consumption).toMatch(/Vinho da casa<\/b><small>Consumo · Competência: 23\/09\/2026 · Manual<\/small><small>Pendente\. Consumo lançado sem os produtos\. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão\. Ele não entra na nota de hospedagem\.<\/small>/);
+  expect(consumption).toMatch(/Vinho da casa<\/b><small>Consumo · Competência: 23\/09\/2026 · Manual<\/small><small>Pendente\. Consumo lançado sem os produtos\. Para emitir a nota de consumo, edite este consumo e escolha os produtos do cardápio\. Ele não entra na nota de hospedagem\.<\/small>/);
   // O consumo importado do aplicativo não leva esse aviso, e nada diz que consumo "sai na nota de hospedagem".
-  expect((consumption.match(/lance os produtos pelo aplicativo de consumo/g) ?? [])).toHaveLength(1);
+  expect((consumption.match(/escolha os produtos do cardápio/g) ?? [])).toHaveLength(1);
   expect(html).not.toContain("sai na nota de hospedagem");
 });
 it("does not claim a complete total when local data is unavailable", () => {

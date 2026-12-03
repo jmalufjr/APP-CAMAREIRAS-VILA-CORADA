@@ -481,12 +481,12 @@ describe("cartão da nota de consumo", () => {
     expect(adjusted).not.toContain("sai na nota de hospedagem");
     // Consumo lançado à mão sem os produtos: Pendente, com a instrução do aplicativo de consumo e o caminho para o lançamento.
     const manual = accountCard(account({ state: "pending", source: "manual", label: "Consumo lançado à mão: Vinho", serverActions: { issue: false },
-      routeMessage: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão.",
+      routeMessage: "Consumo lançado sem os produtos. Para emitir a nota de consumo, edite este consumo e escolha os produtos do cardápio.",
       routeHref: "/gestao/reservas/R1",
       preview: normalizeNotePreview(rawPreview({ source: "manual", items: [], canIssue: false, manualItemsRequired: true,
-        blocks: [{ code: "MANUAL_ITEMS_REQUIRED", message: "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão." }] })) }));
+        blocks: [{ code: "MANUAL_ITEMS_REQUIRED", message: "Consumo lançado sem os produtos. Para emitir a nota de consumo, edite este consumo e escolha os produtos do cardápio." }] })) }));
     expect(manual).toContain(">Pendente<");
-    expect((manual.match(/lance os produtos pelo aplicativo de consumo, na conta da suíte/g) ?? [])).toHaveLength(1);
+    expect((manual.match(/edite este consumo e escolha os produtos do cardápio/g) ?? [])).toHaveLength(1);
     expect(manual).toContain("Ver o lançamento à mão na reserva");
     expect(manual).not.toContain("Informar produtos");
     expect(buttonDisabled(manual, "Emitir nota de consumo")).toBe(true);

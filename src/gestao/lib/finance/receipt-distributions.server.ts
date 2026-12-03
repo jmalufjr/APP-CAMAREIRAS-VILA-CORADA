@@ -4,6 +4,16 @@ import { getStaysHospitalitySnapshot } from "@/gestao/lib/integrations/stays/sta
 import { increasesOtaLodging, staysChargeSnapshot, staysCollectionMode, type ConsumptionChargeItem, type DistributionInput, type DistributionState, type ImportedConsumptionEditInput, type ManualConsumptionInput, type StayCharge } from "./receipt-distributions";
 import { getConsumptionAccount } from "@/gestao/lib/integrations/consumos/consumos-client.server";
 import { batchDisplayTitle } from "./ota-batch-policy";
+import { listConsumptionProducts } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
+import { checkCorrectedItems, priceProductPicks, type CatalogProduct } from "./consumption-products";
+
+/** Cardápio do aplicativo de consumo lido na hora: a tela escolhe, mas preço e nome valem os daqui. */
+export async function consumptionCatalog(): Promise<CatalogProduct[]> {
+  const result = await listConsumptionProducts();
+  if (result.state !== "ready") throw new Error("PRODUCT_UNAVAILABLE");
+  return result.products.map(product => ({ category: product.category, productId: product.productId, name: product.name,
+    priceCents: product.priceCents, active: product.active, group: product.group }));
+}
 
 async function context() {
   if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) throw new Error("SUPABASE_NOT_CONFIGURED");
@@ -205,14 +215,35 @@ export async function saveManualConsumption(reference: string, input: ManualCons
   const listing = result.listings.find(item => item.externalId === reservation.listingId);
   if (!listing || ["blocked", "maintenance"].includes(reservation.status)
     || (!input.chargeId && reservation.status === "canceled")) throw new Error("CHARGE_UNAVAILABLE");
+  // Ao lançar ou editar: os produtos do cardápio, com o preço de hoje. Na exclusão, a cobrança fica como está.
   const { client, property } = await context();
+  let priced: { items: ConsumptionChargeItem[]; amountCents: number; description: string } | null = null;
+  if (!input.cancel) {
+    // Na edição, o preço já gravado de cada produto continua valendo (editar só a data não reprecifica).
+    let saved: ConsumptionChargeItem[] | null = null;
+    if (input.chargeId) {
+      const { data: current, error: currentError } = await client.from("stay_charges").select("local_items")
+        .eq("property_id", property).eq("id", input.chargeId).eq("source", "manual").maybeSingle();
+      if (currentError) fail(currentError);
+      saved = Array.isArray(current?.local_items) ? current.local_items as ConsumptionChargeItem[] : null;
+    }
+    const result = priceProductPicks(input.items, await consumptionCatalog(), saved);
+    if (!result.ok) throw new Error(result.code);
+    priced = result;
+  }
   const { data, error } = await client.rpc("save_manual_consumption", {
     target_property: property, target_charge: input.chargeId, expected_revision: input.expectedRevision,
     request_key: input.requestId, cancel_charge: input.cancel, actor_name: actor,
     snapshot: { reservation_external_id: reservation.externalId, reservation_reference: reservation.reference,
-      listing_name: listing.internalName, description: input.description, amount_cents: input.amountCents, competence_date: input.competenceDate },
+      listing_name: listing.internalName, description: priced?.description ?? input.description, amount_cents: priced?.amountCents ?? input.amountCents,
+      competence_date: input.competenceDate, ...(priced ? { items: priced.items } : {}) },
   });
   if (error) fail(error);
+  // Banco sem o 06-gestao-consumo-produtos.sql ignora os produtos sem avisar: confere e avisa alto.
+  if (priced) {
+    const { data: saved } = await client.from("stay_charges").select("local_items").eq("property_id", property).eq("id", data as string).maybeSingle();
+    if (!Array.isArray(saved?.local_items) || !saved.local_items.length) throw new Error("MIGRATION_REQUIRED_PRODUCTS");
+  }
   return data as string;
 }
 
@@ -220,7 +251,7 @@ export async function saveManualConsumption(reference: string, input: ManualCons
 export async function saveImportedConsumptionEdit(reference: string, input: ImportedConsumptionEditInput, actor: string) {
   const { client, property } = await context();
   const { data: charge, error: chargeError } = await client.from("stay_charges")
-    .select("id,source_key,source_version,source_amount_cents,source_items").eq("property_id", property)
+    .select("id,source_key,source_version,source_amount_cents,source_items,local_items").eq("property_id", property)
     .eq("reservation_reference", reference).eq("source", "consumption_api").eq("status", "active")
     .eq("id", input.chargeId).single();
   if (chargeError || !charge) throw new Error("CHARGE_UNAVAILABLE");
@@ -233,10 +264,15 @@ export async function saveImportedConsumptionEdit(reference: string, input: Impo
     sourceItems = account.items.map(item => ({ id: item.id, category: item.category, description: item.description,
       quantity: item.quantity, totalCents: item.total_cents, serviceChargeCents: item.service_charge_cents }));
   }
+  // Só produtos do cardápio (03/12/2026): item novo ou mudado com o preço do cardápio ou o que a conta original cobrou.
+  const checked = checkCorrectedItems(input.items, sourceItems, await consumptionCatalog(),
+    Array.isArray(charge.local_items) ? charge.local_items as ConsumptionChargeItem[] : null);
+  if (!checked.ok) throw new Error(checked.code);
+  const items = checked.items;
   const { data, error } = await client.rpc("save_imported_consumption_adjustment", {
     target_property: property, target_charge: input.chargeId, expected_revision: input.expectedRevision,
     request_key: input.requestId, reservation_reference_text: reference, actor_name: actor,
-    adjustment: { items: input.items, source_items: sourceItems, competence_date: input.competenceDate, reason: input.reason },
+    adjustment: { items, source_items: sourceItems, competence_date: input.competenceDate, reason: input.reason },
   });
   if (error || !data) fail(error);
   return data as string;

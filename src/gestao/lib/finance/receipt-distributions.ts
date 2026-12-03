@@ -1,6 +1,7 @@
 import type { StaysReservationCore } from "@/gestao/lib/integrations/stays/stays-contract";
 import { canonicalChannel } from "./reservation-receivables";
 import { pricingSourceKey } from "./reservation-pricing";
+import { parseProductPicks, type ProductPick } from "./consumption-products";
 
 export type StayCharge = {
   id: string; reservationExternalId: string; reservationReference: string; listingName: string;
@@ -52,20 +53,30 @@ export type DistributionInput = {
 export const isUuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 export type ManualConsumptionInput = {
   chargeId: string | null; expectedRevision: number | null; requestId: string;
+  /** Na exclusão: a descrição e o valor atuais da cobrança. Ao lançar ou editar, saem dos produtos (no servidor). */
   description: string; amountCents: number; competenceDate: string; cancel: boolean;
+  /** Produtos do cardápio e quantidades; obrigatório ao lançar ou editar (03/12/2026), vazio na exclusão. */
+  items: ProductPick[];
 };
+/** Consumo à mão: só com produtos do cardápio. Descrição e valor livres só valem para excluir a cobrança que já existe. */
 export function parseManualConsumptionInput(value: unknown): ManualConsumptionInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
   if (!isUuid(row.requestId) || (row.chargeId !== null && !isUuid(row.chargeId))
     || (row.chargeId !== null && (!Number.isSafeInteger(row.expectedRevision) || Number(row.expectedRevision) < 0))
-    || typeof row.description !== "string" || row.description.trim().length < 1 || row.description.trim().length > 200
-    || !Number.isSafeInteger(row.amountCents) || Number(row.amountCents) <= 0 || typeof row.cancel !== "boolean"
-    || (row.cancel && !row.chargeId) || typeof row.competenceDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.competenceDate)) return null;
+    || typeof row.cancel !== "boolean" || (row.cancel && !row.chargeId)
+    || typeof row.competenceDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.competenceDate)) return null;
   const parsed = new Date(`${row.competenceDate}T12:00:00Z`);
   if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== row.competenceDate) return null;
-  return { chargeId: row.chargeId, expectedRevision: row.chargeId ? Number(row.expectedRevision) : null, requestId: row.requestId,
-    description: row.description.trim(), amountCents: Number(row.amountCents), competenceDate: row.competenceDate, cancel: row.cancel };
+  const base = { chargeId: row.chargeId as string | null, expectedRevision: row.chargeId ? Number(row.expectedRevision) : null,
+    requestId: row.requestId, competenceDate: row.competenceDate, cancel: row.cancel };
+  if (row.cancel) {
+    if (typeof row.description !== "string" || row.description.trim().length < 1 || row.description.trim().length > 200
+      || !Number.isSafeInteger(row.amountCents) || Number(row.amountCents) <= 0) return null;
+    return { ...base, description: row.description.trim(), amountCents: Number(row.amountCents), items: [] };
+  }
+  const items = parseProductPicks(row.items);
+  return items ? { ...base, description: "", amountCents: 0, items } : null;
 }
 export function parseDistributionInput(value: unknown): DistributionInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -131,6 +142,11 @@ export function distributionErrorMessage(code: string) {
   if (/LODGING_CHANNEL_UNVERIFIED/.test(code)) return "A Stays não informou a origem desta hospedagem. Confira se o recebimento é direto ou por OTA antes de distribuir.";
   if (/CONSUMPTION_SOURCE_CHANGED/.test(code)) return "A conta de consumo mudou no app. Revise-a na página Consumo antes de corrigir os itens aqui.";
   if (/CONSUMPTION_ADJUSTMENT_CONFLICT/.test(code)) return "Esta cobrança mudou. Atualize a reserva antes de salvar a correção.";
+  if (/MIGRATION_REQUIRED_PRODUCTS/.test(code)) return "O consumo foi salvo, mas sem os produtos: o banco ainda não recebeu a atualização (06). Avise o responsável antes de lançar outros.";
+  if (/PRODUCT_PRICE_CHANGED/.test(code)) return "O preço de algum produto mudou no cardápio enquanto a tela estava aberta. Feche e abra de novo para ver o preço atual.";
+  if (/LEGACY_LOCAL_ITEM/.test(code)) return "Há itens digitados à mão numa correção antiga, que não são produtos do cardápio. Retire-os e escolha os produtos do cardápio.";
+  if (/PRODUCT_UNAVAILABLE/.test(code)) return "Algum produto saiu do cardápio ou mudou. Atualize a página e escolha os produtos de novo.";
+  if (/CONSUMPTION_NOTE_LIVE/.test(code)) return "Este consumo já tem nota de consumo emitida ou em envio. Cancele a nota antes de mudar ou excluir o consumo.";
   if (/CONSUMPTION_ITEMS_INVALID/.test(code)) return "Revise os itens e valores do consumo. O total precisa ser positivo e corresponder à soma dos itens.";
   if (/OTA_LODGING_REQUIRES_BATCH/.test(code)) return "Hospedagem de OTA é quitada pelo lote. Distribua diretamente apenas extras e consumo desta reserva.";
   if (/CHARGE_COMPOSITION_UNAVAILABLE/.test(code)) return "A Stays não separou hospedagem e extras desta reserva. Confira os valores antes de criar cobranças ou lote.";

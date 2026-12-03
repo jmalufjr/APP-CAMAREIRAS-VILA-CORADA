@@ -12,10 +12,10 @@
  *      ser cobrado duas vezes. Se essa nota antiga for cancelada, o consumo volta a ficar pendente.
  *  R2. Motivos de pendência decididos aqui:
  *      e) consumo do aplicativo com valor ajustado à mão que não fecha com produtos de verdade;
- *      f) consumo lançado à mão sem os produtos. Hoje o banco não guarda os produtos de um lançamento à mão
- *         (save_manual_consumption só grava descrição, valor e competência): o caminho é lançar os produtos pelo
- *         aplicativo de consumo, na conta da suíte, e cancelar o lançamento à mão. Com produtos gravados na
- *         cobrança (local_items), a nota sai com eles.
+ *      f) consumo lançado à mão sem os produtos (lançamentos antigos, de antes de 03/12/2026). Desde então o
+ *         consumo à mão só se lança com produtos do cardápio, gravados na cobrança (local_items) pelo
+ *         save_manual_consumption (supabase/gestao/06-gestao-consumo-produtos.sql), e a nota sai com eles. O
+ *         caminho para um antigo é editá-lo e escolher os produtos.
  *      (produto sem vínculo e produto aguardando a contabilidade vêm da prévia da nota, com as frases daqui;
  *       conta ainda sem pagamento vira "aguardando pagamento".)
  *      d) conta paga sem forma de pagamento NÃO bloqueia: a confirmação da emissão pede a forma de pagamento.
@@ -192,7 +192,7 @@ export const OLD_LODGING_NOTE_CHECK_MESSAGE = "A nota de hospedagem antiga pode 
  * é lançar os produtos pelo aplicativo de consumo (conta da suíte), que gera a nota de consumo, e cancelar o
  * lançamento à mão (para o hóspede não pagar duas vezes).
  */
-export const MANUAL_WITHOUT_ITEMS_MESSAGE = "Consumo lançado sem os produtos. Para emitir a nota de consumo, lance os produtos pelo aplicativo de consumo, na conta da suíte, e cancele este lançamento à mão.";
+export const MANUAL_WITHOUT_ITEMS_MESSAGE = "Consumo lançado sem os produtos. Para emitir a nota de consumo, edite este consumo e escolha os produtos do cardápio.";
 export const CONSUMPTION_ROUTE_MESSAGES: Record<ConsumptionRouteReason, string | null> = {
   ready: null,
   consumption_note_exists: null,
