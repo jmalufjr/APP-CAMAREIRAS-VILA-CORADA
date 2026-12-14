@@ -255,11 +255,15 @@ import {
 } from "./nfce-issuance.server";
 import { unsealNfcePayload } from "./nfce/sealed-payload.server";
 import { ACCOUNTANT_CATALOG_VERSION } from "./notes-contract";
+import { consumptionNoteBaseCents } from "./consumption-note-routing";
 
 const ACCOUNT = "11111111-1111-4111-8111-111111111111";
 const WATER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const SNACK = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const DOUBT = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const COCONUT = "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0";
+const CAIPIRINHA = "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1";
+const CORKAGE = "e2e2e2e2-e2e2-4e2e-8e2e-e2e2e2e2e2e2";
 const REQUEST_A = "a0000000-0000-4000-8000-000000000001";
 const REQUEST_B = "b0000000-0000-4000-8000-000000000002";
 const PROTOCOL = "124260000000001";
@@ -365,16 +369,16 @@ describe("NFC-e preview (live account, readable blocks)", () => {
     expect(state.core.authorizeNfce).not.toHaveBeenCalled();
   });
 
-  it("b) produto aguardando a contabilidade: a conta fica pendente, com o nome do produto", async () => {
-    setBill({}, [line("minibar", WATER, "Água sem gás", 1, 500), line("pool_bar", DOUBT, "Americano", 1, 3500)]);
+  it("b) Americano e Água de Coco, liberados pela direção em 14/12/2026, saem na nota com a classificação definida", async () => {
+    state.links = [link("pool_bar", DOUBT, 22), link("pool_bar", COCONUT, 30)];
+    setBill({}, [line("pool_bar", DOUBT, "Americano", 1, 3500), line("pool_bar", COCONUT, "Água de Coco", 1, 1000)]);
     const preview = await previewNfce(ACCOUNT);
-    expect(preview.canIssue).toBe(false);
-    expect(preview.items[1].classification).toBeNull();
-    expect(preview.items[1].blocks).toMatchObject([{ code: "PRODUCT_PENDING_REVIEW", productId: DOUBT, href: "/gestao/fiscal/produtos",
-      message: "Aguardando classificação da contabilidade: Americano." }]);
-    expect(await code(issue())).toBe("ISSUE_BLOCKED");
-    expect(state.docs).toEqual([]);
-    expect(state.core.authorizeNfce).not.toHaveBeenCalled();
+    expect(preview).toMatchObject({ canIssue: true, blocks: [] });
+    expect(preview.items.map(item => [item.description, item.classification])).toEqual([
+      ["Americano", { catalogVersion: ACCOUNTANT_CATALOG_VERSION, catalogSourceRow: 22, catalogDescription: "Americano", unit: "COPO", ncm: "22089000",
+        cest: "0202300", cfop: "5101", icmsOrigin: "0", csosn: "102", pisCst: "49", cofinsCst: "49" }],
+      ["Água de Coco", { catalogVersion: ACCOUNTANT_CATALOG_VERSION, catalogSourceRow: 30, catalogDescription: "Água de Coco", unit: "UN", ncm: "20098921",
+        cest: null, cfop: "5101", icmsOrigin: "0", csosn: "102", pisCst: "49", cofinsCst: "49" }]]);
   });
 
   it("c) conta ainda não paga: a nota só sai depois do pagamento", async () => {
@@ -704,6 +708,64 @@ describe("NFC-e preview (live account, readable blocks)", () => {
   });
 });
 
+describe("taxa de rolha: serviço, nunca item da nota; segue a regra da taxa de serviço de 10%", () => {
+  // Caipirinha R$ 30 + taxa de rolha R$ 25 no bar: 10% sobre o bar = R$ 5,50; total cobrado R$ 60,50.
+  beforeEach(() => {
+    state.links = [link("pool_bar", CAIPIRINHA, 23), link("pool_bar", CORKAGE, 38)];
+    setBill({}, [line("pool_bar", CAIPIRINHA, "Caipirinha", 1, 3000), line("pool_bar", CORKAGE, "Taxa de rolha", 1, 2500)]);
+  });
+
+  it("fora da nota (excluded): a nota leva só a Caipirinha; a taxa de serviço soma a rolha e a base fecha com a cobrança", async () => {
+    const preview = await previewNfce(ACCOUNT);
+    expect(preview).toMatchObject({ canIssue: true, blocks: [], productsCents: 3000, serviceFeeCents: 3050, serviceChargeCents: 2500,
+      serviceFeeMode: "excluded", amountCents: 3000, paidCents: 6050 });
+    expect(preview.items.map(item => [item.lineNumber, item.description, item.totalCents])).toEqual([[1, "Caipirinha", 3000]]);
+    expect(preview.warnings).toContain("Inclui taxa de rolha de R$ 25,00: é serviço, não entra como item da nota e segue a regra da taxa de serviço (fica fora da nota).");
+    // a base da nota (valor + taxa fora dela) é o valor cobrado na reserva
+    expect(consumptionNoteBaseCents(preview)).toBe(state.charges[0].amountCents);
+    expect(await issue()).toMatchObject({ outcome: "issued" });
+    expect(doc()).toMatchObject({ amount_cents: 3000, service_fee_cents: 3050, service_fee_mode: "excluded", item_count: 1 });
+    expect(sealed().items.map(item => [item.description, item.totalCents, item.otherCents ?? 0, item.ncm])).toEqual([["Caipirinha", 3000, 0, "22089000"]]);
+    expect(sealed().payments).toEqual([{ tPag: "20", amountCents: 3000 }]);
+  });
+
+  it("dentro da nota (voutro): a rolha vai em outras despesas, rateada no bar; o valor da nota é o total cobrado", async () => {
+    vi.stubEnv("FISCAL_NFCE_SERVICE_FEE_MODE", "voutro");
+    const preview = await previewNfce(ACCOUNT);
+    expect(preview).toMatchObject({ canIssue: true, blocks: [], productsCents: 3000, serviceFeeCents: 3050, serviceChargeCents: 2500,
+      serviceFeeMode: "voutro", amountCents: 6050 });
+    expect(preview.items).toHaveLength(1);
+    expect(consumptionNoteBaseCents(preview)).toBe(state.charges[0].amountCents);
+    expect(serviceFeeNote(preview)).toBe("Taxa de serviço de 10% sobre o consumo do bar: R$ 5,50 e taxa de rolha (serviço): R$ 25,00, incluídas no valor da nota (outras despesas).");
+    expect(await issue()).toMatchObject({ outcome: "issued" });
+    expect(doc()).toMatchObject({ amount_cents: 6050, service_fee_cents: 3050, service_fee_mode: "voutro", item_count: 1 });
+    expect(sealed().items.map(item => [item.description, item.totalCents, item.otherCents])).toEqual([["Caipirinha", 3000, 3050]]);
+    expect(state.core.buildNfceXml).toHaveBeenCalledWith(expect.objectContaining({ additionalInfo: serviceFeeNote(preview) }));
+  });
+
+  it("R5: a trava do recebimento usa a base com a rolha; sem o recebimento todo, nada sai", async () => {
+    state.charges = [{ ...state.charges[0], distributedCents: 6000 }];
+    const preview = await previewNfce(ACCOUNT);
+    expect(preview).toMatchObject({ canIssue: false, blocks: [{ code: "RECEIPT_MISSING", message: expect.stringContaining("Recebido na reserva: R$ 60,00 de R$ 60,50.") }] });
+    expect(await code(issue())).toBe("ISSUE_BLOCKED");
+    expect(state.docs).toEqual([]);
+  });
+
+  it("a soma da mercadoria com a rolha tem de fechar com os produtos da conta", async () => {
+    state.bill = { ...state.bill!, totals: { ...(state.bill!.totals as Row), productsCents: 3000 } };
+    expect((await previewNfce(ACCOUNT)).blocks).toContainEqual(expect.objectContaining({ code: "TOTAL_MISMATCH" }));
+  });
+
+  it("conta só com taxa de rolha: bloqueada, sem mercadoria para a nota de consumo", async () => {
+    setBill({}, [line("pool_bar", CORKAGE, "Taxa de rolha", 1, 2500)]);
+    const preview = await previewNfce(ACCOUNT);
+    expect(preview).toMatchObject({ canIssue: false, items: [], serviceChargeCents: 2500,
+      blocks: [{ code: "ACCOUNT_EMPTY", message: "Esta conta só tem taxa de rolha (serviço); não há mercadoria para nota de consumo." }] });
+    expect(await code(issue())).toBe("ISSUE_BLOCKED");
+    expect(state.docs).toEqual([]);
+  });
+});
+
 describe("f) consumo lançado à mão: nota de consumo pela cobrança da reserva, só com os produtos gravados nela", () => {
   const CHARGE = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
   const manualOptions = { source: "manual" as const };
@@ -765,6 +827,30 @@ describe("f) consumo lançado à mão: nota de consumo pela cobrança da reserva
     expect((await previewNfce(CHARGE, manualOptions)).blocks[0]).toMatchObject({ code: "ALREADY_ISSUED" });
     expect(await code(issueManual(REQUEST_B, { ...confirm, paymentMethod: "pix" }))).toBe("ALREADY_ISSUED");
     expect(state.core.authorizeNfce).toHaveBeenCalledTimes(1);
+  });
+
+  it("taxa de rolha gravada na cobrança: fica fora dos itens, soma na taxa de serviço e a base continua igual ao valor lançado", async () => {
+    state.links = [link("pool_bar", CAIPIRINHA, 23), link("pool_bar", CORKAGE, 38)];
+    extra.manualCharge = { ...extra.manualCharge!, amountCents: 5500, localItems: [
+      { id: `pool_bar:${CAIPIRINHA}`, category: "pool_bar", description: "Caipirinha", quantity: 1, totalCents: 3000 },
+      { id: `pool_bar:${CORKAGE}`, category: "pool_bar", description: "Taxa de rolha", quantity: 1, totalCents: 2500 }] };
+    const preview = await previewNfce(CHARGE, manualOptions);
+    expect(preview).toMatchObject({ canIssue: true, blocks: [], productsCents: 3000, serviceFeeCents: 2500, serviceChargeCents: 2500,
+      serviceFeeMode: "excluded", amountCents: 3000, paidCents: 5500 });
+    expect(preview.items.map(item => [item.lineNumber, item.description])).toEqual([[1, "Caipirinha"]]);
+    expect(consumptionNoteBaseCents(preview)).toBe(5500);
+    const confirm = { requireConfirmation: true, expectedAmountCents: 3000, expectedItemsHash: preview.itemsHash, paymentMethod: "pix" };
+    expect(await issueManual(REQUEST_A, confirm)).toMatchObject({ outcome: "issued", document: { amountCents: 3000 } });
+    expect(sealed().items.map(item => item.description)).toEqual(["Caipirinha"]);
+    // Recebido a menos que o valor lançado (mercadoria + rolha): sem nota.
+    state.docs = [];
+    extra.manualDistributed = 3000;
+    expect((await previewNfce(CHARGE, manualOptions)).blocks).toMatchObject([{ code: "RECEIPT_MISSING" }]);
+    // Só a rolha gravada: não há mercadoria para a nota.
+    extra.manualDistributed = null;
+    extra.manualCharge = { ...extra.manualCharge!, amountCents: 2500, localItems: [(extra.manualCharge!.localItems as unknown[])[1]] };
+    expect(await previewNfce(CHARGE, manualOptions)).toMatchObject({ canIssue: false, items: [],
+      blocks: [{ code: "ACCOUNT_EMPTY", message: "Esta conta só tem taxa de rolha (serviço); não há mercadoria para nota de consumo." }] });
   });
 
   it("R5: consumo lançado à mão sem o recebimento todo na reserva não tem nota, nem pelo pedido direto", async () => {

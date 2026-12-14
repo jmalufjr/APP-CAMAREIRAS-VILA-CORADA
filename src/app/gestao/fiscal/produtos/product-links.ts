@@ -22,7 +22,13 @@ export type CatalogLine = {
   accountantNote: string;
   /** true = a contabilidade ainda não fechou a classificação desta linha. */
   pending: boolean;
+  /** true = linha de serviço (ex.: taxa de rolha): pronta, mas fica fora da nota como item (segue a taxa de serviço). */
+  serviceCharge?: boolean;
 };
+
+/** Selo da linha de serviço (taxa de rolha) na tela de Produtos. */
+export const SERVICE_CHARGE_LABEL = "Serviço — fora da nota como item";
+export const SERVICE_CHARGE_DESCRIPTION = "Não é mercadoria: não entra como item da nota de consumo; segue a regra da taxa de serviço de 10%.";
 
 export type ProductLink = {
   catalogSourceRow: number;

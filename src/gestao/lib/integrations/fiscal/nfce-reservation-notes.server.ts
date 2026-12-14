@@ -15,7 +15,7 @@ import {
 import { getInvoiceEditor, issuanceConfigured, listInvoices } from "./invoice.server";
 import { nfceIssuanceEnabled, nfceIssuanceEnvironment } from "./nfce-config.server";
 import type { NfceConsumerView } from "./nfce-consumer";
-import { formatBrl } from "./nfce-items";
+import { SERVICE_CHARGE_ONLY_MESSAGE, formatBrl } from "./nfce-items";
 import { nfceErrorMessage } from "./nfce-errors";
 import { nfceIssuanceReadiness, previewNfce } from "./nfce-issuance.server";
 import {
@@ -292,8 +292,9 @@ async function lodgingCard(reference: string, externalId: string): Promise<{ car
 
 function serviceFeeNote(preview: NfceIssuePreview): string | null {
   if (preview.serviceFeeCents <= 0) return null;
-  return preview.serviceFeeMode === "excluded" ? `Taxa de serviço (fora da nota): ${formatBrl(preview.serviceFeeCents)}`
-    : `Taxa de serviço (incluída na nota): ${formatBrl(preview.serviceFeeCents)}`;
+  const corkage = preview.serviceChargeCents && preview.serviceChargeCents > 0 ? ` (inclui taxa de rolha ${formatBrl(preview.serviceChargeCents)})` : "";
+  return preview.serviceFeeMode === "excluded" ? `Taxa de serviço (fora da nota): ${formatBrl(preview.serviceFeeCents)}${corkage}`
+    : `Taxa de serviço (incluída na nota): ${formatBrl(preview.serviceFeeCents)}${corkage}`;
 }
 
 export async function getReservationNotesPanel(reference: string): Promise<ReservationNotesPanel> {
@@ -366,8 +367,11 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
     const history = every.filter(document => document.environment === environment);
     const document = (preview?.existing?.environment === environment ? preview.existing : null) ?? history[0] ?? null;
     const hasConsumption = !!preview && (preview.items.length > 0 || (preview.courtesyItems?.length ?? 0) > 0);
-    const real = consumptionAccountState({ charge: chargeByAccount.get(accountId) ?? null, documents: every,
+    const computed = consumptionAccountState({ charge: chargeByAccount.get(accountId) ?? null, documents: every,
       accountStatus: preview?.accountStatus ?? null, hasConsumption }, routing);
+    // Só taxa de rolha (serviço, nunca item da nota): sem mercadoria não há nota de consumo; não fica pendente (igual aos selos).
+    const serviceOnly = computed.state === "pending" && !!preview && preview.items.length === 0 && (preview.serviceChargeCents ?? 0) > 0;
+    const real = serviceOnly ? { ...computed, state: null, message: SERVICE_CHARGE_ONLY_MESSAGE, resolve: null } : computed;
     // real.state null = a conta não conta para o estado da reserva (igual aos selos). O cartão mostra o MESMO estado
     // que a reserva tem por causa dela ("não se aplica"), com a frase que explica quando é conta paga com consumo
     // ainda não lançada na reserva. Conta que não deu para ler fica "indisponível" e deixa o estado da reserva

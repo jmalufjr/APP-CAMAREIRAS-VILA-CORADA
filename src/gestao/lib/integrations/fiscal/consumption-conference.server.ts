@@ -7,6 +7,9 @@ import {
   buildConsumptionConference, type ConferenceBill, type ConferenceCharge, type ConferenceNote, type ConsumptionConferenceRead,
 } from "./consumption-conference";
 import { nfceProductionActive, nfceStartDate } from "./consumption-note-routing";
+import { onlyServiceChargeLines } from "./nfce-items";
+import { productMapKey, type ProductMapEntry } from "./notes-contract";
+import { listProductMap } from "./notes-read.server";
 
 /**
  * Leitura da "Conferência do consumo" (Fiscal > Contabilidade). Somente leitura, nos dois bancos:
@@ -42,7 +45,7 @@ function housekeepingClient() {
   return createAdminClient();
 }
 
-async function readPaidBills(since: string): Promise<{ bills: ConferenceBill[]; incomplete: boolean }> {
+async function readPaidBills(since: string, links: ReadonlyMap<string, ProductMapEntry> | null): Promise<{ bills: ConferenceBill[]; incomplete: boolean }> {
   const client = housekeepingClient();
   const { data, error, count } = await client.from("room_bills")
     .select("id, status, stays_reservation_id, service_charge_waived, paid_at, guest_name_hint, rooms(number)", { count: "exact" })
@@ -55,7 +58,15 @@ async function readPaidBills(since: string): Promise<{ bills: ConferenceBill[]; 
     const { minibar, poolbar } = await readItemRows(client, part.map(row => row.id));
     for (const row of part) {
       const totals = computeBillTotals(row.id, minibar, poolbar, row.service_charge_waived === true);
-      bills.push({ accountId: row.id.toLowerCase(), reservationExternalId: row.stays_reservation_id || null,
+      // Conta só com taxa de rolha (serviço): sem mercadoria, nunca terá nota de consumo.
+      const lines = [
+        ...minibar.filter(item => item.bill_id === row.id).map(item => ({ category: "minibar" as const, productId: item.minibar_item_id,
+          totalCents: Math.round(item.quantity * item.price_snapshot * 100) })),
+        ...poolbar.filter(item => item.bar_comandas.bill_id === row.id).map(item => ({ category: "pool_bar" as const, productId: item.poolbar_item_id,
+          totalCents: Math.round(item.quantity * item.price_snapshot * 100) })),
+      ];
+      const serviceOnly = !!links && onlyServiceChargeLines(lines, links);
+      bills.push({ ...(serviceOnly ? { serviceOnly: true } : {}), accountId: row.id.toLowerCase(), reservationExternalId: row.stays_reservation_id || null,
         suiteLabel: row.rooms?.number ? `Suíte ${row.rooms.number}` : null, guestName: row.guest_name_hint?.trim() || null,
         totalCents: Math.round(totals.grandTotal * 100), paidAt: row.paid_at });
     }
@@ -72,8 +83,11 @@ export async function readConsumptionConference(now: Date = new Date()): Promise
     const { data: property, error: propertyError } = await db.from("properties").select("id").eq("name", "Vila Corada").single();
     if (propertyError || !property) throw new Error("FISCAL_UNAVAILABLE");
     const since = new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
+    // Vínculos aprovados (melhor esforço): só servem para reconhecer conta só com taxa de rolha.
+    const productMap = await listProductMap();
+    const links = productMap.available ? new Map(productMap.entries.map(entry => [productMapKey(entry.category, entry.productId), entry])) : null;
     const [paid, notesRead] = await Promise.all([
-      readPaidBills(since),
+      readPaidBills(since, links),
       db.from("nfce_documents").select("account_id,status,number,reservation_external_id,reservation_reference,amount_cents,service_fee_cents,service_fee_mode,issued_at,created_at", { count: "exact" })
         .eq("property_id", property.id).eq("environment", "production").in("status", ["issued", "submitting", "unknown"])
         .order("created_at", { ascending: false }).limit(MAX_NOTES),

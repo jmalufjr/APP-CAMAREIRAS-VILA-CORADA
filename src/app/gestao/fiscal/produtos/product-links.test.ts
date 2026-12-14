@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountantCatalog } from "@/gestao/lib/integrations/fiscal/nfce-accountant-catalog";
+import { accountantCatalog, isCatalogRowPending, isServiceChargeRow } from "@/gestao/lib/integrations/fiscal/nfce-accountant-catalog";
 import {
   comparableName, describeProduct, exactMatches, matchesProductFilter, normalizeProductLinks, productCounts, suggestCatalogLine,
   type CatalogLine, type RealProduct,
@@ -34,9 +34,10 @@ describe("sugestão de linha da planilha pelo nome", () => {
     expect(suggestCatalogLine({ category: "minibar", name: "  " }, catalog)).toBeNull();
   });
 
-  it("a planilha real tem exatamente três linhas aguardando a contabilidade", () => {
-    const pending = accountantCatalog.filter(item => item.clarificationPending || !item.ncm || !item.cfop);
-    expect(pending).toHaveLength(3);
+  it("a planilha real não tem mais linha aguardando a contabilidade; a taxa de rolha é serviço, pronta e sem NCM", () => {
+    expect(accountantCatalog.filter(isCatalogRowPending)).toHaveLength(0);
+    const corkage = accountantCatalog.filter(isServiceChargeRow);
+    expect(corkage.map(item => [item.sourceRow, item.ncm])).toEqual([[38, null]]);
   });
 });
 

@@ -15,7 +15,7 @@ import {
   productMapKey,
   type ConsumptionCategory, type NfceBlock, type NfcePreviewItem, type NfceServiceFeeMode, type ProductMapEntry,
 } from "./notes-contract";
-import { CONSUMPTION_CATEGORY_LABELS, resolveClassification } from "./product-map";
+import { CONSUMPTION_CATEGORY_LABELS, resolveClassification, serviceChargeRowFor } from "./product-map";
 
 export type RawNfceLine = {
   category: ConsumptionCategory;
@@ -71,6 +71,39 @@ export function splitCourtesyItems(grouped: readonly Omit<NfcePreviewItem, "clas
   return { charged, courtesy };
 }
 
+/** Conta (ou lançamento) só com serviço (taxa de rolha): não há mercadoria para a nota de consumo. */
+export const SERVICE_CHARGE_ONLY_MESSAGE = "Esta conta só tem taxa de rolha (serviço); não há mercadoria para nota de consumo.";
+
+type GroupedNfceItem = Omit<NfcePreviewItem, "classification" | "blocks">;
+/**
+ * Separa os itens de SERVIÇO (vínculo aprovado numa linha "service_charge" da tabela atual, ex.: taxa de rolha) das
+ * mercadorias. Serviço nunca é item da NFC-e: o valor dele soma na taxa de serviço (serviceChargeCents) e segue a
+ * mesma regra da taxa de 10% (fora da nota ou em outras despesas). As mercadorias são renumeradas a partir de 1.
+ */
+export function splitServiceChargeItems<T extends GroupedNfceItem>(items: readonly T[], links: ReadonlyMap<string, ProductMapEntry>,
+  catalog?: readonly AccountantCatalogProduct[]) {
+  const isService = (item: T) => {
+    const link = links.get(productMapKey(item.category, item.productId));
+    return !!link && link.status === "approved" && serviceChargeRowFor(item.category, link, catalog) !== null;
+  };
+  const goods = items.filter(item => !isService(item)).map((item, index) => ({ ...item, lineNumber: index + 1 }));
+  const serviceCharges = items.filter(isService).map(item => ({ description: item.description || "sem nome", quantity: item.quantity, totalCents: item.totalCents }));
+  return { goods, serviceCharges, serviceChargeCents: serviceCharges.reduce((sum, item) => sum + item.totalCents, 0) };
+}
+
+/**
+ * A conta (ou cobrança) só tem SERVIÇO cobrado (ex.: só taxa de rolha) e nenhuma mercadoria: nunca terá nota de
+ * consumo. Linhas de valor zero (cortesia) não contam. Sem linha cobrada, false.
+ */
+export function onlyServiceChargeLines(lines: readonly { category: ConsumptionCategory; productId: string; totalCents: number }[],
+  links: ReadonlyMap<string, ProductMapEntry>, catalog?: readonly AccountantCatalogProduct[]): boolean {
+  const charged = lines.filter(line => line.totalCents > 0);
+  return charged.length > 0 && charged.every(line => {
+    const link = links.get(productMapKey(line.category, line.productId.toLowerCase()));
+    return !!link && link.status === "approved" && serviceChargeRowFor(line.category, link, catalog) !== null;
+  });
+}
+
 /** Classificação fiscal de um item pelo vínculo APROVADO do produto; sem vínculo válido, o item bloqueia a nota. */
 export function classifyNfceItem(item: Omit<NfcePreviewItem, "classification" | "blocks">, links: ReadonlyMap<string, ProductMapEntry>,
   catalog?: readonly AccountantCatalogProduct[]): NfcePreviewItem {
@@ -90,8 +123,11 @@ export function classifyNfceItem(item: Omit<NfcePreviewItem, "classification" | 
   const resolved = resolveClassification(item.category, item.productId, link, catalog);
   if (resolved.ok) return { ...item, classification: resolved.classification, blocks };
   if (resolved.reason === "pending")
-    // b) produto aguardando a contabilidade (ex.: Americano, Água de coco, Taxa de rolha).
+    // b) produto aguardando a contabilidade.
     blocks.push(block("PRODUCT_PENDING_REVIEW", `${productAwaitingAccountantMessage(name)}.`));
+  else if (resolved.reason === "service_charge")
+    // Não deveria chegar aqui: a prévia separa antes os itens de serviço (splitServiceChargeItems).
+    blocks.push(block("PRODUCT_CLASSIFICATION_INVALID", `O produto "${name}" é serviço (${resolved.catalogDescription}) e não entra como item da nota.`));
   else if (resolved.reason === "incomplete")
     blocks.push(block("PRODUCT_CLASSIFICATION_INVALID", `O produto "${name}" está vinculado a "${resolved.catalogDescription}", que está com a classificação fiscal incompleta.`));
   else

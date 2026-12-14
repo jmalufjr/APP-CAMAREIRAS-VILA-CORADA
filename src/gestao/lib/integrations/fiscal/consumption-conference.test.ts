@@ -76,4 +76,11 @@ describe("conferência do consumo", () => {
     expect(noStart).toMatchObject({ receiptWithoutNote: null, receiptWithoutNoteSkipped: CONFERENCE_SKIPPED_NO_START });
     expect(conferenceIsEmpty(noStart)).toBe(true);
   });
+
+  it("conta só com taxa de rolha (serviço) nunca terá nota de consumo: não fica em \"recebida, ainda sem nota\"", () => {
+    const bills = [bill(A), bill(B, { serviceOnly: true })];
+    const charges = new Map([[A, charge(A)], [B, charge(B)]]);
+    const result = buildConsumptionConference({ ...ON, bills, charges, notes: [] });
+    expect(result.receiptWithoutNote?.map(item => item.accountId)).toEqual([A]);
+  });
 });

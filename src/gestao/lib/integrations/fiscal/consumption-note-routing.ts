@@ -308,6 +308,24 @@ export function itemizedConsumptionLines(items: readonly unknown[] | null | unde
   return total === expectedTotalCents ? lines : null;
 }
 
+/**
+ * Os produtos gravados numa cobrança (itens corrigidos à mão, senão os que vieram do aplicativo), só para saber QUAIS
+ * produtos ela tem (ex.: conta só com taxa de rolha). null = sem itens, ou algum item que não é produto do cardápio.
+ */
+export function chargeProductLines(charge: Pick<RoutingCharge, "localItems" | "sourceItems">):
+  { category: "minibar" | "pool_bar"; productId: string; totalCents: number }[] | null {
+  const items = charge.localItems ?? charge.sourceItems;
+  if (!Array.isArray(items) || !items.length) return null;
+  const lines: { category: "minibar" | "pool_bar"; productId: string; totalCents: number }[] = [];
+  for (const raw of items) {
+    const item = raw as RoutingChargeItem | null;
+    const match = item && typeof item.id === "string" ? PRODUCT_ITEM_ID.exec(item.id) : null;
+    if (!match) return null;
+    lines.push({ category: match[1].toLowerCase() as "minibar" | "pool_bar", productId: match[2].toLowerCase(), totalCents: Number(item!.totalCents) || 0 });
+  }
+  return lines;
+}
+
 /** Nota de hospedagem viva: emitida, ou enviada e ainda sem confirmação. */
 export function lodgingNoteLive(invoice: RoutingLodgingInvoice): boolean {
   return !!invoice && (invoice.status === "issued" || invoice.status === "submitting" || invoice.status === "unknown");

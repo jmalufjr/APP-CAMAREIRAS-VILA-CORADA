@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AccountantCatalogProduct } from "./nfce-accountant-catalog";
 import {
   allocateServiceFee, classifyNfceItem, formatBrl, groupNfceLines, nfceItemCode, nfceItemInputs, nfceItemsHash, nfcePayment,
-  nfcePaymentInputs, sealedNfceItems, type RawNfceLine, splitCourtesyItems,
+  nfcePaymentInputs, onlyServiceChargeLines, sealedNfceItems, splitServiceChargeItems, type RawNfceLine, splitCourtesyItems,
 } from "./nfce-items";
 import { ACCOUNTANT_CATALOG_VERSION, productMapKey, type ProductMapEntry } from "./notes-contract";
 
@@ -19,7 +19,10 @@ const catalog: AccountantCatalogProduct[] = [
     cfop: "5101", icmsOrigin: "0", csosn: "102", pisCst: "49", cofinsCst: "49", accountantNote: "", clarificationPending: true },
   { sourceRow: 31, section: "Bar da piscina", description: "Água sem gás", referencePriceCents: 500, unit: "UN", ncm: "22011000", cest: "0300504",
     cfop: "5405", icmsOrigin: "0", csosn: "500", pisCst: "04", cofinsCst: "04", accountantNote: "", clarificationPending: false },
+  { sourceRow: 38, section: "Bar da piscina", description: "Taxa de rolha sintética", referencePriceCents: 2500, unit: "UN", ncm: null, cest: null,
+    cfop: null, icmsOrigin: null, csosn: null, pisCst: null, cofinsCst: null, accountantNote: "", clarificationPending: false, nfceTreatment: "service_charge" },
 ];
+const CORKAGE = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const link = (category: "minibar" | "pool_bar", productId: string, catalogSourceRow: number, extra: Partial<ProductMapEntry> = {}): [string, ProductMapEntry] =>
   [productMapKey(category, productId), { category, productId, catalogVersion: ACCOUNTANT_CATALOG_VERSION, catalogSourceRow, productName: "sintético",
     status: "approved", revision: 1, actor: "synthetic", note: null, updatedAt: "2026-11-20T12:00:00Z", ...extra }];
@@ -133,6 +136,41 @@ describe("cortesia (item de valor zero)", () => {
     expect(splitCourtesyItems(charged)).toEqual({ charged, courtesy: [] });
     // só cortesia: não sobra item para a nota
     expect(splitCourtesyItems(grouped.filter(item => item.unitPriceCents === 0)).charged).toEqual([]);
+  });
+});
+
+describe("taxa de rolha (linha de serviço): nunca item da nota", () => {
+  const grouped = groupNfceLines([
+    { category: "pool_bar", productId: CORKAGE, description: "Taxa de rolha", quantity: 2, unitPriceCents: 2500 },
+    { category: "pool_bar", productId: SNACK, description: "Bolinho", quantity: 1, unitPriceCents: 6000 },
+    { category: "minibar", productId: WATER, description: "Água sem gás", quantity: 1, unitPriceCents: 500 },
+  ]);
+  const links = new Map([link("minibar", WATER, 7), link("pool_bar", SNACK, 12), link("pool_bar", CORKAGE, 38)]);
+
+  it("separa a rolha das mercadorias, renumera as mercadorias e soma o valor do serviço", () => {
+    const { goods, serviceCharges, serviceChargeCents } = splitServiceChargeItems(grouped, links, catalog);
+    expect(goods.map(item => [item.lineNumber, item.description])).toEqual([[1, "Água sem gás"], [2, "Bolinho"]]);
+    expect(serviceCharges).toEqual([{ description: "Taxa de rolha", quantity: 2, totalCents: 5000 }]);
+    expect(serviceChargeCents).toBe(5000);
+    // as mercadorias se classificam normalmente; a rolha, se chegasse à classificação, bloquearia (nunca vira item)
+    expect(goods.map(item => classifyNfceItem(item, links, catalog).blocks)).toEqual([[], []]);
+    const corkage = grouped.find(item => item.productId === CORKAGE)!;
+    expect(classifyNfceItem(corkage, links, catalog)).toMatchObject({ classification: null, blocks: [{ code: "PRODUCT_CLASSIFICATION_INVALID" }] });
+  });
+
+  it("vínculo removido, de versão antiga ou linha ainda pendente: não é tratado como serviço", () => {
+    const pendingCatalog = catalog.map(row => row.sourceRow === 38 ? { ...row, clarificationPending: true } : row);
+    for (const [map, rows] of [
+      [new Map([link("pool_bar", CORKAGE, 38, { status: "removed" })]), catalog],
+      [new Map([link("pool_bar", CORKAGE, 38, { catalogVersion: "2025-01-01" })]), catalog],
+      [new Map([link("pool_bar", CORKAGE, 38)]), pendingCatalog],
+    ] as const) expect(splitServiceChargeItems(grouped, map, rows).serviceChargeCents).toBe(0);
+  });
+
+  it("reconhece a conta só com serviço (cortesia de valor zero não conta)", () => {
+    expect(onlyServiceChargeLines([{ category: "pool_bar", productId: CORKAGE, totalCents: 2500 }, { category: "pool_bar", productId: SNACK, totalCents: 0 }], links, catalog)).toBe(true);
+    expect(onlyServiceChargeLines([{ category: "pool_bar", productId: CORKAGE, totalCents: 2500 }, { category: "pool_bar", productId: SNACK, totalCents: 6000 }], links, catalog)).toBe(false);
+    expect(onlyServiceChargeLines([], links, catalog)).toBe(false);
   });
 });
 

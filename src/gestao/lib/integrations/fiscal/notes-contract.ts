@@ -533,8 +533,11 @@ export type NfceIssuePreview = {
   items: NfcePreviewItem[];
   /** Soma dos itens (vProd). */
   productsCents: number;
+  /** Taxa de serviço da nota: a de 10% do bar mais a taxa de rolha (serviceChargeCents), que nunca é item. */
   serviceFeeCents: number;
   serviceFeeMode: NfceServiceFeeMode;
+  /** Parte de serviceFeeCents que é taxa de rolha (linha "service_charge" da tabela). Ausente = nenhuma. */
+  serviceChargeCents?: number;
   /** Valor da nota (vNF). */
   amountCents: number;
   /** Total que o hóspede pagou na conta (itens + taxa de serviço). */

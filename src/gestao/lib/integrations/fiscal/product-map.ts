@@ -3,7 +3,7 @@
  * Só regras puras: sem banco e sem rede. O vínculo que vale para emitir é sempre o APROVADO POR UMA PESSOA,
  * gravado com o id do produto; o nome só serve para SUGERIR, nunca para casar sozinho.
  */
-import { accountantCatalog, type AccountantCatalogProduct } from "./nfce-accountant-catalog";
+import { accountantCatalog, isServiceChargeRow, type AccountantCatalogProduct } from "./nfce-accountant-catalog";
 import { assessNfceCatalogProduct } from "./nfce-catalog";
 import { ACCOUNTANT_CATALOG_VERSION, type ConsumptionCategory, type NfceItemClassification } from "./notes-contract";
 
@@ -26,6 +26,8 @@ export type CatalogOption = {
   cest: string | null;
   cfop: string | null;
   csosn: string | null;
+  /** true = linha de serviço (ex.: taxa de rolha): fica fora da nota como item e soma na taxa de serviço. */
+  serviceCharge: boolean;
 };
 export type CatalogSuggestion = { sourceRow: number; description: string; match: "exact" | "similar"; state: CatalogRowState };
 
@@ -57,6 +59,8 @@ function structuralIssues(product: AccountantCatalogProduct, sourceProductId = "
 
 export function catalogRowState(product: AccountantCatalogProduct): CatalogRowState {
   if (product.clarificationPending) return "pending";
+  // Serviço liberado não tem códigos de mercadoria: está pronto, só que fora da nota como item.
+  if (isServiceChargeRow(product)) return "ready";
   return structuralIssues(product).length ? "incomplete" : "ready";
 }
 
@@ -65,6 +69,8 @@ const STATE_MESSAGES: Record<CatalogRowState, string | null> = {
   pending: "A contabilidade ainda não liberou este item.",
   incomplete: "A classificação fiscal deste item está incompleta.",
 };
+/** Frase da linha de serviço (taxa de rolha) para a tela de Produtos. */
+export const SERVICE_CHARGE_ROW_MESSAGE = "Serviço: fica fora da nota como item e entra junto com a taxa de serviço de 10%.";
 
 export function catalogOptions(catalog: readonly AccountantCatalogProduct[] = accountantCatalog): CatalogOption[] {
   const options: CatalogOption[] = [];
@@ -72,30 +78,44 @@ export function catalogOptions(catalog: readonly AccountantCatalogProduct[] = ac
     const category = categoryOf(product);
     if (!category) continue;
     const state = catalogRowState(product);
+    const serviceCharge = isServiceChargeRow(product);
     options.push({ sourceRow: product.sourceRow, category, description: product.description, unit: product.unit,
-      referencePriceCents: product.referencePriceCents, state, stateMessage: STATE_MESSAGES[state],
-      ncm: product.ncm, cest: product.cest, cfop: product.cfop, csosn: product.csosn });
+      referencePriceCents: product.referencePriceCents, state, stateMessage: serviceCharge ? SERVICE_CHARGE_ROW_MESSAGE : STATE_MESSAGES[state],
+      ncm: product.ncm, cest: product.cest, cfop: product.cfop, csosn: product.csosn, serviceCharge });
   }
   return options;
 }
 
 /**
  * Classificação fiscal pronta para a nota, ou o motivo de não servir.
- * "outdated": o vínculo aponta para uma versão antiga da tabela; "missing": a linha não existe nesta origem.
+ * "outdated": o vínculo aponta para uma versão antiga da tabela; "missing": a linha não existe nesta origem;
+ * "service_charge": a linha é serviço (taxa de rolha) e nunca vira item da nota (ver serviceChargeRowFor).
  */
 export function resolveClassification(category: ConsumptionCategory, productId: string, link: { catalogVersion: string; catalogSourceRow: number },
   catalog: readonly AccountantCatalogProduct[] = accountantCatalog,
-): { ok: true; classification: NfceItemClassification } | { ok: false; reason: "outdated" | "missing" | "pending" | "incomplete"; catalogDescription: string | null } {
+): { ok: true; classification: NfceItemClassification } | { ok: false; reason: "outdated" | "missing" | "pending" | "incomplete" | "service_charge"; catalogDescription: string | null } {
   if (link.catalogVersion !== ACCOUNTANT_CATALOG_VERSION) return { ok: false, reason: "outdated", catalogDescription: null };
   const product = findCatalogRow(category, link.catalogSourceRow, catalog);
   if (!product) return { ok: false, reason: "missing", catalogDescription: null };
   if (product.clarificationPending) return { ok: false, reason: "pending", catalogDescription: product.description };
+  if (isServiceChargeRow(product)) return { ok: false, reason: "service_charge", catalogDescription: product.description };
   if (structuralIssues(product, productId).length) return { ok: false, reason: "incomplete", catalogDescription: product.description };
   return { ok: true, classification: {
     catalogVersion: link.catalogVersion, catalogSourceRow: product.sourceRow, catalogDescription: product.description,
     unit: product.unit.trim(), ncm: product.ncm!, cest: product.cest?.trim() ? product.cest.trim() : null, cfop: product.cfop!,
     icmsOrigin: product.icmsOrigin!, csosn: product.csosn!, pisCst: product.pisCst!, cofinsCst: product.cofinsCst!,
   } };
+}
+
+/**
+ * A linha de serviço (taxa de rolha) a que o vínculo APROVADO aponta, na versão atual da tabela; null quando o vínculo
+ * é de mercadoria, de versão antiga, ou a linha ainda aguarda a contabilidade.
+ */
+export function serviceChargeRowFor(category: ConsumptionCategory, link: { catalogVersion: string; catalogSourceRow: number },
+  catalog: readonly AccountantCatalogProduct[] = accountantCatalog): AccountantCatalogProduct | null {
+  if (link.catalogVersion !== ACCOUNTANT_CATALOG_VERSION) return null;
+  const product = findCatalogRow(category, link.catalogSourceRow, catalog);
+  return product && isServiceChargeRow(product) ? product : null;
 }
 
 /** Só para comparar nomes: sem acento, sem pontuação, minúsculas; "gim" e "gin" contam como a mesma palavra. */

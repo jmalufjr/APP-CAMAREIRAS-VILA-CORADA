@@ -1,6 +1,6 @@
 import { DataCell, DataRow, DataTable, StatusPill } from "../_ui";
 import { money, plural } from "../fiscal-format";
-import type { CatalogLine } from "./product-links";
+import { SERVICE_CHARGE_LABEL, type CatalogLine } from "./product-links";
 import { CatalogCodes } from "./product-links-panel";
 import styles from "./produtos.module.css";
 
@@ -21,7 +21,7 @@ export function CatalogSheet({ catalog }: { catalog: readonly CatalogLine[] }) {
           {lines.map(line => <DataRow key={line.sourceRow}>
             <DataCell primary><strong>{line.description}</strong><small>{line.unit} · preço de referência {money(line.referencePriceCents)}</small></DataCell>
             <DataCell label="Situação">
-              <StatusPill tone={line.pending ? "bad" : "ok"} wrap>{line.pending ? "Aguardando a contabilidade" : "Informado pela contabilidade"}</StatusPill>
+              <StatusPill tone={line.pending ? "bad" : "ok"} wrap>{line.pending ? "Aguardando a contabilidade" : line.serviceCharge ? SERVICE_CHARGE_LABEL : "Informado pela contabilidade"}</StatusPill>
             </DataCell>
             <DataCell full><CatalogCodes line={line} /></DataCell>
             <DataCell full><span className={styles.note}>{line.accountantNote || "—"}</span></DataCell>

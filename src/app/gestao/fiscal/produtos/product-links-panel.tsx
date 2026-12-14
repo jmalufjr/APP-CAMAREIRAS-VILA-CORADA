@@ -13,7 +13,7 @@ import { callFiscalApi, type FiscalCallResult } from "../fiscal-client";
 import { count, dateOnly, money, plural } from "../fiscal-format";
 import {
   CATEGORIES, CATEGORY_LABELS, PRODUCT_FILTERS, PRODUCT_FILTER_PARAM, describeProduct, exactMatches, matchesProductFilter,
-  normalizeProductLinks, productCounts, productFilterCount, productFilterFromParam, productFilterHref, productStatus,
+  SERVICE_CHARGE_DESCRIPTION, SERVICE_CHARGE_LABEL, normalizeProductLinks, productCounts, productFilterCount, productFilterFromParam, productFilterHref, productStatus,
   type CatalogLine, type ProductFilter, type ProductLink, type ProductView, type RealProduct,
 } from "./product-links";
 import styles from "./produtos.module.css";
@@ -34,6 +34,7 @@ function toLoad(result: FiscalCallResult): Load {
 }
 
 export function CatalogCodes({ line }: { line: CatalogLine }) {
+  if (line.serviceCharge) return <p className={styles.codes}><span>{SERVICE_CHARGE_DESCRIPTION} Sem NCM.</span></p>;
   const value = (code: string | null) => code ?? "a definir";
   return <p className={styles.codes}>
     <span>NCM <b>{value(line.ncm)}</b></span><span>CFOP <b>{value(line.cfop)}</b></span>
@@ -128,6 +129,7 @@ export function ProductRow({ view, catalog, canWrite, busy, saving, editing, cho
     <DataCell label="Situação">
       <div className={styles.status}>
         <StatusPill tone={status.tone} description={status.description}>{status.label}</StatusPill>
+        {view.state === "approved" && line?.serviceCharge ? <small>{SERVICE_CHARGE_LABEL}</small> : null}
         {view.state === "approved" && who ? <small>{who}</small> : null}
         {view.state === "blocked" ? <small>Confirmado{who ? ` ${who}` : ""}, mas a linha ainda está com a contabilidade.</small> : null}
       </div>

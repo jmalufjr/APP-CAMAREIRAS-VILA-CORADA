@@ -89,7 +89,8 @@ describe("product links approved by a person", () => {
       ["Bar da piscina", "Sobremesa do dia", "unlinked", 0, null, null],
     ]);
     expect(view.products[0]).toMatchObject({ stateLabel: "Sem vínculo", link: null, active: true });
-    expect(view.catalog.find(option => option.sourceRow === 22)).toMatchObject({ state: "pending", category: "pool_bar" });
+    expect(view.catalog.find(option => option.sourceRow === 22)).toMatchObject({ state: "ready", category: "pool_bar", serviceCharge: false });
+    expect(view.catalog.find(option => option.sourceRow === 38)).toMatchObject({ state: "ready", category: "pool_bar", serviceCharge: true });
     expect(state.map).toEqual([]);
   });
 
@@ -120,11 +121,19 @@ describe("product links approved by a person", () => {
     expect(state.map).toEqual([]);
   });
 
-  it("lets a person link to a row still pending, but shows it is not ready for the note", async () => {
+  it("Americano, liberado pela direção em 14/12/2026, fica pronto para a nota", async () => {
     await approveProductLink({ category: "pool_bar", productId: SANDWICH, catalogSourceRow: 22, expectedRevision: 0, actor: "synthetic-admin" });
     const row = (await listProductLinks()).products.find(item => item.productId === SANDWICH)!;
-    expect(row).toMatchObject({ state: "pending_accountant", stateLabel: "Aguardando a contabilidade", link: { catalogSourceRow: 22 } });
-    expect(row.stateMessage).toContain("ainda não liberou");
+    expect(row).toMatchObject({ state: "ready", stateLabel: "Pronto para a nota", stateMessage: null, link: { catalogSourceRow: 22, catalogDescription: "Americano" } });
+  });
+
+  it("taxa de rolha vinculada é serviço: pronta, fora da nota como item, nunca pendente nem para refazer", async () => {
+    await approveProductLink({ category: "pool_bar", productId: SANDWICH, catalogSourceRow: 38, expectedRevision: 0, actor: "synthetic-admin" });
+    const view = await listProductLinks();
+    const row = view.products.find(item => item.productId === SANDWICH)!;
+    expect(row).toMatchObject({ state: "ready", stateLabel: "Serviço — fora da nota como item", link: { catalogSourceRow: 38 } });
+    expect(row.stateMessage).toContain("fora da nota como item");
+    expect(view.summary).toMatchObject({ ready: 1, pendingAccountant: 0, needsRelink: 0 });
   });
 
   it("changes and removes only with the current revision, keeping every step in the history", async () => {

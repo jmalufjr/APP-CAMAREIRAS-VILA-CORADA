@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { listUnpaidConsumptionBills } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
 import { readConsumptionBillFacts } from "./consumption-bill-facts.server";
 import {
-  consumptionAccountState, consumptionNoteKey, consumptionReasonSentence, isImportedConsumption, lodgingNoteExpectedCents,
+  chargeProductLines, consumptionAccountState, consumptionNoteKey, consumptionReasonSentence, isImportedConsumption, lodgingNoteExpectedCents,
   lodgingNoteMayCarryConsumption, nfceMode, nfceProductionActive, nfceStartDate, oldLodgingNoteCoverage, type RoutingBillFacts, type RoutingCharge,
 } from "./consumption-note-routing";
 import { lodgingInvoiceDiffers, type InvoiceSummary } from "./invoice";
@@ -11,6 +11,7 @@ import { listInvoices } from "./invoice.server";
 import { decryptAdnOriginal } from "./adn-payload.server";
 import { nfceIssuanceEnvironment } from "./nfce-config.server";
 import { nfceConsumerView, type NfceConsumerView } from "./nfce-consumer";
+import { onlyServiceChargeLines } from "./nfce-items";
 import { unsealNfcePayload } from "./nfce/sealed-payload.server";
 import type { NfceSealedPayload } from "./nfce/types";
 import {
@@ -21,7 +22,7 @@ import {
   type DfeSituation, type DfeSource, type DfeSourceStatus, type FiscalCollectionSource, type LodgingStayFacts, type NfceDocumentEvent,
   type NfceDocumentRow, type NfceDocumentRowWithPayload, type NfceDocumentStatus, type NfceDocumentSummary,
   type NfceEnvironment, type NoteState, type ProductMapEntry, type ProductMapRow, type ReservationNotesResult,
-  type ReservationNotesSummary,
+  type ReservationNotesSummary, productMapKey,
 } from "./notes-contract";
 
 /**
@@ -183,6 +184,24 @@ async function readConsumption(ids: readonly string[]): Promise<ConsumptionRead>
   }
 }
 
+/**
+ * Vínculos aprovados, lidos só quando há cobrança com produtos: servem para reconhecer a conta só com taxa de rolha
+ * (serviço), que nunca terá nota de consumo. Melhor esforço: sem conseguir ler, nada é pulado (a conta segue pendente).
+ */
+async function serviceCheckLinks(consumption: ConsumptionRead): Promise<ReadonlyMap<string, ProductMapEntry> | null> {
+  const withProducts = [...consumption.accounts.values()].some(byAccount => [...byAccount.values()]
+    .some(entry => entry.charge && chargeProductLines(entry.charge)));
+  if (!withProducts) return null;
+  const links = await listProductMap();
+  return links.available ? new Map(links.entries.map(entry => [productMapKey(entry.category, entry.productId), entry])) : null;
+}
+/** Conta pendente cuja cobrança só tem serviço (taxa de rolha): não há mercadoria, então não conta como nota que falta. */
+function serviceOnlyCharge(charge: RoutingCharge | null, links: ReadonlyMap<string, ProductMapEntry> | null): boolean {
+  if (!charge || !links) return false;
+  const lines = chargeProductLines(charge);
+  return !!lines && onlyServiceChargeLines(lines, links);
+}
+
 export type ReservationNotesOptions = {
   /** Passe quando a página já tiver chamado listInvoices para os mesmos ids. */
   invoices?: InvoiceStore;
@@ -218,6 +237,7 @@ export async function listReservationNotes(externalIds: readonly string[], optio
     options.invoices ?? listInvoices(ids),
     readConsumption(ids),
   ]);
+  const serviceLinks = consumption.available ? await serviceCheckLinks(consumption) : null;
   for (const id of ids) {
     const invoice = invoiceStore.invoices.get(id);
     const accounts = [...(consumption.accounts.get(id)?.entries() ?? [])];
@@ -249,9 +269,13 @@ export async function listReservationNotes(externalIds: readonly string[], optio
       const lodgingOnlyTodayCents = typeof stayTotalToday === "number" ? lodgingNoteExpectedCents("lodging_only", stayTotalToday, charges) : null;
       const billFacts = consumption.billFacts ?? undefined;
       const oldLodgingNote = oldLodgingNoteCoverage(invoice, charges, { billFacts, nfceStartDate: startDate, liveNfceAccountIds, lodgingOnlyTodayCents });
-      const evaluated = accounts.map(([, entry]) => ({ entry, result: consumptionAccountState(
-        { charge: entry.charge, documents: entry.documents, accountStatus: entry.accountStatus, hasConsumption: entry.hasConsumption },
-        { ...routingMode, lodgingInvoice: invoice, liveNfceAccountIds, billFacts, lodgingOnlyTodayCents, oldLodgingNote }) }));
+      const evaluated = accounts.map(([, entry]) => {
+        const result = consumptionAccountState(
+          { charge: entry.charge, documents: entry.documents, accountStatus: entry.accountStatus, hasConsumption: entry.hasConsumption },
+          { ...routingMode, lodgingInvoice: invoice, liveNfceAccountIds, billFacts, lodgingOnlyTodayCents, oldLodgingNote });
+        // Só taxa de rolha (serviço, nunca item da nota): sem mercadoria não há nota de consumo a emitir; não fica pendente.
+        return { entry, result: result.state === "pending" && serviceOnlyCharge(entry.charge, serviceLinks) ? { ...result, state: null } : result };
+      });
       const counted = evaluated.filter(item => item.result.state !== null);
       const states = counted.map(item => item.result.state as NoteState);
       const issuedCents = counted.filter(item => item.result.state === "issued")

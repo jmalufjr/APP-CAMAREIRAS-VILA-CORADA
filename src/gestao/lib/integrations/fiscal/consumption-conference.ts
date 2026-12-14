@@ -9,6 +9,7 @@
  *  b) nota de consumo de PRODUÇÃO autorizada cuja cobrança não existe, não está toda recebida ou não tem o valor dela;
  *  c) cobrança toda recebida, conta paga, e ainda sem nota de produção: nota pendente. Só para conta paga a partir da
  *     data de início da nota de consumo e só com a nota de consumo em produção; senão o grupo fica de fora, com o porquê.
+ *     Conta só com taxa de rolha (serviço, nunca item da nota) não tem mercadoria: nunca terá nota e fica de fora.
  */
 import { consumptionNoteBaseCents, consumptionReceiptGate, pousadaDay, type ConsumptionReceiptReason } from "./consumption-note-routing";
 
@@ -21,6 +22,8 @@ export type ConferenceBill = {
   /** Total pago pelo hóspede (produtos + taxa de serviço). */
   totalCents: number;
   paidAt: string | null;
+  /** true = a conta só tem serviço cobrado (taxa de rolha), sem mercadoria: nunca terá nota de consumo. */
+  serviceOnly?: boolean;
 };
 /** Uma cobrança de consumo ATIVA da reserva (gestao.stay_charges), pela chave da nota (conta ou cobrança à mão). */
 export type ConferenceCharge = {
@@ -158,7 +161,7 @@ export function buildConsumptionConference(input: {
     for (const bill of paidOk) {
       const day = pousadaDay(bill.paidAt);
       const key = bill.accountId.toLowerCase();
-      if (!day || day < input.startDate || live.has(key)) continue;
+      if (!day || day < input.startDate || live.has(key) || bill.serviceOnly) continue;
       const charge = input.charges.get(key)!;
       receiptWithoutNote.push({ group: "receipt_without_note", accountId: key, reservationReference: charge.reservationReference,
         suiteLabel: bill.suiteLabel ?? charge.listingName, guestName: guest(bill.reservationExternalId, bill.guestName),

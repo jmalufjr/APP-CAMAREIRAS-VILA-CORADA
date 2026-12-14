@@ -7,7 +7,7 @@ import {
 } from "./notes-contract";
 import { listProductMap } from "./notes-read.server";
 import {
-  CONSUMPTION_CATEGORY_LABELS, catalogOptions, findCatalogRow, isConsumptionCategory, resolveClassification, suggestCatalogRow,
+  CONSUMPTION_CATEGORY_LABELS, SERVICE_CHARGE_ROW_MESSAGE, catalogOptions, findCatalogRow, isConsumptionCategory, resolveClassification, suggestCatalogRow,
   type CatalogOption, type CatalogSuggestion,
 } from "./product-map";
 
@@ -27,6 +27,8 @@ export const PRODUCT_LINK_STATE_LABELS: Record<ProductLinkState, string> = {
   needs_relink: "Refazer o vínculo",
   unlinked: "Sem vínculo",
 };
+/** Selo do produto ligado a uma linha de serviço (taxa de rolha). */
+export const SERVICE_CHARGE_LINK_LABEL = "Serviço — fora da nota como item";
 const STATE_MESSAGES: Record<ProductLinkState, string | null> = {
   ready: null,
   pending_accountant: "A contabilidade ainda não liberou o item escolhido. Contas com este produto ficam sem nota até lá.",
@@ -99,8 +101,11 @@ function rowFor(product: ConsumptionProduct, entry: ProductMapEntry | undefined)
       suggestion: suggestCatalogRow(product.category, product.name) };
   }
   const resolved = resolveClassification(product.category, product.productId, entry);
-  const state: ProductLinkState = resolved.ok ? "ready" : resolved.reason === "pending" ? "pending_accountant" : "needs_relink";
-  return { ...base, state, stateLabel: PRODUCT_LINK_STATE_LABELS[state], stateMessage: STATE_MESSAGES[state], suggestion: null,
+  // Linha de serviço (taxa de rolha) liberada está pronta: só que fica fora da nota como item (soma na taxa de serviço).
+  const serviceCharge = !resolved.ok && resolved.reason === "service_charge";
+  const state: ProductLinkState = resolved.ok || serviceCharge ? "ready" : resolved.reason === "pending" ? "pending_accountant" : "needs_relink";
+  return { ...base, state, stateLabel: serviceCharge ? SERVICE_CHARGE_LINK_LABEL : PRODUCT_LINK_STATE_LABELS[state],
+    stateMessage: serviceCharge ? SERVICE_CHARGE_ROW_MESSAGE : STATE_MESSAGES[state], suggestion: null,
     link: { catalogSourceRow: entry.catalogSourceRow, catalogVersion: entry.catalogVersion,
       catalogDescription: resolved.ok ? resolved.classification.catalogDescription : resolved.catalogDescription,
       approvedBy: entry.actor, approvedAt: entry.updatedAt, note: entry.note } };

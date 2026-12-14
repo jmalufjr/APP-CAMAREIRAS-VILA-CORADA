@@ -247,16 +247,16 @@
       "section": "Bar da piscina",
       "description": "Americano",
       "referencePriceCents": 3500,
-      "unit": "UN",
-      "ncm": null,
-      "cest": null,
+      "unit": "COPO",
+      "ncm": "22089000",
+      "cest": "0202300",
       "cfop": "5101",
       "icmsOrigin": "0",
       "csosn": "102",
       "pisCst": "49",
       "cofinsCst": "49",
-      "accountantNote": "Americano é bebida, conforme correção da direção. NCM de alimento removido. Confirmar receita, NCM e tributação com a contabilidade antes de emitir.",
-      "clarificationPending": true
+      "accountantNote": "Drink Americano (Campari, vermute e soda), produção própria, mesma classificação da Caipirinha. Definido pela direção em 14/12/2026.",
+      "clarificationPending": false
     },
     {
       "sourceRow": 23,
@@ -378,13 +378,13 @@
       "unit": "UN",
       "ncm": "20098921",
       "cest": null,
-      "cfop": "5102",
+      "cfop": "5101",
       "icmsOrigin": "0",
       "csosn": "102",
       "pisCst": "49",
       "cofinsCst": "49",
-      "accountantNote": "Água de coco extraída no bar. NCM 20098921 indicado pela direção. Confirmar Brix até 7,4 e revisar CFOP, CEST e tributação antes de emitir.",
-      "clarificationPending": true
+      "accountantNote": "Água de coco extraída no próprio bar (produção própria): CFOP 5101, sem ST. NCM 20098921. Definido pela direção em 14/12/2026.",
+      "clarificationPending": false
     },
     {
       "sourceRow": 31,
@@ -511,8 +511,9 @@
       "csosn": null,
       "pisCst": null,
       "cofinsCst": null,
-      "accountantNote": "Taxa de rolha única, incluindo balde de gelo e taças. Não atribuir NCM da bebida trazida pelo hóspede. Documento e tratamento fiscal a confirmar antes de emitir.",
-      "clarificationPending": true
+      "accountantNote": "Serviço (não é mercadoria): não entra como item da nota de consumo; segue a mesma regra da taxa de serviço de 10% (fora da nota ou em outras despesas). Definido pela direção em 14/12/2026.",
+      "clarificationPending": false,
+      "nfceTreatment": "service_charge"
     }
   ]
 }

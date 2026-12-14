@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
-import { accountantCatalog } from "@/gestao/lib/integrations/fiscal/nfce-accountant-catalog";
+import { accountantCatalog, isCatalogRowPending, isServiceChargeRow } from "@/gestao/lib/integrations/fiscal/nfce-accountant-catalog";
 import { ACCOUNTANT_CATALOG_VERSION, FISCAL_ENV } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { ButtonLink, Disclosure, FiscalPage, InlineNotice, Stack } from "../_ui";
 import { triggerFiscalCollection } from "../fiscal-collection-trigger.server";
@@ -23,7 +23,8 @@ export default async function FiscalProductsPage() {
     sourceRow: product.sourceRow, section: product.section, description: product.description, unit: product.unit,
     referencePriceCents: product.referencePriceCents, ncm: product.ncm, cest: product.cest, cfop: product.cfop,
     icmsOrigin: product.icmsOrigin, csosn: product.csosn, pisCst: product.pisCst, cofinsCst: product.cofinsCst,
-    accountantNote: product.accountantNote, pending: product.clarificationPending || !product.ncm || !product.cfop,
+    accountantNote: product.accountantNote, pending: isCatalogRowPending(product),
+    ...(isServiceChargeRow(product) ? { serviceCharge: true } : {}),
   }));
   const issuanceOn = process.env[FISCAL_ENV.nfceIssuanceEnabled] === "true";
 

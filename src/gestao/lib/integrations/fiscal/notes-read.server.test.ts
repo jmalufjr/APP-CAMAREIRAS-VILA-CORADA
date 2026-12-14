@@ -192,6 +192,22 @@ describe("selos por reserva", () => {
     expect(result.notes.get("res-manual")!.consumption.state).toBe("not_applicable");
   });
 
+  it("consumo: conta só com taxa de rolha (serviço) não fica pendente para sempre; com mercadoria junto, continua pendente", async () => {
+    const CORKAGE = "e2e2e2e2-e2e2-4e2e-8e2e-e2e2e2e2e2e2";
+    const DRINK = "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1";
+    const item = (productId: string, totalCents: number) => ({ id: `pool_bar:${productId}`, category: "pool_bar", description: "sintético", quantity: 1, totalCents });
+    state.tables.fiscal_product_map = [CORKAGE, DRINK].map((productId, index) => ({ property_id: PROPERTY, category: "pool_bar", product_id: productId,
+      catalog_version: "2026-11-08", catalog_source_row: index === 0 ? 38 : 23, product_name: "sintético", status: "approved", revision: 1,
+      actor: "synthetic-actor", note: null, updated_at: "2026-11-20T12:00:00Z" }));
+    state.tables.stay_charges = [
+      charge("res-corkage", ACCOUNT_A, { source_items: [item(CORKAGE, 2500)] }),
+      charge("res-both", ACCOUNT_B, { amount_cents: 5500, source_amount_cents: 5500, source_items: [item(CORKAGE, 2500), item(DRINK, 3000)] }),
+    ];
+    const result = await listReservationNotes(["res-corkage", "res-both"]);
+    expect(result.notes.get("res-corkage")!.consumption).toEqual({ state: "not_applicable", ...NO_CONSUMPTION });
+    expect(result.notes.get("res-both")!.consumption).toMatchObject({ state: "pending", pendingCount: 1 });
+  });
+
   it("consumo: junta as contas da reserva e mostra primeiro o que pede atenção", async () => {
     state.tables.stay_charges = [
       charge("res-issued", ACCOUNT_A), charge("res-mixed", ACCOUNT_A), charge("res-mixed", ACCOUNT_B),

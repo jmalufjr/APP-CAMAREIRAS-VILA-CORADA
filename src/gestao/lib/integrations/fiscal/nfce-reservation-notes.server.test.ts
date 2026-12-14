@@ -77,6 +77,17 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("reservation notes panel (lodging note + each consumption account)", () => {
+  it("conta só com taxa de rolha (serviço): não se aplica, com a frase e a taxa de serviço que a inclui", async () => {
+    state.bills = { state: "ready", accountIds: [PAID] };
+    state.previews = new Map<string, Record<string, unknown> | Error>([[PAID, preview(PAID, { items: [], amountCents: 0, serviceFeeCents: 2750, serviceChargeCents: 2500,
+      canIssue: false, blocks: [{ code: "ACCOUNT_EMPTY", message: "Esta conta só tem taxa de rolha (serviço); não há mercadoria para nota de consumo." }] })]]);
+    const panel = await getReservationNotesPanel("QA01");
+    expect(panel.consumption.accounts.map(account => [account.state, account.routeMessage, account.actions.issue, account.serviceFeeNote])).toEqual([
+      ["not_applicable", "Esta conta só tem taxa de rolha (serviço); não há mercadoria para nota de consumo.", false,
+        "Taxa de serviço (fora da nota): R$ 27,50 (inclui taxa de rolha R$ 25,00)"]]);
+    expect(panel.consumption.state).not.toBe("pending");
+  });
+
   it("shows both notes pending with the amounts, the fee kept out of the note and what each account can do", async () => {
     const panel = await getReservationNotesPanel("QA01");
     expect(panel).toMatchObject({ reference: "QA01", reservationExternalId: "stays-synthetic" });

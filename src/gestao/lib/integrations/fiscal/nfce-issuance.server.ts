@@ -19,7 +19,7 @@ import { loadNfceCore } from "./nfce-core.server";
 import { NFCE_ERROR_MESSAGES, NfceError } from "./nfce-errors";
 import {
   NFCE_MAX_ITEMS, classifyNfceItem, formatBrl, groupNfceLines, nfceItemInputs, nfceItemsHash, nfcePayment, nfcePaymentInputs, sealedNfceItems,
-  splitCourtesyItems, type RawNfceLine,
+  SERVICE_CHARGE_ONLY_MESSAGE, splitCourtesyItems, splitServiceChargeItems, type RawNfceLine,
 } from "./nfce-items";
 import { sealNfcePayload, unsealNfcePayload, type NfceSealIdentity } from "./nfce/sealed-payload.server";
 import type {
@@ -215,6 +215,12 @@ function receiptBlock(charge: ReceiptGateCharge | null, baseCents: number, reser
 const sameReceipt = (before: ReceiptGateCharge | null, after: ReceiptGateCharge | null | undefined, baseCents: number, reservationExternalId: string | null) =>
   !!before && !!after && consumptionReceiptGate(after, { baseCents, reservationExternalId }) === null && after.amountCents === before.amountCents;
 
+/** Aviso (não bloqueia) de que a taxa de rolha entrou junto com a taxa de serviço, e não como item. */
+function serviceChargeWarning(cents: number, mode: NfceServiceFeeMode): string {
+  return `Inclui taxa de rolha de ${formatBrl(cents)}: é serviço, não entra como item da nota e segue a regra da taxa de serviço `
+    + (mode === "voutro" ? "(incluída no valor da nota, em outras despesas)." : "(fica fora da nota).");
+}
+
 async function computePreview(accountInput: string, options: NfcePreviewOptions = {}): Promise<PreviewContext> {
   if (options.source === "manual") return computeManualPreview(accountInput, options);
   if (typeof accountInput !== "string" || !UUID.test(accountInput)) throw new NfceError("INVALID_INPUT");
@@ -317,14 +323,20 @@ async function computePreview(accountInput: string, options: NfcePreviewOptions 
   try { grouped = groupNfceLines(adjustedLines ?? bill.lines); } catch { throw new NfceError("SOURCE_UNAVAILABLE"); }
   // Cortesia (linha de valor zero) fica fora da nota: a nota não aceita item sem valor e sai com os demais.
   const { charged, courtesy } = splitCourtesyItems(grouped);
-  const items = charged.map(item => classifyNfceItem(item, linkMap));
+  // Taxa de rolha (linha "service_charge" da tabela) é serviço: nunca vira item da nota. Soma na taxa de serviço e segue a
+  // mesma regra da taxa de 10% (fora da nota ou em outras despesas), para a base da nota continuar igual à cobrança.
+  const { goods, serviceChargeCents } = splitServiceChargeItems(charged, linkMap);
+  const items = goods.map(item => classifyNfceItem(item, linkMap));
   const productsCents = items.reduce((sum, item) => sum + item.totalCents, 0);
-  // Itens ajustados só são aceitos sem taxa de serviço embutida (itemizedConsumptionLines): a nota não leva taxa.
-  const serviceFeeCents = adjustedLines ? 0 : Math.max(0, bill.totals.serviceFeeCents);
+  // Itens ajustados só são aceitos sem taxa de serviço embutida (itemizedConsumptionLines): a nota não leva a taxa de 10%.
+  const serviceFeeCents = (adjustedLines ? 0 : Math.max(0, bill.totals.serviceFeeCents)) + serviceChargeCents;
   const amountCents = productsCents + (serviceFeeMode === "voutro" ? serviceFeeCents : 0);
-  if (!items.length || productsCents < 1) blocks.push({ code: "ACCOUNT_EMPTY", message: "Esta conta não tem consumo para emitir nota." });
+  if (serviceChargeCents > 0 && !items.length) blocks.push({ code: "ACCOUNT_EMPTY", message: SERVICE_CHARGE_ONLY_MESSAGE });
+  else if (!items.length || productsCents < 1) blocks.push({ code: "ACCOUNT_EMPTY", message: "Esta conta não tem consumo para emitir nota." });
+  if (serviceChargeCents > 0) warnings.push(serviceChargeWarning(serviceChargeCents, serviceFeeMode));
   if (items.length > NFCE_MAX_ITEMS) blocks.push({ code: "ACCOUNT_EMPTY", message: "Esta conta tem itens demais para uma única nota. Fale com o suporte." });
-  if (productsCents !== (adjustedLines ? charge!.amountCents : bill.totals.productsCents))
+  // A conta soma mercadorias + serviço (taxa de rolha): os dois juntos têm de fechar com os produtos da conta.
+  if (productsCents + serviceChargeCents !== (adjustedLines ? charge!.amountCents : bill.totals.productsCents))
     blocks.push({ code: "TOTAL_MISMATCH", message: "A soma dos itens não fechou com a conta. A emissão fica bloqueada até conferir." });
 
   // 5b. R5: só sai nota de valor recebido na reserva (produção e teste). Conta com nota viva vale pela nota dela.
@@ -361,6 +373,7 @@ async function computePreview(accountInput: string, options: NfcePreviewOptions 
     accountId, reservationExternalId: reservation?.externalId ?? null, reservationReference: reservation?.reference ?? null,
     environment, suiteLabel: bill.suiteLabel, accountStatus: bill.status, accountVersion: bill.version, itemsHash, items,
     productsCents, serviceFeeCents, serviceFeeMode, amountCents, paidCents: adjustedLines ? charge!.amountCents : bill.totals.totalCents,
+    ...(serviceChargeCents > 0 ? { serviceChargeCents } : {}),
     payment: { method: payment.method, label: payment.label, tPag: payment.tPag }, paidAt: bill.paidAt,
     ...(courtesy.length ? { courtesyItems: courtesy } : {}),
     ...(excluded ? { excluded: true } : {}),
@@ -425,25 +438,33 @@ async function computeManualPreview(chargeInput: string, options: NfcePreviewOpt
     .map(entry => [productMapKey(entry.category, entry.productId), entry]));
   let grouped: ReturnType<typeof groupNfceLines>;
   try { grouped = groupNfceLines(lines ?? []); } catch { throw new NfceError("INVALID_INPUT"); }
-  const items = grouped.map(item => classifyNfceItem(item, linkMap));
+  const feeModeText = process.env[FISCAL_ENV.nfceServiceFeeMode]?.trim();
+  const serviceFeeMode: NfceServiceFeeMode = configuration.ok ? configuration.configuration.serviceFeeMode
+    : feeModeText === "voutro" ? "voutro" : NFCE_DEFAULTS.serviceFeeMode;
+  // Taxa de rolha (serviço) nunca vira item: é a única "taxa de serviço" de um lançamento à mão e segue a mesma regra
+  // da taxa de 10% (fora da nota ou em outras despesas).
+  const { goods, serviceChargeCents } = splitServiceChargeItems(grouped, linkMap);
+  const items = goods.map(item => classifyNfceItem(item, linkMap));
   const productsCents = items.reduce((sum, item) => sum + item.totalCents, 0);
-  if (lines && productsCents !== charge.amountCents)
-    blocks.push({ code: "TOTAL_MISMATCH", href: reservationHref, message: `A soma dos produtos (${formatBrl(productsCents)}) é diferente do valor do consumo lançado (${formatBrl(charge.amountCents)}). `
+  const serviceFeeCents = serviceChargeCents;
+  const amountCents = productsCents + (serviceFeeMode === "voutro" ? serviceFeeCents : 0);
+  const warnings: string[] = [];
+  if (lines && productsCents + serviceChargeCents !== charge.amountCents)
+    blocks.push({ code: "TOTAL_MISMATCH", href: reservationHref, message: `A soma dos produtos (${formatBrl(productsCents + serviceChargeCents)}) é diferente do valor do consumo lançado (${formatBrl(charge.amountCents)}). `
       + "Ajuste os produtos ou corrija o valor do lançamento na reserva." });
+  if (lines && serviceChargeCents > 0 && !items.length) blocks.push({ code: "ACCOUNT_EMPTY", message: SERVICE_CHARGE_ONLY_MESSAGE, href: reservationHref });
+  if (serviceChargeCents > 0) warnings.push(serviceChargeWarning(serviceChargeCents, serviceFeeMode));
   if (items.length > NFCE_MAX_ITEMS) blocks.push({ code: "ACCOUNT_EMPTY", message: "Este consumo tem itens demais para uma única nota. Fale com o suporte." });
-  // R5: só sai nota de valor recebido na reserva. O valor da nota é a soma dos produtos (sem taxa separada).
+  // R5: só sai nota de valor recebido na reserva. A base é o valor do lançamento: produtos + taxa de rolha.
+  const noteBaseCents = consumptionNoteBaseCents({ amountCents, serviceFeeCents, serviceFeeMode });
   const hasLiveDocument = documents.documents.some(document => document.status === "issued" || document.status === "submitting" || document.status === "unknown");
-  const receipt = hasLiveDocument || !lines ? null : receiptBlock(received.charge, productsCents, charge.reservationExternalId, reservationHref);
+  const receipt = hasLiveDocument || !lines ? null : receiptBlock(received.charge, noteBaseCents, charge.reservationExternalId, reservationHref);
   if (receipt && !blocks.length) blocks.push(receipt);
   blocks.push(...serverBlocks());
 
   // Consumo lançado à mão não tem forma de pagamento registrada: a confirmação sempre pede.
   const { payment, choice: paymentChoice } = resolvePayment(null, true, options.paymentMethod);
-  const feeModeText = process.env[FISCAL_ENV.nfceServiceFeeMode]?.trim();
-  const serviceFeeMode: NfceServiceFeeMode = configuration.ok ? configuration.configuration.serviceFeeMode
-    : feeModeText === "voutro" ? "voutro" : NFCE_DEFAULTS.serviceFeeMode;
-  // Lançamento à mão não tem taxa de serviço separada: o valor da nota é a soma dos produtos.
-  const itemsHash = nfceItemsHash({ accountId: chargeId, items, serviceFeeMode, serviceFeeCents: 0, amountCents: productsCents, tPag: null });
+  const itemsHash = nfceItemsHash({ accountId: chargeId, items, serviceFeeMode, serviceFeeCents, amountCents, tPag: null });
 
   const live = documents.documents.find(document => document.status === "issued")
     ?? documents.documents.find(document => document.status === "submitting" || document.status === "unknown");
@@ -453,9 +474,11 @@ async function computeManualPreview(chargeInput: string, options: NfcePreviewOpt
   const preview: NfceIssuePreview = {
     accountId: chargeId, source: "manual", reservationExternalId: charge.reservationExternalId, reservationReference: charge.reservationReference,
     environment, suiteLabel: charge.listingName, accountStatus: "paid", accountVersion: charge.revision, itemsHash, items,
-    productsCents, serviceFeeCents: 0, serviceFeeMode, amountCents: productsCents, paidCents: charge.amountCents,
+    productsCents, serviceFeeCents, serviceFeeMode, amountCents, paidCents: charge.amountCents,
     payment: { method: payment.method, label: payment.label, tPag: payment.tPag }, paidAt: null,
+    ...(serviceChargeCents > 0 ? { serviceChargeCents } : {}),
     ...(paymentChoice ? { paymentChoice } : {}),
+    ...(warnings.length ? { warnings } : {}),
     ...(manualItemsRequired ? { manualItemsRequired: true } : {}),
     blocks, canIssue: blocks.length === 0 && items.length > 0 && items.every(item => item.blocks.length === 0), existing,
   };
@@ -465,7 +488,7 @@ async function computeManualPreview(chargeInput: string, options: NfcePreviewOpt
     return current.charge && current.charge.status === "active" && current.charge.revision === charge.revision
       && current.charge.amountCents === charge.amountCents
       // R5 de novo no instante de enviar: o recebimento não pode ter sido desfeito depois da conferência.
-      && sameReceipt(received.charge, receivedNow.charge, productsCents, charge.reservationExternalId) ? "same" as const : "changed" as const;
+      && sameReceipt(received.charge, receivedNow.charge, noteBaseCents, charge.reservationExternalId) ? "same" as const : "changed" as const;
   };
   return { preview, recheck };
 }
@@ -532,10 +555,14 @@ function rejectionText(document: Pick<NfceDocumentSummary, "rejectionCode" | "re
 }
 
 /** Texto das informações complementares (infCpl) quando a taxa de serviço do bar vai dentro da nota (vOutro). */
-export function serviceFeeNote(preview: { serviceFeeMode: string; serviceFeeCents: number }): string | null {
+export function serviceFeeNote(preview: { serviceFeeMode: string; serviceFeeCents: number; serviceChargeCents?: number }): string | null {
   if (preview.serviceFeeMode !== "voutro" || !(preview.serviceFeeCents > 0)) return null;
-  const value = (preview.serviceFeeCents / 100).toFixed(2).replace(".", ",");
-  return `Taxa de serviço de 10% sobre o consumo do bar: R$ ${value}, incluída no valor da nota (outras despesas).`;
+  const brl = (cents: number) => (cents / 100).toFixed(2).replace(".", ",");
+  const corkage = preview.serviceChargeCents && preview.serviceChargeCents > 0 ? Math.min(preview.serviceChargeCents, preview.serviceFeeCents) : 0;
+  if (!corkage) return `Taxa de serviço de 10% sobre o consumo do bar: R$ ${brl(preview.serviceFeeCents)}, incluída no valor da nota (outras despesas).`;
+  const tenPercent = preview.serviceFeeCents - corkage;
+  return (tenPercent > 0 ? `Taxa de serviço de 10% sobre o consumo do bar: R$ ${brl(tenPercent)} e taxa de rolha (serviço): R$ ${brl(corkage)}`
+    : `Taxa de rolha (serviço): R$ ${brl(corkage)}`) + ", incluídas no valor da nota (outras despesas).";
 }
 
 function supplemented(core: NfceCore, signedXml: string, accessKey: string, environment: NfceEnvironment,
