@@ -15,6 +15,8 @@ import { buildMinibarMatrices, buildBarMatrices, emptyMatrix, type ConsumptionMa
 import type { RoomBillStatus, ReceiptSettings, PaymentMethod } from "@/lib/types";
 import { startOfDayBrasiliaUtc, nextDayBrasiliaUtcBoundary, todayKey } from "@/lib/date";
 import { Resend } from "resend";
+import { after } from "next/server";
+import { syncConsumptionAssociations } from "@/gestao/lib/integrations/consumos/consumption-auto-association.server";
 
 // Fechar/reabrir/marcar como paga a conta do quarto: ação da camareira (a
 // tela "Consumo por quartos" do admin passou a ser só leitura). As funções
@@ -71,6 +73,10 @@ export async function markRoomBillPaid(roomId: string | null, paymentMethod: Pay
   if (billId) {
     const sent = await sendReceiptEmail(billId as string);
     await supabase.rpc("mark_receipt_email_sent", { p_bill_id: billId, p_sent: sent });
+    // Gestão: a conta paga vira entrada na reserva (cobrança de consumo + recebimento), depois da resposta à camareira.
+    // Melhor esforço: se falhar aqui, a sincronização diária do consumo lança o recebimento.
+    const paidBillId = billId as string;
+    after(async () => { try { await syncConsumptionAssociations({ accountId: paidBillId }); } catch { /* fica para a rotina diária */ } });
   }
 
   revalidatePath("/frigobar");
