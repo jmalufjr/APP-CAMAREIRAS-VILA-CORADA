@@ -13,6 +13,8 @@ import { receptionPayment } from "@/gestao/lib/reservations/reception-payment";
 import { buildReceptionDay, buildReceptionForecast } from "@/gestao/lib/reservations/reception-board";
 import { reservationOriginLabel } from "@/gestao/lib/reservations/reservation-display";
 import { measureServerPage } from "@/gestao/lib/observability/performance-observability.server";
+import type { ReceptionGuestForm } from "@/gestao/lib/reservations/reception-guest-form";
+import { loadReceptionGuestForms } from "@/gestao/lib/reservations/reception-guest-form.server";
 import { ReceptionLanes } from "./reception-lanes";
 import styles from "./reception.module.css";
 import { gestaoPath } from "@/gestao/lib/base-path";
@@ -32,8 +34,26 @@ const shortDate = (value: string) => new Intl.DateTimeFormat("pt-BR", { day: "2-
 const syncTime = (value: string) => new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Fortaleza" })
   .format(new Date(value));
 
-function ReservationLine({ reservation, unitName, guestName, financial }: {
-  reservation: StaysReservationCore; unitName: string; guestName: string | null; financial: MapFinancial | null;
+const LINK_ICON = <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"/></svg>;
+const FORM_ICON = <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>;
+const DONE_ICON = <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>;
+
+/** Os dois sinais da ficha do hóspede no card: o link (gerado ou já enviado) e a ficha (pendente, recebida ou conferida). */
+function GuestFormSignals({ value }: { value: ReceptionGuestForm }) {
+  const done = (state: string) => state === "sent" || state === "received" || state === "reviewed";
+  return <ul className={styles.formSignals} aria-label="Ficha do hóspede">
+    {[{ key: "link", icon: LINK_ICON, ...value.link }, { key: "form", icon: FORM_ICON, ...value.form }].map(signal =>
+      <li key={signal.key} className={styles.formSignal} data-kind={signal.key} data-state={signal.state} title={signal.detail}>
+        <span className={styles.formSignalIcon}>{signal.icon}</span><span>{signal.label}</span>
+        {done(signal.state) ? <span className={styles.formSignalDone}>{DONE_ICON}</span> : null}
+        <span className={styles.visuallyHidden}>: {signal.detail}</span></li>)}
+  </ul>;
+}
+
+function ReservationLine({ reservation, unitName, guestName, financial, guestForm }: {
+  reservation: StaysReservationCore; unitName: string; guestName: string | null; financial: MapFinancial | null; guestForm: ReceptionGuestForm | null;
 }) {
   const payment = receptionPayment(financial);
   const received = financial?.receivedCents ?? null;
@@ -42,6 +62,7 @@ function ReservationLine({ reservation, unitName, guestName, financial }: {
       <div className={styles.unitTag}>{unitName}</div>
       <div className={styles.guestBlock}><strong>{guestName ?? "Hóspede a conferir"}</strong><span>{reservation.reference} · {reservationOriginLabel(reservation.originName)} · {reservation.guestCount} hóspede{reservation.guestCount === 1 ? "" : "s"}</span>
         <small>{shortDate(reservation.checkInDate)} → {shortDate(reservation.checkOutDate)}{reservation.checkInTime ? ` · entrada ${reservation.checkInTime}` : ""}{reservation.checkOutTime ? ` · saída ${reservation.checkOutTime}` : ""}</small></div>
+      {guestForm ? <GuestFormSignals value={guestForm}/> : null}
       <div className={styles.paymentHeadline} data-state={payment.state}><span>{payment.label}</span>
         <strong>{payment.amountCents === null ? "—" : money(payment.amountCents)}</strong><small>{payment.amountCaption}</small></div>
     </div>
@@ -63,15 +84,17 @@ function ReservationLine({ reservation, unitName, guestName, financial }: {
   </article>;
 }
 
-function Lane({ title, subtitle, reservations, units, names, financials, tone }: {
+function Lane({ title, subtitle, reservations, units, names, financials, guestForms, tone }: {
   title: string; subtitle: string; reservations: StaysReservationCore[]; units: ReadonlyMap<string, string>;
-  names: ReadonlyMap<string, string>; financials: ReadonlyMap<string, MapFinancial>; tone: "arrival" | "house" | "departure";
+  names: ReadonlyMap<string, string>; financials: ReadonlyMap<string, MapFinancial>; guestForms: ReadonlyMap<string, ReceptionGuestForm> | null;
+  tone: "arrival" | "house" | "departure";
 }) {
   return <section className={styles.lane} data-tone={tone} aria-label={title}>
     <header><div><span className={styles.laneDot}/><div><h2>{title}</h2><p>{subtitle}</p></div></div><strong>{reservations.length}</strong></header>
     <div className={styles.laneItems}>{reservations.length ? reservations.map(reservation => <ReservationLine key={reservation.externalId}
       reservation={reservation} unitName={units.get(reservation.listingId) ?? "Suíte a conferir"}
-      guestName={names.get(reservation.externalId) ?? null} financial={financials.get(reservation.externalId) ?? null}/>)
+      guestName={names.get(reservation.externalId) ?? null} financial={financials.get(reservation.externalId) ?? null}
+      guestForm={guestForms?.get(reservation.externalId) ?? null}/>)
       : <p className={styles.empty}>Nenhuma reserva prevista nesta etapa para o dia selecionado.</p>}</div>
   </section>;
 }
@@ -93,7 +116,8 @@ export default async function ReceptionPage({ searchParams }: { searchParams: Pr
     const visible = [...new Map([...day.arrivals, ...day.continuing, ...day.departures]
       .map(reservation => [reservation.externalId, reservation])).values()];
     const ids = visible.map(reservation => reservation.externalId);
-    const [financials, readModels] = await Promise.all([loadReservationMapFinancials(visible), listReservationCardReadModels(ids)]);
+    const [financials, readModels, guestForms] = await Promise.all([loadReservationMapFinancials(visible), listReservationCardReadModels(ids),
+      loadReceptionGuestForms(ids)]);
     const names = new Map(visible.flatMap(reservation => {
       const name = reservation.primaryGuestName?.trim() || readModels.guestNames.get(reservation.externalId)?.trim();
       return name ? [[reservation.externalId, name] as const] : [];
@@ -130,9 +154,9 @@ export default async function ReceptionPage({ searchParams }: { searchParams: Pr
           day.overlappingUnits ? `${day.overlappingUnits} suíte${day.overlappingUnits === 1 ? "" : "s"} com sobreposição` : "",
           unknownFinance ? `${unknownFinance} reserva${unknownFinance === 1 ? "" : "s"} sem valor a receber definido` : ""].filter(Boolean).join(" · ")}</span></div> : null}
       <ReceptionLanes arrivalCount={day.arrivals.length} departureCount={day.departures.length} houseCount={day.continuing.length}
-        arrivals={<Lane title="Chegadas" subtitle="Check-ins previstos" reservations={day.arrivals} units={units} names={names} financials={financials} tone="arrival"/>}
-        house={<Lane title="Na casa" subtitle="Estadias que continuam" reservations={day.continuing} units={units} names={names} financials={financials} tone="house"/>}
-        departures={<Lane title="Saídas" subtitle="Checkouts previstos" reservations={day.departures} units={units} names={names} financials={financials} tone="departure"/>}/>
+        arrivals={<Lane title="Chegadas" subtitle="Check-ins previstos" reservations={day.arrivals} units={units} names={names} financials={financials} guestForms={guestForms} tone="arrival"/>}
+        house={<Lane title="Na casa" subtitle="Estadias que continuam" reservations={day.continuing} units={units} names={names} financials={financials} guestForms={guestForms} tone="house"/>}
+        departures={<Lane title="Saídas" subtitle="Checkouts previstos" reservations={day.departures} units={units} names={names} financials={financials} guestForms={guestForms} tone="departure"/>}/>
       <section className={styles.forecast} aria-labelledby="forecast-heading"><div className={styles.forecastHeading}><div><span>PRÓXIMOS DIAS</span><h2 id="forecast-heading">O que vem pela frente</h2><p>Ocupação projetada para cada noite; saídas liberam a suíte antes do próximo pernoite.</p></div>
         <div className={styles.horizon} role="group" aria-label="Período da projeção"><Link href={gestaoPath(`/recepcao?date=${date}&horizon=7`)} aria-current={horizon === 7 ? "true" : undefined}>7 dias</Link><Link href={gestaoPath(`/recepcao?date=${date}&horizon=14`)} aria-current={horizon === 14 ? "true" : undefined}>14 dias</Link></div></div>
         <div className={styles.forecastList}>{forecast.map(next => <Link key={next.date} href={href(next.date)} className={styles.forecastRow}>
