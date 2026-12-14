@@ -4,7 +4,7 @@ import {
   consumptionNoteKey, consumptionReasonSentence, isHandAdjustedCharge, itemizedConsumptionLines, lodgingNoteAmount, lodgingNoteCoversConsumption,
   lodgingNoteExpectedCents, lodgingNoteMayCarryConsumption, lodgingTextMentionsConsumption, nfceMode, nfceProductionActive, nfceStartDate, oldLodgingNoteCoverage,
   pousadaDay, productAwaitingAccountantMessage, productUnlinkedMessage, routeConsumptionCharge, wasInsideLodgingOnlyNote, type RoutingCharge,
-  RECEIPT_GATE_MESSAGES, RECEIPT_PENDING_MESSAGE, consumptionNoteBaseCents, consumptionReceiptGate,
+  RECEIPT_GATE_MESSAGES, RECEIPT_PENDING_MESSAGE, consumptionNoteBaseCents, consumptionReceiptGate, EXTERNAL_LODGING_NOTE_NUMBER,
 } from "./consumption-note-routing";
 
 // Dados inventados: nenhum id, valor ou produto daqui existe de verdade.
@@ -75,6 +75,16 @@ describe("R1 histórico: nota de hospedagem antiga que já saiu com o consumo de
   });
   it("enviada e ainda sem confirmação também bloqueia: a nota pode ter sido registrada", () => {
     for (const status of ["submitting", "unknown"] as const) expect(lodgingNoteCoversConsumption({ status, scope: "total" })).toBe(true);
+  });
+  it("nota de hospedagem emitida fora do sistema (até 30/11) cobre o consumo: não se aplica nota de consumo", () => {
+    const external = { status: "issued", scope: "lodging_only", number: EXTERNAL_LODGING_NOTE_NUMBER } as const;
+    expect(lodgingNoteCoversConsumption(external)).toBe(true);
+    expect(lodgingNoteMayCarryConsumption(external)).toBe(false);
+    expect(routeConsumptionCharge(imported(), { ...ON, lodgingInvoice: external })).toMatchObject({ route: "lodging_note", reason: "lodging_note_total", nfceBlocked: true });
+    expect(consumptionAccountState({ charge: imported(), documents: [] }, { ...ON, lodgingInvoice: external }).state).toBe("included_in_lodging");
+    // Só a nota viva: cancelada, o consumo volta a pendente. Número comum não muda nada.
+    expect(lodgingNoteCoversConsumption({ ...external, status: "cancelled" })).toBe(false);
+    expect(lodgingNoteCoversConsumption({ status: "issued", scope: "lodging_only", number: "304" })).toBe(false);
   });
   it("se a nota antiga for cancelada (ou recusada, ou virar rascunho), o consumo volta a pendente e pode ter nota", () => {
     for (const invoice of [{ status: "cancelled", scope: "total" }, { status: "rejected", scope: "total" }, { status: "draft", scope: "total" }, null, undefined] as const) {

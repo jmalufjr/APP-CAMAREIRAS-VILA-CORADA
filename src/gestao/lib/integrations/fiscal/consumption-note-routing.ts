@@ -335,7 +335,16 @@ export function lodgingNoteLive(invoice: RoutingLodgingInvoice): boolean {
  * confirmação (pode ter sido registrada). Rascunho, recusada e cancelada não cobrem nada.
  */
 export function lodgingNoteCoversConsumption(invoice: RoutingLodgingInvoice): boolean {
-  return lodgingNoteLive(invoice) && invoice!.scope === "total";
+  return lodgingNoteLive(invoice) && (invoice!.scope === "total" || isExternalLodgingNote(invoice));
+}
+/**
+ * Nota de hospedagem emitida FORA do sistema (reservas com check-out até 30/11/2026, registradas com o número
+ * EXTERNAL_LODGING_NOTE_NUMBER). Decisão da direção em 14/12/2026: o consumo dessas reservas já foi tratado fora do
+ * sistema, então conta como incluído na hospedagem e nunca vira nota de consumo.
+ */
+export const EXTERNAL_LODGING_NOTE_NUMBER = "EMITIDA-EXTERNA";
+export function isExternalLodgingNote(invoice: RoutingLodgingInvoice): boolean {
+  return !!invoice && invoice.status === "issued" && invoice.number === EXTERNAL_LODGING_NOTE_NUMBER;
 }
 const invoiceCents = (invoice: NonNullable<RoutingLodgingInvoice>): number | null => {
   const value = invoice.amountCents ?? (invoice.amount_cents === null || invoice.amount_cents === undefined ? null : Number(invoice.amount_cents));
@@ -349,7 +358,7 @@ const invoiceCents = (invoice: NonNullable<RoutingLodgingInvoice>): number | nul
  *  - texto sem consumo enviado antes disso, ou texto/data que não deu para ler: pode ter levado.
  */
 export function lodgingNoteMayCarryConsumption(invoice: RoutingLodgingInvoice): boolean {
-  if (!lodgingNoteLive(invoice) || invoice!.scope !== "lodging_only") return false;
+  if (!lodgingNoteLive(invoice) || invoice!.scope !== "lodging_only" || isExternalLodgingNote(invoice)) return false;
   return invoice!.textMentionsConsumption !== false || !sentSinceReliableText(invoice!);
 }
 const sentSinceReliableText = (invoice: NonNullable<RoutingLodgingInvoice>): boolean => {
