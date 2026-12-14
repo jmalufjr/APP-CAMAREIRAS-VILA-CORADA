@@ -18,6 +18,7 @@ declare
   balance bigint;
   receipt_method text;
   method_label text;
+  paid_by_name text;
 begin
   if target_property is null or target_account is null or actor_name is null then
     raise exception 'CONSUMPTION_PAYMENT_INVALID';
@@ -28,6 +29,10 @@ begin
   if not found then return null; end if;
   balance := charge.amount_cents - charge.distributed_cents;
   if balance <= 0 or charge.collection_mode <> 'direct' then return null; end if;
+
+  -- Quem deu baixa (nome da camareira), para conferência.
+  select p.name into paid_by_name from public.room_bills b left join public.profiles p on p.id = b.paid_by
+    where b.id = target_account;
 
   -- A Conta Principal é conta de banco: dinheiro e cartão entram como "outro", com a forma na descrição
   -- (mesma regra da sincronização de pagamentos da Stays).
@@ -43,7 +48,9 @@ begin
     jsonb_build_object(
       'effective_date', coalesce((paid_at at time zone 'America/Sao_Paulo')::date, charge.competence_date)::text,
       'amount_cents', balance, 'method', receipt_method, 'financial_account', 'Conta Principal',
-      'description', 'Consumo bar/frigobar pago à camareira (' || method_label || ')'),
+      'description', left('Consumo bar/frigobar pago à camareira ' || coalesce(paid_by_name, '(não registrada)')
+        || coalesce(' em ' || to_char(paid_at at time zone 'America/Sao_Paulo', 'DD/MM/YYYY "às" HH24:MI'), '')
+        || ' · ' || method_label || ' · conta ' || left(target_account::text, 8), 200)),
     jsonb_build_array(jsonb_build_object('charge_id', charge.id, 'amount_cents', balance, 'revision', charge.revision)),
     actor_name);
 end $$;
