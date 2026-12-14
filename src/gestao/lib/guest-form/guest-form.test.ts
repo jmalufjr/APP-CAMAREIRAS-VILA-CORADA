@@ -85,6 +85,9 @@ describe("arquivo do documento", () => {
 describe("link", () => {
   it("código: 43 caracteres base64url", () => {
     expect(isGuestFormToken("a".repeat(43))).toBe(true);
+    expect(isGuestFormToken("Ab3dE6gH9j")).toBe(true);
+    expect(isGuestFormToken("Ab3dE6gH9_")).toBe(false);
+    expect(isGuestFormToken("a".repeat(9))).toBe(false);
     expect(isGuestFormToken("a".repeat(42))).toBe(false);
     expect(isGuestFormToken("a".repeat(42) + "/")).toBe(false);
     expect(isGuestFormToken(null)).toBe(false);

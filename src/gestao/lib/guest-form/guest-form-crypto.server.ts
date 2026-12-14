@@ -32,8 +32,17 @@ export function unsealGuestForm(sealed: string, context: string): Buffer {
   return Buffer.concat([decipher.update(value.subarray(28)), decipher.final()]);
 }
 
-/** Código novo do link: 256 bits aleatórios, em base64url (43 caracteres). */
-export const newGuestFormToken = () => randomBytes(32).toString("base64url");
+const TOKEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+/** Código novo do link: 10 letras e números sorteados sem viés (62^10, cerca de 59 bits; o link ainda vence e só o resumo fica no banco). */
+export function newGuestFormToken(): string {
+  let token = "";
+  while (token.length < 10) {
+    for (const byte of randomBytes(16)) {
+      if (byte < 248 && token.length < 10) token += TOKEN_ALPHABET[byte % 62]; // 248 = 4 × 62: sem viés
+    }
+  }
+  return token;
+}
 /** Resumo do código: é só isto que o banco usa para achar o link. */
 export const guestFormTokenHash = (token: string) => createHash("sha256").update(token, "utf8").digest("hex");
 export const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");

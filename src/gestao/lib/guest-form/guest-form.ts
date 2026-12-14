@@ -9,8 +9,11 @@ import { isValidCnpj, isValidCpf, onlyDigits } from "@/gestao/lib/integrations/f
  * O que sai daqui é sempre texto simples: as telas mostram com React (que escapa) e a nota fiscal escapa de novo.
  */
 
-/** Código do link: 32 bytes aleatórios em base64url (43 caracteres). */
-export const GUEST_FORM_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+/**
+ * Código do link: 10 letras e números aleatórios (cerca de 59 bits, o link curto de ficha.vilacorada.com.br). Os links
+ * gerados antes (43 caracteres em base64url) continuam valendo até vencer.
+ */
+export const GUEST_FORM_TOKEN = /^(?:[A-Za-z0-9]{10}|[A-Za-z0-9_-]{43})$/;
 export const isGuestFormToken = (value: unknown): value is string => typeof value === "string" && GUEST_FORM_TOKEN.test(value);
 
 /** Validade que a equipe pode escolher ao gerar ou reativar o link (dias). */

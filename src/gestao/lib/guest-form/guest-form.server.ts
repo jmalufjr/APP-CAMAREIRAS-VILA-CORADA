@@ -60,7 +60,17 @@ export type GuestFormLinkScreen = { status: GuestFormLinkStatus; expiresAt: stri
 export function guestFormLinkForScreen(link: GuestFormLinkView, origin: string): GuestFormLinkScreen {
   return { status: link.status, expiresAt: link.expiresAt, revision: link.revision, submissions: link.submissions,
     lastOpenedAt: link.lastOpenedAt, lastSubmittedAt: link.lastSubmittedAt,
-    url: link.token && link.status === "active" ? `${origin}/ficha/${link.token}` : null };
+    url: link.token && link.status === "active" ? guestFormPublicUrl(link.token, origin) : null };
+}
+
+/**
+ * Endereço que vai para o hóspede. Em produção, o link curto do domínio próprio (ficha.vilacorada.com.br/<código>,
+ * GUEST_FORM_PUBLIC_ORIGIN troca o domínio); fora dela, o endereço do próprio ambiente.
+ */
+export function guestFormPublicUrl(token: string, origin: string): string {
+  const publicOrigin = process.env.GUEST_FORM_PUBLIC_ORIGIN?.trim()
+    || (process.env.VERCEL_ENV === "production" ? "https://ficha.vilacorada.com.br" : "");
+  return publicOrigin ? `${publicOrigin.replace(/\/+$/, "")}/${token}` : `${origin}/ficha/${token}`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

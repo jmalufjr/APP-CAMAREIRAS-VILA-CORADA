@@ -11,6 +11,15 @@ import styles from "../ficha.module.css";
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "Ficha do hóspede · Vila Corada",
+  description: "Preencha seus dados para a sua estadia na Vila Corada.",
+  openGraph: {
+    title: "Ficha do hóspede · Vila Corada",
+    description: "Preencha seus dados para a sua estadia na Vila Corada.",
+    siteName: "Vila Corada",
+    locale: "pt_BR",
+    type: "website",
+    images: [{ url: "https://ficha.vilacorada.com.br/vila-corada-logo.png", width: 1080, height: 1080, alt: "Vila Corada" }],
+  },
   robots: { index: false, follow: false, nocache: true },
   referrer: "no-referrer",
 };
