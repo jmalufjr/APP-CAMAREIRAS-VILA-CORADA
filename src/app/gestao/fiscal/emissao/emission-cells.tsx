@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { LODGING_WAIVER_LABEL, lodgingWaiverActive, lodgingWaiverSentence, lodgingWaiverStale } from "@/gestao/lib/integrations/fiscal/lodging-waiver";
 import { StatusPill } from "../_ui";
 import { money, plural } from "../fiscal-format";
 import { hasTestNote } from "../fiscal-note-state";
@@ -40,6 +41,13 @@ export function LodgingCell({ notes, expectedCents, differenceCents }: {
   const amount = settled && lodging.amountCents !== undefined ? lodging.amountCents : expectedCents;
   const difference = differenceCents ?? 0;
   const differs = difference !== 0;
+  // Cortesia 100% (sem nota): "Não se aplica", com quem marcou e quando. Se a reserva hoje daria nota com valor, avisa.
+  if (lodging.waiver && lodgingWaiverActive(lodging)) return <NoteBlock title="Hospedagem" state={state}>
+    <small>{LODGING_WAIVER_LABEL}</small>
+    <small>{lodgingWaiverSentence(lodging.waiver)}</small>
+    {lodgingWaiverStale(lodging.waiver, expectedCents)
+      ? <small className={styles.noteWarn}>A reserva hoje daria uma nota de {money(expectedCents)}. Se a cortesia não vale mais, desfaça e emita a nota.</small> : null}
+  </NoteBlock>;
   // Estado que esta tela não conhece nunca vira "falta emitir": mostra o selo e manda conferir na reserva.
   if (!["issued", "processing", "pending", "rejected", "cancelled", "unavailable", "not_applicable"].includes(state))
     return <NoteBlock title="Hospedagem" state={state}><small>Abra a reserva para ver a situação desta nota</small></NoteBlock>;

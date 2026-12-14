@@ -133,7 +133,7 @@ export async function invoiceSource(reference: string) {
   const [liveNfceAccountIds,billFacts] = await Promise.all([liveProductionNfceAccounts(noteKeys),readConsumptionBillFacts(importedAccounts).catch(() => null)]);
   const legacyFacts = {billFacts:billFacts ?? new Map<string,RoutingBillFacts>(),nfceStartDate:nfceStartDate()};
   const {scope,amountCents,importedConsumptionCents} = lodgingNoteAmount(financial.summary.totalCents,stayCharges);
-  if (amountCents < 1) throw new Error("INVOICE_NO_AMOUNT");
+  if (amountCents < 1) throw new InvoiceNoAmountError(amountCents,reservation.externalId);
   // Nota nova nunca leva consumo: o campo continua existindo só para as telas que já o leem.
   const includesConsumption = false;
   // Match the reservation header, including the already-loaded Stays client fallback.
@@ -146,6 +146,25 @@ export async function invoiceSource(reference: string) {
     book:financial.book,charges:[] as never[],total:amountCents,scope};
   const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
   return {reservation,financial,hash,description,scope,amountCents,importedConsumptionCents,includesConsumption,nfceProduction,liveNfceAccountIds,legacyFacts,charges:stayCharges};
+}
+/**
+ * A nota de hospedagem não tem valor (nada a cobrar de hospedagem). A mensagem continua "INVOICE_NO_AMOUNT"; o valor
+ * calculado vai junto para a cortesia 100% conferir que é exatamente zero (lodging-waiver.server.ts).
+ */
+export class InvoiceNoAmountError extends Error {
+  constructor(readonly amountCents: number, readonly reservationExternalId: string) { super("INVOICE_NO_AMOUNT"); this.name = "InvoiceNoAmountError"; }
+}
+/**
+ * A reserva está marcada como "Cortesia 100% (sem nota)" (gestao.reservation_invoice_waivers): a nota de hospedagem
+ * não sai. Sem a tabela (banco ainda sem o 11) ou com falha de leitura, vale o comportamento de antes (sem bloqueio):
+ * a regra do valor (INVOICE_NO_AMOUNT) continua barrando a nota de R$ 0,00.
+ */
+async function lodgingIssuanceWaived(db: Awaited<ReturnType<typeof context>>["db"], property: string, externalId: string): Promise<boolean> {
+  try {
+    const {data,error} = await db.from("reservation_invoice_waivers").select("id").eq("property_id",property)
+      .eq("reservation_external_id",externalId).is("removed_at",null).limit(1);
+    return !error && Array.isArray(data) && data.length > 0;
+  } catch { return false; }
 }
 async function getRow(reference: string) {
   const current = await invoiceSource(reference); const {db,property} = await context();
@@ -190,6 +209,7 @@ export async function prepareInvoice(reference: string, recipient: Recipient, ex
   const {current,db,property,row} = await getRow(reference);
   if (row && (!["draft","rejected","cancelled"].includes(row.status) || row.revision!==expectedRevision)) throw new Error("INVOICE_LOCKED");
   if (!row && expectedRevision!==0) throw new Error("INVOICE_CHANGED");
+  if (await lodgingIssuanceWaived(db,property,current.reservation.externalId)) throw new Error("INVOICE_WAIVED");
   if (expectedAmountCents !== undefined && expectedAmountCents !== current.amountCents) throw new InvoiceAmountChangedError(current.amountCents);
   // Decisão de 02/12/2026: a nota sai com os dados do beneficiário (o titular) e não sai sem identificação. A exceção,
   // até a contabilidade decidir (03/12/2026): hóspede estrangeiro só com passaporte, marcado no switch da confirmação.
@@ -229,8 +249,10 @@ async function readback(row: InvoiceRow,payload: Payload,actor: string) {
  */
 export async function authorizeInvoice(reference: string,revision: number,actor: string,expectedAmountCents?: number) {
   if (!issuanceConfigured()) throw new Error("CERTIFICATE_MISSING");
-  const {current,row} = await getRow(reference);
+  const {current,row,db,property} = await getRow(reference);
   if (!row || row.status!=="draft" || row.revision!==revision) throw new Error("INVOICE_CHANGED");
+  // Cortesia 100% marcada depois da preparação: nada é assinado nem enviado.
+  if (await lodgingIssuanceWaived(db,property,current.reservation.externalId)) throw new Error("INVOICE_WAIVED");
   if (expectedAmountCents !== undefined && (expectedAmountCents !== current.amountCents || expectedAmountCents !== Number(row.amount_cents)))
     throw new InvoiceAmountChangedError(current.amountCents);
   // Rascunho antigo (com consumo dentro, de scope "total" ou não) nunca é enviado: o valor de agora é só de

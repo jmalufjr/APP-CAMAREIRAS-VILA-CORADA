@@ -9,6 +9,10 @@ const state = vi.hoisted(() => ({
   bills: { state: "ready", accountIds: [] as string[] } as Record<string, unknown>,
   editor: null as Record<string, unknown> | null,
   editorError: "SOURCE_UNAVAILABLE",
+  /** Valor que a recusa INVOICE_NO_AMOUNT traz (InvoiceNoAmountError); undefined = recusa sem valor. */
+  editorAmountCents: undefined as number | undefined,
+  /** Cortesia 100% ativa: null = sem marcação; undefined = leitura falhou. */
+  waiver: null as Record<string, unknown> | null | undefined,
   invoices: { available: true, invoices: new Map<string, Record<string, unknown>>() },
   lodgingEnabled: true,
   documents: { available: true, documents: [] as Record<string, unknown>[] },
@@ -25,8 +29,12 @@ vi.mock("@/gestao/lib/finance/receipt-distributions.server", () => ({
   listExistingStayChargesByReference: async () => state.storedCharges, listStayCharges: async () => state.charges }));
 vi.mock("@/gestao/lib/integrations/consumos/consumption-raw-lines.server", () => ({ listConsumptionBillIdsForReservation: async () => state.bills }));
 vi.mock("./invoice.server", () => ({
-  getInvoiceEditor: async () => { if (!state.editor) throw new Error(state.editorError); return state.editor; },
+  getInvoiceEditor: async () => {
+    if (!state.editor) throw Object.assign(new Error(state.editorError), state.editorAmountCents === undefined ? {} : { amountCents: state.editorAmountCents });
+    return state.editor;
+  },
   issuanceConfigured: () => state.lodgingEnabled, listInvoices: async () => state.invoices }));
+vi.mock("./lodging-waiver.server", () => ({ getLodgingWaiver: async () => state.waiver }));
 // O que o painel manda junto para a prévia de cada conta (conta do aplicativo ou consumo lançado à mão; valor de hoje da nota só de hospedagem).
 const seen = vi.hoisted(() => ({ options: [] as unknown[] }));
 vi.mock("./nfce-issuance.server", () => ({
@@ -68,6 +76,7 @@ beforeEach(() => {
   state.previews = new Map<string, Record<string, unknown> | Error>([[PAID, preview(PAID)],
     [OPEN, preview(OPEN, { accountStatus: "open", canIssue: false, blocks: [{ code: "ACCOUNT_NOT_PAID", message: "A conta ainda está aberta. A nota só sai depois do pagamento." }] })]]);
   state.previewCalls = []; state.documentFilters = []; state.editorError = "SOURCE_UNAVAILABLE";
+  state.editorAmountCents = undefined; state.waiver = null;
   state.consumers = new Map(); state.consumersError = null; state.consumerCalls = [];
   vi.stubEnv("FISCAL_NFCE_START_DATE", "");
   // Nota de consumo ligada em produção: é a situação em que o consumo do aplicativo sai em nota de consumo.
@@ -186,6 +195,36 @@ describe("reservation notes panel (lodging note + each consumption account)", ()
     // reserva cancelada sem consumo: o consumo também não se aplica
     state.bills = { state: "ready", accountIds: [] }; state.charges = { state: "connected", charges: [] };
     expect((await getReservationNotesPanel("QA01")).consumption).toMatchObject({ state: "not_applicable", accounts: [] });
+  });
+
+  it("cortesia 100% (sem nota): oferece marcar só com a nota em exatamente R$ 0,00; marcada, 'Não se aplica' com quem marcou", async () => {
+    state.editor = null; state.editorError = "INVOICE_NO_AMOUNT"; state.editorAmountCents = 0;
+    expect((await getReservationNotesPanel("QA01")).lodging).toMatchObject({ state: "not_applicable", canWaive: true, waiver: null });
+    // valor negativo não é cortesia: é dado a conferir
+    state.editorAmountCents = -500;
+    expect((await getReservationNotesPanel("QA01")).lodging).toMatchObject({ canWaive: false });
+    // sem conseguir ler as marcações, não oferece nada
+    state.editorAmountCents = 0; state.waiver = undefined;
+    expect((await getReservationNotesPanel("QA01")).lodging).toMatchObject({ canWaive: false, waiver: null });
+    // nota viva (enviada sem resposta): não oferece
+    state.waiver = null;
+    state.invoices = { available: true, invoices: new Map([["stays-synthetic", { id: "inv-1", status: "unknown", revision: 3, amount_cents: 110000, number: null, scope: "lodging_only" }]]) };
+    expect((await getReservationNotesPanel("QA01")).lodging).toMatchObject({ state: "processing", canWaive: false });
+    // marcada: "Não se aplica", com a frase da cortesia; nota recusada antes continua identificada
+    const waiver = { reason: "courtesy", note: "Direção", createdBy: "ana", createdAt: "2026-11-05T15:00:00Z" };
+    state.waiver = waiver;
+    state.invoices = { available: true, invoices: new Map([["stays-synthetic", { id: "inv-1", status: "rejected", revision: 3, amount_cents: 110000, number: null, scope: "lodging_only" }]]) };
+    const marked = (await getReservationNotesPanel("QA01")).lodging;
+    expect(marked).toMatchObject({ state: "not_applicable", waiver, canWaive: false, invoice: { status: "rejected" } });
+    expect(marked.blocks).toEqual([{ code: "LODGING_WAIVED", message: "Cortesia 100%: esta reserva não tem nota de hospedagem a emitir. Marcada por ana em 05/11/2026 · Direção." }]);
+    // marcada, mas a reserva hoje daria nota com valor: avisa, sem esconder
+    state.editor = editor(null);
+    const stale = (await getReservationNotesPanel("QA01")).lodging;
+    expect(stale).toMatchObject({ state: "not_applicable", waiver, canWaive: false });
+    expect(stale.blocks.map(block => block.code)).toEqual(["LODGING_WAIVED", "LODGING_WAIVER_STALE"]);
+    // nota viva vence a marcação
+    state.editor = editor({ id: "inv-1", status: "issued", revision: 4, amount_cents: 110000, number: "42", scope: "lodging_only" });
+    expect((await getReservationNotesPanel("QA01")).lodging).toMatchObject({ state: "issued", waiver });
   });
 
   it("conta paga ainda não lançada na reserva: o cartão mostra o mesmo estado da reserva, com a frase que diz o que fazer", async () => {

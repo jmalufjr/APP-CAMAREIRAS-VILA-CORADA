@@ -10,6 +10,7 @@ import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth
 import { invoiceCheckoutPassed } from "@/gestao/lib/integrations/fiscal/invoice";
 import { getInvoiceEditor, issuanceConfigured } from "@/gestao/lib/integrations/fiscal/invoice.server";
 import { FISCAL_ENV } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { lodgingWaiverActions } from "@/gestao/lib/integrations/fiscal/lodging-waiver";
 import { getVisiblePrimaryGuestNames } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
 import { ButtonLink, Disclosure, FISCAL_TRAIL, FiscalPage, InlineNotice, Section, Stack } from "../_ui";
 import { triggerFiscalCollection } from "../fiscal-collection-trigger.server";
@@ -130,13 +131,16 @@ export default async function FiscalIssuancePage({ searchParams }: { searchParam
     const reliable = financial.pricesAvailable && financial.chargesAvailable && !financial.stale && reservation.currency === "BRL";
     const split = charges.state === "connected" ? splitConsumption(reservationCharges) : null;
     const totalCents = reliable && split ? financial.summary.totalCents : null;
+    const expectedCents = totalCents !== null && split ? lodgingForecastCents(totalCents, split, consumptionNoteLive) : null;
     return {
       key: reservation.externalId, reference: reservation.reference, guest: guestName(row),
       stay: `${calendarDay(reservation.checkInDate)} a ${calendarDay(reservation.checkOutDate)}`, status: missingSentence(row.need),
       pending: row.need.lodging || row.need.consumption || row.need.problems > 0, notes: row.notes, split,
-      expectedCents: totalCents !== null && split ? lodgingForecastCents(totalCents, split, consumptionNoteLive) : null,
+      expectedCents,
       differenceCents: split ? lodgingDifferenceCents(row.notes.lodging, totalCents, split) : null,
       actions: emissionActions(row.notes, { canWrite, testEnvironment, hasAccounts: !!split?.accountIds.length }),
+      // Cortesia 100%: oferecida só com a próxima nota valendo exatamente R$ 0,00; o servidor confere de novo.
+      waiver: lodgingWaiverActions(row.notes.lodging, expectedCents, canWrite),
     };
   });
 

@@ -5,6 +5,7 @@
  * criados em supabase/gestao/04-gestao-notas-fiscais.sql.
  */
 import { invoiceCheckoutPassed, type InvoiceState } from "./invoice";
+import type { LodgingWaiverView } from "./lodging-waiver";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Selos: os dois tipos de nota de uma reserva e o estado que a tela mostra
@@ -109,6 +110,11 @@ export type ReservationLodgingNote = {
   /** id de gestao.reservation_invoices, para abrir PDF e ações. */
   invoiceId?: string;
   scope?: "total" | "lodging_only";
+  /**
+   * Marcação "Cortesia 100% (sem nota)" ativa (ver lodging-waiver.ts). Sem nota viva, o estado vem "not_applicable"
+   * com detail = "Cortesia 100% (sem nota)"; com nota viva, a nota vence e a marcação só vem junto.
+   */
+  waiver?: LodgingWaiverView;
 };
 export type ReservationConsumptionNote = {
   state: NoteState;

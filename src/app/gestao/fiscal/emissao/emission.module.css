@@ -23,6 +23,10 @@
 /* As duas notas da reserva: valor, selo, o que quer dizer e, quando dá, o botão de emitir. */
 .col { display: grid; grid-template-rows: 1fr auto; align-content: start; gap: 0.85rem; min-width: 0; padding: 1.05rem 1.2rem; border-left: 1px solid var(--f-line-soft); }
 .col > button { justify-self: start; }
+.lodgingButtons { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-self: start; align-items: center; }
+.noteWarn { color: var(--f-warn); }
+.waiverNote { display: grid; gap: 0.3rem; font-size: 0.84rem; }
+.waiverNote textarea { font: inherit; padding: 0.5rem 0.6rem; border: 1px solid var(--f-line); border-radius: 8px; resize: vertical; }
 .note { display: grid; align-content: start; gap: 0.35rem; min-width: 0; }
 .noteHead { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem 0.75rem; flex-wrap: wrap; }
 .noteTitle { color: var(--f-muted); font-size: 0.7rem; font-weight: 750; letter-spacing: 0.06em; text-transform: uppercase; }
@@ -40,6 +44,8 @@
   .col { border-left: 0; border-top: 1px solid var(--f-line-soft); }
   .who + .col { border-top: 0; }
   .col > button { justify-self: stretch; }
+  .lodgingButtons { justify-self: stretch; }
+  .lodgingButtons > button { flex: 1 1 auto; }
 }
 
 /* ---------- Escolha da conta de consumo (reserva com mais de uma) ---------- */

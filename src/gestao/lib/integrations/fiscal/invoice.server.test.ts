@@ -1,7 +1,7 @@
 import {beforeEach,afterEach,describe,it,expect,vi} from "vitest";
 vi.mock("server-only",()=>({}));
 const state=vi.hoisted(()=>({row:null as Record<string,unknown>|null,checkout:"2026-09-29",guest:"Hóspede Sintético",clientName:null as string|null,channel:"Booking.com",total:11000,post:vi.fn(),sign:vi.fn(),verify:vi.fn(),cancel:vi.fn(),sourceUnavailable:false,
-  charges:[] as Record<string,unknown>[],liveNfce:[] as string[],nfceError:false,nfceReads:0,status:"booked"}));
+  charges:[] as Record<string,unknown>[],liveNfce:[] as string[],nfceError:false,nfceReads:0,status:"booked",waived:false as boolean|"error"}));
 const manualConsumption={id:"consumption-synthetic",kind:"consumption",status:"active",amountCents:2000,distributedCents:0,revision:1};
 const importedConsumption={id:"imported-synthetic",kind:"consumption",source:"consumption_api",status:"active",amountCents:3500,distributedCents:0,revision:1};
 vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server",()=>({getStaysHospitalitySnapshot:async()=>({state:state.sourceUnavailable?"unavailable":"connected",complete:true,reservations:[{
@@ -15,11 +15,13 @@ vi.mock("@/gestao/lib/finance/receipt-distributions.server",()=>({listStayCharge
 vi.mock("./invoice-transport.server",()=>({dpsId:(n:number)=>`DPS${n}`,fiscalRequest:(...args:unknown[])=>state.post(...args),signDps:(...args:unknown[])=>state.sign(...args),verifyIssuedXml:(...args:unknown[])=>state.verify(...args),verifyCancellation:(...args:unknown[])=>state.cancel(...args)}));
 vi.mock("@supabase/supabase-js",()=>({createClient:()=>({from:(table:string)=>{
   let patch:Record<string,unknown>|null=null;let insert=false;const filters=new Map<string,unknown>();
-  const query={select:()=>query,eq:(key:string,value:unknown)=>{filters.set(key,value);return query;},in:()=>query,order:()=>query,limit:()=>query,
+  const query={select:()=>query,eq:(key:string,value:unknown)=>{filters.set(key,value);return query;},in:()=>query,order:()=>query,limit:()=>query,is:()=>query,
     // Leitura em lista: as notas de consumo de produção vivas da reserva (só quando há consumo importado).
     then:(resolve:(result:{data:unknown;error:unknown})=>unknown)=>{
       // listInvoices lê a linha da nota (a mesma do maybeSingle) em lista.
       if(table==="reservation_invoices")return Promise.resolve({data:state.row?[structuredClone(state.row)]:[],error:null}).then(resolve);
+      // Cortesia 100% ativa (11-gestao-cortesia-hospedagem.sql); "error" = a leitura falhou.
+      if(table==="reservation_invoice_waivers")return Promise.resolve(state.waived==="error"?{data:null,error:{message:"synthetic"}}:{data:state.waived?[{id:"waiver-synthetic"}]:[],error:null}).then(resolve);
       if(table!=="nfce_documents")return Promise.resolve({data:[],error:null}).then(resolve);
       state.nfceReads+=1;
       return Promise.resolve(state.nfceError?{data:null,error:{message:"synthetic"}}:{data:state.liveNfce.map(account_id=>({account_id})),error:null}).then(resolve);
@@ -41,7 +43,7 @@ const recipient={document:"",name:"",email:""};
 const nfceInProduction=()=>{vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED","true");vi.stubEnv("FISCAL_NFCE_ENVIRONMENT","production");};
 beforeEach(()=>{
   bills.facts=new Map();bills.asked=[];vi.stubEnv("FISCAL_NFCE_START_DATE","");
-  state.liveNfce=[];state.nfceError=false;state.nfceReads=0;state.status="booked";
+  state.liveNfce=[];state.nfceError=false;state.nfceReads=0;state.status="booked";state.waived=false;
   vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED","");vi.stubEnv("FISCAL_NFCE_ENVIRONMENT","");
   state.row=null;state.sourceUnavailable=false;state.checkout="2026-09-29";state.total=11000;state.guest="Hóspede Sintético";state.clientName=null;state.channel="Booking.com";state.charges=[manualConsumption];
   state.cancel.mockReset().mockReturnValue({xml:"verified-cancellation",event:101101});
@@ -61,6 +63,22 @@ describe("explicit reservation issuance workflow",()=>{
     state[field]="Synthetic changed";
     await expect(authorizeInvoice("QA",1,"synthetic-actor")).rejects.toThrow("TOTAL_CHANGED");
     expect(state.sign).not.toHaveBeenCalled();expect(state.post).not.toHaveBeenCalled();
+  });
+  it("cortesia 100% marcada: não prepara nem assina/envia; sem conseguir ler a marcação, segue como antes",async()=>{
+    state.waived=true;
+    await expect(prepareInvoice("QA",recipient,0,"synthetic-actor")).rejects.toThrow("INVOICE_WAIVED");
+    expect(state.row).toBeNull();
+    state.waived=false;await prepareInvoice("QA",recipient,0,"synthetic-actor");
+    // marcada depois da preparação: a emissão é recusada antes de assinar
+    state.waived=true;
+    await expect(authorizeInvoice("QA",1,"synthetic-actor",11000)).rejects.toThrow("INVOICE_WAIVED");
+    expect(state.sign).not.toHaveBeenCalled();expect(state.post).not.toHaveBeenCalled();expect(state.row?.status).toBe("draft");
+    state.waived="error";state.row=null;
+    await prepareInvoice("QA",recipient,0,"synthetic-actor");expect((state.row as Record<string,unknown>|null)?.status).toBe("draft");
+  });
+  it("sem valor de hospedagem: a recusa traz o valor calculado e a reserva",async()=>{
+    state.total=0;state.charges=[];
+    await expect(invoiceSource("QA")).rejects.toMatchObject({message:"INVOICE_NO_AMOUNT",amountCents:0,reservationExternalId:"synthetic"});
   });
   it("prepares exact gross plus extras, never the consumption, without sending, independent of OTA commission",async()=>{
     await prepareInvoice("QA",recipient,0,"synthetic-actor");

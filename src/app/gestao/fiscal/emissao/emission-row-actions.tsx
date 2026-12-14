@@ -2,6 +2,9 @@
 
 import { useRef, useState, useTransition, type ComponentType, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
+import {
+  LODGING_WAIVER_CONFIRM_TEXT, LODGING_WAIVER_MARK_ACTION, LODGING_WAIVER_NOTE_MAX, LODGING_WAIVER_UNDO_ACTION, LODGING_WAIVER_UNDO_TEXT,
+} from "@/gestao/lib/integrations/fiscal/lodging-waiver";
 import { Button, TextLink } from "../_ui";
 import { callFiscalApi } from "../fiscal-client";
 import { money } from "../fiscal-format";
@@ -27,7 +30,7 @@ export function IssueConfirmation({ Dialog, reference, target, turn, onDone }: {
  * Reserva com mais de uma conta de consumo: a linha pergunta ao servidor quais estão prontas e deixa escolher.
  * "Dialog" é a confirmação; quem liga a confirmação de verdade é emission-row.tsx.
  */
-export function EmissionRowActionsView({ Dialog, reference, guest, reservationHref, lodging, consumption, consumptionIsTest, accountIds, pending, stay, status, lodgingNote, consumptionNote }: {
+export function EmissionRowActionsView({ Dialog, reference, guest, reservationHref, lodging, consumption, consumptionIsTest, accountIds, pending, stay, status, lodgingNote, consumptionNote, waiver }: {
   Dialog: ComponentType<IssueDialogProps>;
   reference: string;
   guest: string;
@@ -49,16 +52,23 @@ export function EmissionRowActionsView({ Dialog, reference, guest, reservationHr
   /** Bloco da nota de hospedagem (LodgingCell) e da nota de consumo (ConsumptionCell), desenhados pela página. */
   lodgingNote?: ReactNode;
   consumptionNote?: ReactNode;
+  /** Cortesia 100% (sem nota de hospedagem): marcar (valor da nota R$ 0,00) ou desfazer. O servidor confere de novo. */
+  waiver?: { waive: boolean; unwaive: boolean };
 }) {
   const router = useRouter();
   const chooserRef = useRef<HTMLDialogElement>(null);
+  const waiverRef = useRef<HTMLDialogElement>(null);
+  const [waiverMode, setWaiverMode] = useState<"mark" | "remove">(waiver?.waive ? "mark" : "remove");
+  const [waiverNote, setWaiverNote] = useState("");
+  const [waiverError, setWaiverError] = useState<string | null>(null);
+  const [waiverSaving, setWaiverSaving] = useState(false);
   const inFlight = useRef(false);
   const [open, setOpen] = useState<{ target: IssueTarget; turn: number } | null>(null);
   const [choices, setChoices] = useState<AccountChoice[]>([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [refreshing, startRefresh] = useTransition();
-  const busy = loading || refreshing;
+  const busy = loading || refreshing || waiverSaving;
 
   const start = (target: IssueTarget) => { setMessage(null); setOpen(current => ({ target, turn: (current?.turn ?? 0) + 1 })); };
 
@@ -84,6 +94,24 @@ export function EmissionRowActionsView({ Dialog, reference, guest, reservationHr
     startRefresh(() => router.refresh());
   }
 
+  function openWaiver(mode: "mark" | "remove") {
+    setWaiverMode(mode); setWaiverNote(""); setWaiverError(null); setMessage(null);
+    waiverRef.current?.showModal();
+  }
+  async function confirmWaiver() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setWaiverSaving(true);
+    setWaiverError(null);
+    const result = await callFiscalApi("/api/fiscal/cortesia", { method: "POST",
+      body: waiverMode === "mark" ? { action: "mark", reference, note: waiverNote.trim() || undefined } : { action: "remove", reference } });
+    inFlight.current = false;
+    setWaiverSaving(false);
+    if (!result.ok) { setWaiverError(result.message); return; }
+    waiverRef.current?.close();
+    startRefresh(() => router.refresh());
+  }
+
   const consumptionLabel = consumptionIsTest ? "Emitir consumo (teste)" : "Emitir consumo";
   return <li className={styles.row} aria-busy={busy ? "true" : undefined}>
     <div className={styles.who}>
@@ -94,8 +122,14 @@ export function EmissionRowActionsView({ Dialog, reference, guest, reservationHr
     </div>
     <div className={styles.col}>
       {lodgingNote}
-      {lodging ? <Button variant="secondary" disabled={busy} onClick={() => start({ kind: "lodging" })}
-        aria-label={`Emitir a nota de hospedagem de ${guest}, reserva ${reference}`}>Emitir hospedagem</Button> : null}
+      {lodging || waiver?.waive || waiver?.unwaive ? <div className={styles.lodgingButtons}>
+        {lodging ? <Button variant="secondary" disabled={busy} onClick={() => start({ kind: "lodging" })}
+          aria-label={`Emitir a nota de hospedagem de ${guest}, reserva ${reference}`}>Emitir hospedagem</Button> : null}
+        {waiver?.waive ? <Button disabled={busy} onClick={() => openWaiver("mark")}
+          aria-label={`Marcar a reserva ${reference}, de ${guest}, como cortesia 100% sem nota de hospedagem`}>{LODGING_WAIVER_MARK_ACTION}</Button> : null}
+        {waiver?.unwaive ? <Button disabled={busy} onClick={() => openWaiver("remove")}
+          aria-label={`Desfazer a cortesia da reserva ${reference}, de ${guest}`}>Desfazer</Button> : null}
+      </div> : null}
     </div>
     <div className={styles.col}>
       {consumptionNote}
@@ -118,6 +152,26 @@ export function EmissionRowActionsView({ Dialog, reference, guest, reservationHr
         <Button onClick={() => chooserRef.current?.close()}>Voltar sem emitir</Button>
       </div>
     </dialog>
+
+    {waiver?.waive || waiver?.unwaive ? <dialog ref={waiverRef} className={shared.dialog} data-size="small" aria-label={`Cortesia 100% da reserva ${reference}`}
+      onCancel={event => { if (waiverSaving) event.preventDefault(); }}>
+      <div className={shared.dialogHead}><div><span>Reserva {reference} · {guest}</span>
+        <strong>{waiverMode === "mark" ? LODGING_WAIVER_MARK_ACTION : LODGING_WAIVER_UNDO_ACTION}</strong></div></div>
+      <div className={shared.dialogBody}>
+        <p>{waiverMode === "mark" ? LODGING_WAIVER_CONFIRM_TEXT : LODGING_WAIVER_UNDO_TEXT}</p>
+        {waiverMode === "mark" ? <label className={styles.waiverNote}>
+          <span>Observação (opcional)</span>
+          <textarea value={waiverNote} maxLength={LODGING_WAIVER_NOTE_MAX} rows={2} onChange={event => setWaiverNote(event.target.value)}
+            placeholder="Ex.: cortesia autorizada pela direção" />
+        </label> : null}
+        {waiverError ? <p className={shared.feedback} data-tone="bad" role="alert">{waiverError}</p> : null}
+      </div>
+      <div className={shared.dialogFoot}>
+        <Button disabled={waiverSaving} onClick={() => waiverRef.current?.close()}>Voltar</Button>
+        <Button variant="primary" disabled={waiverSaving} onClick={() => void confirmWaiver()}>
+          {waiverSaving ? "Gravando…" : waiverMode === "mark" ? "Confirmar cortesia" : "Desfazer cortesia"}</Button>
+      </div>
+    </dialog> : null}
 
     {open ? <IssueConfirmation Dialog={Dialog} reference={reference} target={open.target} turn={open.turn} onDone={done} /> : null}
   </li>;

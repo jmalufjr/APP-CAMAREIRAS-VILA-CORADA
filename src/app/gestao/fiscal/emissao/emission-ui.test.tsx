@@ -158,3 +158,37 @@ describe("escolha da conta de consumo quando a reserva tem mais de uma", () => {
     expect(result).toEqual({ ready: [], reason: "A emissão de notas de consumo ainda não está ligada no sistema." });
   });
 });
+
+describe("cortesia 100% (sem nota de hospedagem) em Emitir notas", () => {
+  const waiver = { reason: "courtesy" as const, note: "Direção", createdBy: "ana", createdAt: "2026-11-05T15:00:00Z" };
+  const row = { reference: "QQ09J", guest: "Pessoa Teste", reservationHref: "/gestao/reservas/QQ09J#notas", accountIds: [] };
+
+  it("marcada: 'Não se aplica' com 'Cortesia 100% (sem nota)', quem marcou e quando; sem valor em destaque", () => {
+    const html = renderToStaticMarkup(<LodgingCell notes={notes("not_applicable", "not_applicable", { lodging: { detail: "Cortesia 100% (sem nota)", waiver } })}
+      expectedCents={0} differenceCents={null} />);
+    expect(html).toContain("Não se aplica");
+    expect(html).toContain("Cortesia 100% (sem nota)");
+    expect(html).toContain("Marcada por ana em 05/11/2026 · Direção");
+    expect(html).not.toContain("Pendente");
+    expect(html).not.toContain("R$");
+  });
+
+  it("marcada, mas a reserva hoje daria nota com valor: avisa para conferir", () => {
+    const html = renderToStaticMarkup(<LodgingCell notes={notes("not_applicable", "not_applicable", { lodging: { waiver } })} expectedCents={12000} differenceCents={null} />);
+    expect(html).toMatch(/daria uma nota de R\$\s120,00/);
+  });
+
+  it("oferece marcar (R$ 0,00) ou desfazer, com confirmação; sem os botões, nenhuma confirmação na tela", () => {
+    const mark = renderToStaticMarkup(<EmissionRowActions {...row} lodging consumption={false} consumptionIsTest={false} pending waiver={{ waive: true, unwaive: false }} />);
+    expect(mark).toMatch(/<button[^>]*>Marcar como cortesia 100% \(sem nota\)<\/button>/);
+    expect(mark).toContain("Emitir hospedagem");
+    expect(mark).toContain("A estadia foi cortesia total");
+    expect(mark).toContain("Observação (opcional)");
+    const undo = renderToStaticMarkup(<EmissionRowActions {...row} lodging={false} consumption={false} consumptionIsTest={false} pending={false} waiver={{ waive: false, unwaive: true }} />);
+    expect(undo).toMatch(/<button[^>]*aria-label="Desfazer a cortesia da reserva QQ09J, de Pessoa Teste"[^>]*>Desfazer<\/button>/);
+    expect(undo).not.toContain("Marcar como cortesia");
+    const none = renderToStaticMarkup(<EmissionRowActions {...row} lodging consumption={false} consumptionIsTest={false} pending />);
+    expect(none).not.toContain("cortesia");
+    expect(none).not.toContain("Observação (opcional)");
+  });
+});

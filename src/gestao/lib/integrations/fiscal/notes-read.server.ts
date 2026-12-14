@@ -8,6 +8,8 @@ import {
 } from "./consumption-note-routing";
 import { lodgingInvoiceDiffers, type InvoiceSummary } from "./invoice";
 import { listInvoices } from "./invoice.server";
+import { applyLodgingWaiver } from "./lodging-waiver";
+import { listLodgingWaivers, type LodgingWaiverStore } from "./lodging-waiver.server";
 import { decryptAdnOriginal } from "./adn-payload.server";
 import { nfceIssuanceEnvironment } from "./nfce-config.server";
 import { nfceConsumerView, type NfceConsumerView } from "./nfce-consumer";
@@ -215,6 +217,8 @@ export type ReservationNotesOptions = {
    * hospedagem emitida com valor diferente do que a reserva cobra hoje vem com amountMismatch = true.
    */
   stayTotalCents?: ReadonlyMap<string, number>;
+  /** Marcações "Cortesia 100% (sem nota)"; sem isto, são lidas aqui. Falha de leitura = nenhuma (tudo como antes). */
+  waivers?: LodgingWaiverStore;
 };
 
 /**
@@ -233,9 +237,10 @@ export async function listReservationNotes(externalIds: readonly string[], optio
   const mode = { environment: "production" as const, nfceProduction, testMode: nfceIssuanceEnvironment() === "homologation" };
   const notes = new Map<string, ReservationNotesSummary>();
   if (!ids.length) return { available: true, lodgingAvailable: true, consumptionAvailable: true, ...mode, notes };
-  const [invoiceStore, consumption] = await Promise.all([
+  const [invoiceStore, consumption, waiverStore] = await Promise.all([
     options.invoices ?? listInvoices(ids),
     readConsumption(ids),
+    options.waivers ?? listLodgingWaivers(ids).catch(() => ({ available: false, waivers: new Map() }) as LodgingWaiverStore),
   ]);
   const serviceLinks = consumption.available ? await serviceCheckLinks(consumption) : null;
   for (const id of ids) {
@@ -259,6 +264,9 @@ export async function listReservationNotes(externalIds: readonly string[], optio
         ...(invoice.number ? { number: invoice.number } : {}),
         ...(expected !== undefined ? { expectedAmountCents: expected, amountMismatch: lodgingInvoiceDiffers(invoice, expected) } : {}) };
     }
+    // Cortesia 100% (sem nota): sem nota viva a hospedagem fica "Não se aplica"; nota viva nunca é escondida.
+    // Sem ler as marcações (tabela ausente ou falha), tudo fica como antes: pendente continua pendente.
+    if (waiverStore.available) lodging = applyLodgingWaiver(lodging, waiverStore.waivers.get(id));
     const empty = { count: 0, issuedCount: 0, pendingCount: 0, hasTestNote: false, includedInLodgingCount: 0, awaitingPaymentCount: 0 };
     let consumptionNote: ReservationNotesSummary["consumption"] = { state: "unavailable", ...empty };
     if (consumption.available) {

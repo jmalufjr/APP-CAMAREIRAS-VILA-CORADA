@@ -49,6 +49,7 @@ import {
   type NfceDocumentStatus, type NfceEnvironment, type NfceServiceFeeMode,
 } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import { parseLodgingWaiver, type LodgingWaiverView } from "@/gestao/lib/integrations/fiscal/lodging-waiver";
 import { isValidCnpj, isValidCpf } from "@/gestao/lib/integrations/fiscal/tax-id";
 import {
   AWAITING_PAYMENT_STATE, INCLUDED_IN_LODGING_STATE, TEST_NOTE_STATE, type ShownNoteState,
@@ -202,6 +203,10 @@ export type LodgingNotePanel = {
   /** Tela da área fiscal com o histórico desta nota. */
   manageHref?: string | null;
   blocks: NoteBlock[];
+  /** Marcação "Cortesia 100% (sem nota)" ativa; null = sem marcação (ou a rota não informou). */
+  waiver?: LodgingWaiverView | null;
+  /** O servidor aceitaria marcar a cortesia agora (nota de R$ 0,00, sem nota viva). Ausente = false. */
+  canWaive?: boolean;
 };
 /** O titular da reserva como a Stays tem cadastrado (ver ReservationNotesPanelData.guest). */
 export type ReservationGuest = {
@@ -462,6 +467,7 @@ function lodging(raw: unknown): LodgingNotePanel {
     eligible: typeof source.eligible === "boolean" ? source.eligible : null,
     configured: typeof source.configured === "boolean" ? source.configured : null,
     xmlHref: safeAreaHref(source.xmlHref), manageHref: safeAreaHref(source.manageHref), blocks: noteBlocks,
+    waiver: parseLodgingWaiver(source.waiver), canWaive: source.canWaive === true,
   };
 }
 
@@ -793,12 +799,17 @@ export function lodgingActions(lodging: LodgingNotePanel, canWrite: boolean, blo
   const open = lodging.status === null || lodging.status === "draft" || lodging.status === "rejected" || lodging.status === "cancelled";
   return {
     // Sem o valor calculado não há o que confirmar: a pessoa precisa ver quanto vai sair na nota.
-    issue: canWrite && !blocked && open && isOpenNoteState(lodging.state) && typeof lodging.amountCents === "number" && lodging.amountCents > 0,
+    // Cortesia 100% marcada: a nota não sai (o servidor também recusa) até alguém desfazer a cortesia.
+    issue: canWrite && !blocked && open && !lodging.waiver && isOpenNoteState(lodging.state) && typeof lodging.amountCents === "number" && lodging.amountCents > 0,
     query: canWrite && lodging.state === "processing",
     files: !!lodging.invoiceId && (lodging.status === "issued" || lodging.status === "cancelled"),
     // A nota de hospedagem é cancelada no portal nacional; aqui só se confere se o cancelamento já consta.
     cancel: canWrite && lodging.status === "issued",
   };
+}
+/** Botões da cortesia 100% no cartão de hospedagem: marcar (o servidor disse que pode) ou desfazer. */
+export function lodgingWaiverPanelActions(lodging: Pick<LodgingNotePanel, "waiver" | "canWaive">, canWrite: boolean): { waive: boolean; unwaive: boolean } {
+  return { waive: canWrite && !lodging.waiver && lodging.canWaive === true, unwaive: canWrite && !!lodging.waiver };
 }
 /** XML da nota de hospedagem: o caminho que a rota mandou ou, sem ele, a rota de XML da nota emitida. */
 export function lodgingXmlHref(lodging: Pick<LodgingNotePanel, "xmlHref" | "invoiceId" | "status">): string | null {

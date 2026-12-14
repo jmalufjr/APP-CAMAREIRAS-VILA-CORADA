@@ -57,6 +57,34 @@ const actionBarOf = (html: string) => (html.match(/<footer class="[^"]*actionBar
 /** Textos dos botões da barra de ações, na ordem em que aparecem. */
 const barButtons = (html: string) => [...actionBarOf(html).matchAll(/<button[^>]*>(?:<svg.*?<\/svg>)?([^<]*)<\/button>/g)].map(match => match[1]);
 
+describe("cartão da nota de hospedagem: cortesia 100% (sem nota)", () => {
+  const waiver = { reason: "courtesy" as const, note: null, createdBy: "ana", createdAt: "2026-11-05T15:00:00Z" };
+  const card = (value: LodgingNotePanel, canWrite = true) => plain(renderToStaticMarkup(<LodgingNoteCard lodging={value} canWrite={canWrite} checkoutPassed
+    busy={false} onIssue={open} onCheck={noop} onWaiver={never}/>));
+
+  it("nota de R$ 0,00 sem marcação: oferece marcar (a confirmação só abre no clique)", () => {
+    const html = card(lodging({ state: "not_applicable", amountCents: null, canWaive: true, waiver: null,
+      blocks: [{ code: "NOT_APPLICABLE", message: "Esta reserva não tem valor para nota de hospedagem." }] }));
+    expect(barButtons(html)).toEqual(["Marcar como cortesia 100% (sem nota)"]);
+    expect(html).not.toContain("Emitir nota");
+    expect(barButtons(card(lodging({ state: "not_applicable", amountCents: null, canWaive: true }), false))).toEqual([]);
+  });
+
+  it("marcada: 'Não se aplica' com quem marcou, sem emitir, com Desfazer cortesia", () => {
+    const html = card(lodging({ state: "not_applicable", amountCents: 0, waiver, canWaive: false,
+      blocks: [{ code: "LODGING_WAIVED", message: "Cortesia 100%: esta reserva não tem nota de hospedagem a emitir. Marcada por ana em 05/11/2026." }] }));
+    expect(mainOf(html)).toContain("Não se aplica");
+    expect(mainOf(html)).toContain("Marcada por ana em 05/11/2026.");
+    expect(barButtons(html)).toEqual(["Desfazer cortesia"]);
+    expect(html).not.toContain("Emitir nota");
+  });
+
+  it("sem quem trate a cortesia (onWaiver ausente), nada muda no cartão", () => {
+    const html = plain(renderToStaticMarkup(<LodgingNoteCard lodging={lodging({ state: "not_applicable", canWaive: true })} canWrite checkoutPassed busy={false} onIssue={open} onCheck={noop}/>));
+    expect(html).not.toContain("cortesia");
+  });
+});
+
 describe("cartão da nota de hospedagem", () => {
   it("pendente: mostra valor, quem recebe a nota e um único botão de emitir", () => {
     const html = lodgingCard(lodging());

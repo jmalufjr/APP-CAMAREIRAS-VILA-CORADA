@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   truncated: new Map<string, number>(),
   reads: [] as string[],
   listInvoices: vi.fn(),
+  listLodgingWaivers: vi.fn(),
   unpaid: { state: "ready", bills: [] } as { state: string; bills?: Record<string, unknown>[]; issue?: string },
   unpaidCalls: [] as string[][],
   payments: { state: "ready", payments: [] } as { state: string; payments?: Record<string, unknown>[]; issue?: string },
@@ -73,6 +74,7 @@ vi.mock("@supabase/supabase-js", () => ({ createClient: () => ({ from: (table: s
   return query;
 } }) }));
 vi.mock("./invoice.server", () => ({ listInvoices: (...args: unknown[]) => state.listInvoices(...args) }));
+vi.mock("./lodging-waiver.server", () => ({ listLodgingWaivers: (...args: unknown[]) => state.listLodgingWaivers(...args) }));
 // Contas ainda sem pagamento vêm do banco do aplicativo de consumo (outra leitura, em lote).
 vi.mock("@/gestao/lib/integrations/consumos/consumption-raw-lines.server", () => ({
   listUnpaidConsumptionBills: async (ids: string[]) => { state.unpaidCalls.push([...ids]); return state.unpaid; },
@@ -136,6 +138,7 @@ beforeEach(() => {
     fiscal_dfe_documents: [], fiscal_dfe_cursors: [], fiscal_adn_cursors: [], fiscal_product_map: [] };
   state.failing.clear(); state.truncated.clear(); state.reads = [];
   state.listInvoices.mockReset().mockResolvedValue({ available: true, invoices: new Map() });
+  state.listLodgingWaivers.mockReset().mockResolvedValue({ available: true, waivers: new Map() });
   state.unpaid = { state: "ready", bills: [] }; state.unpaidCalls = [];
   state.payments = { state: "ready", payments: [] };
   vi.stubEnv("FISCAL_NFCE_START_DATE", "");
@@ -177,6 +180,25 @@ describe("selos por reserva", () => {
     expect(result.notes.get("res-cancelled")!.lodging.state).toBe("cancelled");
     expect(result.notes.get("res-rejected")!.lodging.state).toBe("rejected");
     expect(state.listInvoices).toHaveBeenCalledWith(["res-none", "res-draft", "res-unknown", "res-issued", "res-cancelled", "res-rejected"]);
+  });
+
+  it("cortesia 100% (sem nota): hospedagem 'Não se aplica'; nota viva nunca é escondida; sem ler as marcações, fica como antes", async () => {
+    const waiver = { reason: "courtesy", note: "Cortesia da direção", createdBy: "ana", createdAt: "2026-11-05T15:00:00Z" };
+    state.listInvoices.mockResolvedValue({ available: true, invoices: new Map([
+      ["res-issued", invoice("res-issued", "issued")], ["res-cancelled", invoice("res-cancelled", "cancelled")],
+    ]) });
+    state.listLodgingWaivers.mockResolvedValue({ available: true, waivers: new Map([["res-waived", waiver], ["res-issued", waiver], ["res-cancelled", waiver]]) });
+    const result = await listReservationNotes(["res-waived", "res-issued", "res-cancelled", "res-plain"]);
+    expect(result.notes.get("res-waived")!.lodging).toEqual({ state: "not_applicable", detail: "Cortesia 100% (sem nota)", waiver });
+    expect(result.notes.get("res-issued")!.lodging).toMatchObject({ state: "issued", number: "77", waiver });
+    expect(result.notes.get("res-cancelled")!.lodging).toMatchObject({ state: "not_applicable", status: "cancelled", number: "77", waiver });
+    expect(result.notes.get("res-plain")!.lodging).toEqual({ state: "pending" });
+    expect(state.listLodgingWaivers).toHaveBeenCalledWith(["res-waived", "res-issued", "res-cancelled", "res-plain"]);
+
+    state.listLodgingWaivers.mockResolvedValue({ available: false, waivers: new Map() });
+    expect((await listReservationNotes(["res-waived"])).notes.get("res-waived")!.lodging).toEqual({ state: "pending" });
+    state.listLodgingWaivers.mockRejectedValue(new Error("boom"));
+    expect((await listReservationNotes(["res-waived"])).notes.get("res-waived")!.lodging).toEqual({ state: "pending" });
   });
 
   it("consumo: sem cobrança não se aplica; cobrança ativa sem NFC-e emitida fica pendente", async () => {

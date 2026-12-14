@@ -20,6 +20,7 @@ const MESSAGES: Record<string,string> = {
   INVOICE_LOCKED:"Esta nota já foi enviada e não pode ser alterada ou emitida novamente.",
   INVOICE_NOT_APPLICABLE:"Reserva cancelada: não há nota de hospedagem a emitir.",
   INVOICE_NO_AMOUNT:"Esta reserva não tem valor para nota de hospedagem.",
+  INVOICE_WAIVED:"Esta reserva está marcada como cortesia 100% (sem nota de hospedagem). Para emitir, desfaça a cortesia antes. Nada foi emitido.",
   CERTIFICATE_MISSING:"A emissão ainda não está habilitada no servidor.",
   CERTIFICATE_SIGNING_FAILED:"Não foi possível validar o certificado no servidor. Nenhuma nota foi enviada.",
   READBACK_PENDING:"O portal nacional ainda não confirmou a nota. Consulte novamente; não será feito outro envio.",

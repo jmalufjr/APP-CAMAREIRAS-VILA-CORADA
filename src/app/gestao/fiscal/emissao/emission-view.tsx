@@ -37,12 +37,15 @@ export type EmissionListRow = {
   /** Reserva de hoje menos a nota de hospedagem emitida; null = não comparado. */
   differenceCents: number | null;
   actions: EmissionActions;
+  /** Cortesia 100% (sem nota de hospedagem): marcar ou desfazer. Ausente = nenhum dos dois. */
+  waiver?: { waive: boolean; unwaive: boolean };
 };
 
 /** O que a página entrega para cada cartão-linha (ver EmissionRowActionsView). */
 export type EmissionRowProps = {
   reference: string; guest: string; reservationHref: string; lodging: boolean; consumption: boolean; consumptionIsTest: boolean;
   accountIds: readonly string[]; pending: boolean; stay?: string; status?: string; lodgingNote?: ReactNode; consumptionNote?: ReactNode;
+  waiver?: { waive: boolean; unwaive: boolean };
 };
 
 export type EmissionViewProps = {
@@ -121,7 +124,7 @@ export function EmissionView({
         <Row key={row.key} reference={row.reference} guest={row.guest} stay={row.stay} status={row.status} pending={row.pending}
           reservationHref={gestaoPath(`/reservas/${encodeURIComponent(row.reference)}#notas`)}
           lodging={row.actions.lodging} consumption={row.actions.consumption} consumptionIsTest={row.actions.consumptionIsTest}
-          accountIds={row.split?.accountIds ?? []}
+          accountIds={row.split?.accountIds ?? []} waiver={row.waiver}
           lodgingNote={<LodgingCell notes={row.notes} expectedCents={row.expectedCents} differenceCents={row.differenceCents} />}
           consumptionNote={<ConsumptionCell notes={row.notes} split={row.split} />} />)}</ul>
         : search ? <EmptyState title="Nenhuma reserva encontrada" icon="search" action={<ButtonLink href={address({ ...filterParam, ...periodParam })}>Limpar a busca</ButtonLink>}>

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   accountActionFeedback, accountStateNotes, amountChangeFromResult, amountChangedMessage,
   blockLink, cancelReasonError, classifyFiscalResponse, cleanCancelReason, consumerLabel, consumptionAccountActions, consumptionCoveredByLodging, consumptionFeedback, feedbackForState,
-  fiscalFailureMessage, formatTaxDocument, issueConfirmationSentence, issuedAccountWarnings, lodgingActions, lodgingAlreadyCoversConsumption, lodgingBlocks, lodgingXmlHref,
+  fiscalFailureMessage, formatTaxDocument, issueConfirmationSentence, issuedAccountWarnings, lodgingActions, lodgingAlreadyCoversConsumption, lodgingBlocks, lodgingWaiverPanelActions, lodgingXmlHref,
   newRequestId, normalizeNoteDocument, normalizeNotePreview, normalizeReservationNotesPanel, panelConsumptionState, parseConsumerCpf, previewBlocks, recipientLabel,
   safeAreaHref, serviceFeeLine, testOnlyIssue, courtesyLines, HAND_ADJUSTED_MESSAGE, UNCERTAIN_MESSAGE, blocksBeyondRoute, routeLink,
   CONSUMPTION_NOTE_CONTENTS, LODGING_NOTE_CONTENTS, OFFICIAL_NOTE_LABEL, isOfficialConsumptionNote, isOfficialLodgingNote, lodgingBreakdownLines, lodgingContentsText,
@@ -144,6 +144,29 @@ describe("o que entra em cada nota", () => {
       { lodgingCents: -1, extrasCents: 110001, consumptionCents: 0 }, { lodgingCents: 95000.5, extrasCents: 14999.5, consumptionCents: 0 }])
       expect(read({ breakdown }).breakdown).toBeNull();
     expect(read({ amountCents: null, breakdown: { lodgingCents: 95000, extrasCents: 15000, consumptionCents: 0 } }).breakdown).toBeNull();
+  });
+});
+
+describe("cortesia 100% (sem nota de hospedagem) no painel da reserva", () => {
+  const waiver = { reason: "courtesy", note: null, createdBy: "ana", createdAt: "2026-11-05T15:00:00Z" };
+  const read = (lodgingExtra: Record<string, unknown>) => normalizeReservationNotesPanel(response({ lodging: { state: "not_applicable", amountCents: null, ...lodgingExtra } }))!.lodging;
+
+  it("lê a marcação e o 'pode marcar' da rota; fora do formato, nada", () => {
+    expect(read({ waiver, canWaive: false })).toMatchObject({ waiver, canWaive: false });
+    expect(read({ waiver: null, canWaive: true })).toMatchObject({ waiver: null, canWaive: true });
+    expect(read({ waiver: { reason: "outro" }, canWaive: "sim" })).toMatchObject({ waiver: null, canWaive: false });
+  });
+
+  it("marcar só quando o servidor diz que pode; desfazer quando há marcação; quem só consulta não vê nenhum dos dois", () => {
+    expect(lodgingWaiverPanelActions(read({ canWaive: true }), true)).toEqual({ waive: true, unwaive: false });
+    expect(lodgingWaiverPanelActions(read({ canWaive: false }), true)).toEqual({ waive: false, unwaive: false });
+    expect(lodgingWaiverPanelActions(read({ waiver }), true)).toEqual({ waive: false, unwaive: true });
+    expect(lodgingWaiverPanelActions(read({ waiver, canWaive: true }), false)).toEqual({ waive: false, unwaive: false });
+  });
+
+  it("com a cortesia marcada, o painel nunca oferece emitir a nota de hospedagem", () => {
+    const marked = normalizeReservationNotesPanel(response({ lodging: { state: "pending", amountCents: 110000, waiver } }))!.lodging;
+    expect(lodgingActions(marked, true, false).issue).toBe(false);
   });
 });
 

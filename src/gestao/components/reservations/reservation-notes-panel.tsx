@@ -23,11 +23,14 @@ import {
   CANCEL_REASON_MAX, CANCEL_REASON_MIN, COVERED_BY_LODGING_MESSAGE, OFFICIAL_NOTE_LABEL, TEST_NOTE_WARNING, UNREAD_FEEDBACK,
   accountActionFeedback, accountStateNotes, courtesyLines, cancelReasonError, cleanCancelReason, consumptionAccountActions, consumptionAmountLines, consumptionContentsHint, consumptionCoveredByLodging,
   feedbackForState, formatCents, formatDateTime, isOfficialConsumptionNote, isOfficialLodgingNote, isOpenNoteState, isTestEnvironment, issuedAccountWarnings, issuedNoteFacts,
-  lodgingActions, lodgingBlocks, lodgingBreakdownLines, lodgingContentsText, lodgingXmlHref, noteConsumerLabel, notesIntroText, previewBlocks, testOnlyIssue,
+  lodgingActions, lodgingBlocks, lodgingBreakdownLines, lodgingWaiverPanelActions, lodgingContentsText, lodgingXmlHref, noteConsumerLabel, notesIntroText, previewBlocks, testOnlyIssue,
   blocksBeyondRoute, routeLink,
   type ConsumptionAccountPanel, type LodgingNotePanel, type NoteAmountLine, type NoteFact, type NoteFeedback, type ReservationNotesPanelData,
 } from "./reservation-notes-model";
 import { ISSUE_CONSUMPTION_NOTE_LABEL } from "@/gestao/lib/integrations/fiscal/consumption-note-routing";
+import {
+  LODGING_WAIVER_CONFIRM_TEXT, LODGING_WAIVER_MARK_ACTION, LODGING_WAIVER_NOTE_MAX, LODGING_WAIVER_UNDO_ACTION, LODGING_WAIVER_UNDO_TEXT,
+} from "@/gestao/lib/integrations/fiscal/lodging-waiver";
 import ledger from "./reservation-ledger.module.css";
 import styles from "./reservation-notes-panel.module.css";
 
@@ -193,16 +196,21 @@ export function LodgingCancelContent({ number }: { number: string | null }) {
   </>;
 }
 
-export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy, feedback, expected, onIssue, onCheck }: CardShell & {
+export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy, feedback, expected, onIssue, onCheck, onWaiver }: CardShell & {
   lodging: LodgingNotePanel; canWrite: boolean; checkoutPassed: boolean;
   /** Estágio da estadia, o mesmo que os selos usam: reserva cancelada sem nota não tem o que emitir. */
   stage?: string | null;
   /** Valor atual da reserva, para avisar quando a nota emitida ficou diferente. */
   expected?: LodgingExpectedAmounts | null;
   /** Abre a confirmação de emissão. */ onIssue: () => void; onCheck: () => Promise<void>;
+  /** Marca ("mark") ou desfaz ("remove") a cortesia 100% sem nota; true = deu certo. Sem ele, os botões não aparecem. */
+  onWaiver?: (mode: "mark" | "remove", note: string) => Promise<boolean>;
 }) {
   const fieldId = useId();
   const [cancelling, setCancelling] = useState(false);
+  const [waiving, setWaiving] = useState<"mark" | "remove" | null>(null);
+  const [waiverNote, setWaiverNote] = useState("");
+  const waiverActions = onWaiver ? lodgingWaiverPanelActions(lodging, canWrite) : { waive: false, unwaive: false };
   const blocks = lodgingBlocks(lodging, checkoutPassed);
   const actions = lodgingActions(lodging, canWrite, blocks.length > 0);
   // O mesmo estado do selo do topo, da lista e do mapa.
@@ -231,6 +239,13 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
   async function confirmCancel() {
     await onCheck();
     setCancelling(false);
+  }
+  function openWaiver(mode: "mark" | "remove") { setWaiverNote(""); setWaiving(mode); }
+  async function confirmWaiver() {
+    if (!waiving || !onWaiver) return;
+    // Deu certo ou não, a confirmação fecha: o resultado aparece no cartão (feedback).
+    await onWaiver(waiving, waiverNote);
+    setWaiving(null);
   }
 
   return <article className={styles.card} data-kind="lodging" aria-labelledby={`${fieldId}-title`} aria-busy={busy}>
@@ -275,14 +290,26 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
       </details> : null}
 
       {canPrepare && actions.issue ? <p className={styles.barHint}>{ISSUE_HINT}</p> : null}
-      <ActionBar empty={!canPrepare && !showPdf && !showXml && !actions.cancel} emptyNote={actions.query ? AWAITING_BAR_NOTE : undefined}
+      <ActionBar empty={!canPrepare && !showPdf && !showXml && !actions.cancel && !waiverActions.waive && !waiverActions.unwaive}
+        emptyNote={actions.query ? AWAITING_BAR_NOTE : undefined}
         cancel={actions.cancel ? <button type="button" className={styles.dangerQuiet} disabled={busy} onClick={() => setCancelling(true)}>Cancelar nota</button> : null}>
         {canPrepare ? <button type="button" className={styles.button} disabled={busy || !actions.issue} onClick={onIssue}>
           {lodging.state === "cancelled" ? "Emitir nova nota" : "Emitir nota"}</button> : null}
         {showPdf ? <ReservationInvoicePdf id={lodging.invoiceId!} number={lodging.number} cancelled={lodging.status === "cancelled"} label="Ver PDF" triggerClassName={styles.secondary}/> : null}
         {showXml ? <XmlDownload href={xmlHref!} fileName={`nfse-${lodging.number ?? "hospedagem"}.xml`}/> : null}
+        {waiverActions.waive ? <button type="button" className={styles.secondary} disabled={busy} onClick={() => openWaiver("mark")}>{LODGING_WAIVER_MARK_ACTION}</button> : null}
+        {waiverActions.unwaive ? <button type="button" className={styles.secondary} disabled={busy} onClick={() => openWaiver("remove")}>{LODGING_WAIVER_UNDO_ACTION}</button> : null}
       </ActionBar>
     </div>
+
+    <ConfirmDialog open={waiving !== null} title={waiving === "remove" ? LODGING_WAIVER_UNDO_ACTION : LODGING_WAIVER_MARK_ACTION}
+      confirmLabel={waiving === "remove" ? "Desfazer cortesia" : "Confirmar cortesia"} busyLabel="Gravando…" busy={busy}
+      onClose={() => setWaiving(null)} onConfirm={() => void confirmWaiver()}>
+      <p className={styles.confirmSentence}>{waiving === "remove" ? LODGING_WAIVER_UNDO_TEXT : LODGING_WAIVER_CONFIRM_TEXT}</p>
+      {waiving === "mark" ? <label className={styles.reason} htmlFor={`${fieldId}-waiver-note`}><span>Observação (opcional)</span>
+        <textarea id={`${fieldId}-waiver-note`} rows={2} maxLength={LODGING_WAIVER_NOTE_MAX} value={waiverNote} disabled={busy}
+          onChange={event => setWaiverNote(event.target.value)} placeholder="Ex.: cortesia autorizada pela direção."/></label> : null}
+    </ConfirmDialog>
 
     <ConfirmDialog open={cancelling} title="Cancelar nota de hospedagem" confirmLabel="Já cancelei no portal — conferir" busyLabel="Consultando…" busy={busy}
       onClose={() => setCancelling(false)} onConfirm={() => void confirmCancel()}>
@@ -608,6 +635,16 @@ export function ReservationNotesPanel({ reference, initial, checkoutPassed, stag
     else say("lodging", fresh ? feedbackForState("lodging", fresh.lodging.state) : UNREAD_FEEDBACK);
   });
 
+  /** Cortesia 100% sem nota de hospedagem: marca ou desfaz, relê o painel e avisa o resto da página. */
+  const changeWaiver = (mode: "mark" | "remove", note: string) => run<boolean>("lodging", false, async () => {
+    const result = await postFiscal("/api/fiscal/cortesia", mode === "mark" ? { action: "mark", reference, note: note.trim() || undefined } : { action: "remove", reference },
+      "Não foi possível gravar a cortesia agora. Nada foi alterado.");
+    if (!result.ok) { say("lodging", { tone: "danger", message: result.message }); return false; }
+    await reread();
+    say("lodging", { tone: "success", message: mode === "mark" ? "Cortesia 100% marcada: esta reserva não tem nota de hospedagem a emitir." : "Cortesia desfeita." });
+    return true;
+  });
+
   const queryConsumption = (accountId: string, documentId: string) => run<void>(accountId, undefined, async () => {
     const result = await postFiscal(`/api/fiscal/nfce/${encodeURIComponent(documentId)}/query`, {}, "Não foi possível consultar agora. Nada foi alterado.");
     const fresh = await reread();
@@ -651,7 +688,7 @@ export function ReservationNotesPanel({ reference, initial, checkoutPassed, stag
       {data ? <>
         <LodgingNoteCard key={`${data.lodging.invoiceId ?? "nova"}:${data.lodging.revision}`} lodging={data.lodging} canWrite={data.canWrite}
           checkoutPassed={checkoutPassed} stage={stage} busy={busyKey !== null} feedback={feedback.lodging} expected={expected}
-          onIssue={() => startIssue({ kind: "lodging" })} onCheck={checkLodging}/>
+          onIssue={() => startIssue({ kind: "lodging" })} onCheck={checkLodging} onWaiver={changeWaiver}/>
         <ConsumptionNoteCard consumption={data.consumption} lodging={data.lodging} canWrite={data.canWrite} busyKey={busyKey} feedback={feedback}
           onIssue={accountId => startIssue({ kind: "consumption", accountId })} onQuery={queryConsumption} onCancel={cancelConsumption}/>
       </> : <>

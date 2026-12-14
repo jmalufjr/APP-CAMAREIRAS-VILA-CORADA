@@ -13,6 +13,8 @@ import {
   invoiceCheckoutPassed, lodgingInvoiceDiffers, lodgingNoteBreakdown, type InvoiceScope, type InvoiceState, type LodgingNoteBreakdown,
 } from "./invoice";
 import { getInvoiceEditor, issuanceConfigured, listInvoices } from "./invoice.server";
+import { LODGING_WAIVER_DESCRIPTION, isLiveLodgingInvoice, lodgingWaiverEligibility, lodgingWaiverSentence, type LodgingWaiverView } from "./lodging-waiver";
+import { getLodgingWaiver } from "./lodging-waiver.server";
 import { nfceIssuanceEnabled, nfceIssuanceEnvironment } from "./nfce-config.server";
 import type { NfceConsumerView } from "./nfce-consumer";
 import { SERVICE_CHARGE_ONLY_MESSAGE, formatBrl } from "./nfce-items";
@@ -92,6 +94,13 @@ export type LodgingNoteCard = {
   pdfHref: string | null;
   /** XML da nota autorizada (só administrador da área fiscal consegue baixar). */
   xmlHref: string | null;
+  /**
+   * Marcação "Cortesia 100% (sem nota)" ativa; null = sem marcação, ou não foi possível ler (aí tudo fica como antes).
+   * Sem nota viva, a cortesia deixa o estado em "not_applicable" com o aviso LODGING_WAIVED em blocks.
+   */
+  waiver: LodgingWaiverView | null;
+  /** O servidor aceitaria marcar a cortesia agora: nota de R$ 0,00, sem nota viva e sem marcação. */
+  canWaive: boolean;
 };
 export type ConsumptionAccountCard = {
   /** Chave da nota: a conta do aplicativo ou, no consumo lançado à mão, a cobrança da reserva. */
@@ -217,16 +226,36 @@ async function lodgingCard(reference: string, externalId: string): Promise<{ car
   const xmlHref = (id: string) => gestaoPath(`/api/reservations/invoices/${id}/xml`);
   const configured = issuanceConfigured();
   let editorError = "";
-  const editor = await getInvoiceEditor(reference).catch((error: unknown) => { editorError = error instanceof Error ? error.message : ""; return null; });
+  let noAmountCents: number | null = null;
+  const [editor, waiverRead] = await Promise.all([
+    getInvoiceEditor(reference).catch((error: unknown) => {
+      editorError = error instanceof Error ? error.message : "";
+      // InvoiceNoAmountError (invoice.server.ts) traz o valor calculado: a cortesia só vale com exatamente R$ 0,00.
+      const amount = (error as { amountCents?: unknown } | null)?.amountCents;
+      if (editorError === "INVOICE_NO_AMOUNT" && typeof amount === "number") noAmountCents = amount;
+      return null;
+    }),
+    // undefined = não foi possível ler as marcações: nada muda (a nota continua como antes, sem oferecer cortesia).
+    getLodgingWaiver(externalId).catch(() => undefined),
+  ]);
+  const waiver = waiverRead ?? null;
+  const waiverBlock = (current: LodgingWaiverView) => ({ code: "LODGING_WAIVED", message: `${LODGING_WAIVER_DESCRIPTION}. ${lodgingWaiverSentence(current)}.` });
   if (editor && editor.current.reservation.externalId === externalId) {
     const { current, invoice } = editor;
     const recorded = lodgingNoteState(invoice?.status);
     const sent = !!invoice && ["submitting", "unknown", "issued", "cancelled"].includes(invoice.status);
     const eligible = invoiceCheckoutPassed(current.reservation.checkOutDate, current.reservation.checkOutTime);
+    // Cortesia 100% marcada e nenhuma nota viva: "Não se aplica". A reserva hoje daria nota com valor: avisa.
+    const waived = !!waiver && !isLiveLodgingInvoice(invoice?.status ?? null);
     // Antes do check-out não há nada a emitir: neutro ("Não se aplica"), nunca "Pendente".
-    const state: NoteState = recorded === "pending" && !eligible ? "not_applicable" : recorded;
+    const state: NoteState = waived || (recorded === "pending" && !eligible) ? "not_applicable" : recorded;
     const blocks: LodgingNoteCard["blocks"] = [];
-    if (recorded === "pending" || recorded === "rejected" || recorded === "cancelled") {
+    if (waived) {
+      blocks.push(waiverBlock(waiver!));
+      if (current.amountCents > 0) blocks.push({ code: "LODGING_WAIVER_STALE", href: manageHref, message: `A reserva hoje daria uma nota de hospedagem de ${formatBrl(current.amountCents)}. `
+        + "Se a cortesia não vale mais, desfaça a cortesia e emita a nota." });
+    }
+    else if (recorded === "pending" || recorded === "rejected" || recorded === "cancelled") {
       if (!configured) blocks.push({ code: "ISSUANCE_DISABLED", message: "A emissão de notas de hospedagem ainda não foi ligada no servidor.", href: gestaoPath("/fiscal/situacao") });
       if (!eligible) blocks.push({ code: "CHECKOUT_REQUIRED", message: `${LODGING_BEFORE_CHECKOUT_DESCRIPTION}.` });
       if (editor.changed) blocks.push({ code: "TOTAL_CHANGED", message: "Os dados da reserva mudaram depois da preparação. Ao emitir, a nota é conferida de novo com os valores de hoje.", href: manageHref });
@@ -264,6 +293,8 @@ async function lodgingCard(reference: string, externalId: string): Promise<{ car
       description: editor.description, competence: editor.competence, checkOutDate: editor.checkOutDate, eligible, configured, amountMismatch,
       currentAmountCents: invoice?.status === "issued" ? editor.expectedCents : null,
       blocks, manageHref, pdfHref: downloadable ? pdfHref(invoice!.id) : null, xmlHref: downloadable ? xmlHref(invoice!.id) : null,
+      // A nota aqui tem valor (> R$ 0,00): cortesia 100% não se aplica; só desfazer, se houver marcação.
+      waiver, canWaive: false,
     } };
   }
   // Sem os valores de hoje (Stays fora do ar, reserva cancelada...), a nota que já existe continua visível.
@@ -272,12 +303,17 @@ async function lodgingCard(reference: string, externalId: string): Promise<{ car
   const recorded: NoteState = !store.available ? "unavailable" : lodgingNoteState(invoice?.status);
   // "Reserva sem nota a emitir" (cancelada ou sem valor) é diferente de "não deu para conferir agora".
   const nothingToIssue = editorError === "INVOICE_NOT_APPLICABLE" || editorError === "INVOICE_NO_AMOUNT";
-  const state: NoteState = nothingToIssue && recorded === "pending" ? "not_applicable" : recorded;
+  // Cortesia 100% marcada e nenhuma nota viva (com a leitura da nota feita): "Não se aplica", com quem marcou.
+  const waived = !!waiver && store.available && !isLiveLodgingInvoice(invoice?.status ?? null);
+  const state: NoteState = waived || (nothingToIssue && recorded === "pending") ? "not_applicable" : recorded;
   const downloadable = !!invoice && (invoice.status === "issued" || invoice.status === "cancelled");
-  const blocks: LodgingNoteCard["blocks"] = nothingToIssue
+  const blocks: LodgingNoteCard["blocks"] = waived ? [waiverBlock(waiver!)] : nothingToIssue
     ? (recorded === "pending" ? [{ code: "NOT_APPLICABLE", message: editorError === "INVOICE_NO_AMOUNT"
       ? "Esta reserva não tem valor para nota de hospedagem." : `${LODGING_CANCELLED_DESCRIPTION}.` }] : [])
     : [{ code: "SOURCE_UNAVAILABLE", message: "Não foi possível conferir os valores desta reserva agora. Nenhuma emissão foi iniciada." }];
+  // Marcar cortesia: só com o valor conferido agora em exatamente R$ 0,00, a leitura das marcações feita e sem nota viva.
+  const canWaive = waiverRead === null && store.available && editorError === "INVOICE_NO_AMOUNT"
+    && lodgingWaiverEligibility({ amountCents: noAmountCents, invoiceStatus: invoice?.status ?? null, waived: false }).ok;
   return { routingInvoice: invoice, card: {
     available: store.available, state, stateLabel: NOTE_STATE_LABELS[state],
     // Sem a leitura completa da nota (Stays fora do ar, reserva cancelada) a data da emissão não é lida: o cartão mostra só o número.
@@ -287,6 +323,7 @@ async function lodgingCard(reference: string, externalId: string): Promise<{ car
     oldRule: invoice && invoice.scope === "lodging_only" && invoice.status !== "draft" && invoice.status !== "rejected" ? lodgingNoteMayCarryConsumption(invoice) : null, recipient: null,
     description: null, eligible: nothingToIssue ? false : null, configured, amountMismatch: false, currentAmountCents: null,
     blocks, manageHref, pdfHref: downloadable ? pdfHref(invoice!.id) : null, xmlHref: downloadable ? xmlHref(invoice!.id) : null,
+    waiver, canWaive,
   } };
 }
 
