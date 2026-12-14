@@ -34,4 +34,31 @@ describe("tela Contabilidade", () => {
     expect(html).toContain("Não foi possível ler as notas agora");
     expect(html).toContain("Notas com competência em Outubro de 2026");
   });
+
+  it("conferência do consumo: 'Nada a conferir' sem pendência; cada grupo com reserva, suíte, hóspede, valor, data e o que fazer", () => {
+    const empty = { billWithoutReceipt: [], noteWithoutReceipt: [], receiptWithoutNote: [], receiptWithoutNoteSkipped: null };
+    const none = renderToStaticMarkup(<AccountingView month="2026-11" basis="emissao" preview={preview}
+      conference={{ available: true, days: 30, incomplete: false, conference: empty }} />);
+    expect(none).toContain("Conferência do consumo");
+    expect(none).toContain("Nada a conferir");
+    const item = { accountId: "11111111-1111-4111-8111-111111111111", reservationReference: "QA01", suiteLabel: "Suíte 07",
+      guestName: "Hóspede Sintético", amountCents: 7600, day: "2026-12-10", path: "/reservas/QA01" };
+    const html = renderToStaticMarkup(<AccountingView month="2026-11" basis="emissao" preview={preview}
+      conference={{ available: true, days: 30, incomplete: true, conference: { ...empty,
+        billWithoutReceipt: [{ ...item, group: "bill_without_receipt", problem: "Sem o consumo lançado na reserva", action: "Lance o consumo desta conta na reserva." }],
+        noteWithoutReceipt: [{ ...item, group: "note_without_receipt", noteNumber: 12, problem: "Recebido na reserva R$ 0,00 de R$ 76,00", action: "Lance o recebimento." }],
+        receiptWithoutNote: null, receiptWithoutNoteSkipped: "A nota de consumo não está em produção." } }} />);
+    expect(html).not.toContain("Nada a conferir");
+    expect(html).toContain("Conta paga no aplicativo sem o recebimento na reserva (1)");
+    expect(html).toContain("Nota de consumo emitida sem o recebimento na reserva (1)");
+    expect(html).not.toContain("Recebido na reserva, ainda sem nota de consumo");
+    expect(html).toContain("A nota de consumo não está em produção.");
+    expect(html).toContain("Conferência parcial");
+    expect(html).toContain('href="/gestao/reservas/QA01"');
+    for (const text of ["Suíte 07", "Hóspede Sintético", "10/12/2026", "nota nº 12", "Lance o consumo desta conta na reserva."]) expect(html).toContain(text);
+    expect(html).toMatch(/R\$\s76,00/);
+    expect(html).not.toMatch(/quarto/i);
+    const failed = renderToStaticMarkup(<AccountingView month="2026-11" basis="emissao" preview={preview} conference={{ available: false, days: 30 }} />);
+    expect(failed).toContain("Não foi possível fazer a conferência agora");
+  });
 });

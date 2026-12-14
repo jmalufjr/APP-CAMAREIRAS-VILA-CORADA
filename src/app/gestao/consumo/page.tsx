@@ -13,6 +13,8 @@ import { ReservationAutoRefresh } from "@/gestao/components/reservations/reserva
 import { ConsumptionAutoAssociation } from "./consumption-auto-refresh";
 import styles from "./page.module.css";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import { listUnpaidConsumptionAfterCheckout, type UnpaidConsumptionRead } from "@/gestao/lib/integrations/consumos/unpaid-consumption-bills.server";
+import { todayKey } from "@/lib/date";
 
 export const metadata: Metadata = { title: "Consumo · Vila Corada" };
 export const dynamic = "force-dynamic";
@@ -126,10 +128,38 @@ function AccountCard({ account, review, readOnly }: { account: ConsumptionAccoun
   </article>;
 }
 
+const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86_400_000);
+
+/** Alerta: hóspede saiu (check-out antes de hoje, data de Brasília) e a conta do app continua sem pagamento. */
+function AfterCheckoutAlert({ read, today, references }: { read: UnpaidConsumptionRead; today: string; references: Map<string, string> }) {
+  const bills = read.state === "ready" ? [...read.bills].sort((a, b) => (a.stayCheckOut ?? "").localeCompare(b.stayCheckOut ?? "")
+    || a.roomNumber.localeCompare(b.roomNumber, "pt-BR", { numeric: true })) : [];
+  return <section className={styles.afterCheckout} aria-labelledby="consumption-after-checkout-title" role={bills.length ? "alert" : undefined}>
+    <h2 id="consumption-after-checkout-title">Contas abertas depois do check-out {read.state === "ready" ? <span>{bills.length}</span> : null}</h2>
+    <p>Contas do app das camareiras sem pagamento cujo check-out já passou. Feche e receba a conta, ou combine o pagamento com o hóspede.</p>
+    {read.state !== "ready" ? <p className={styles.reviewNotice} role="status" data-consumption-issue={read.issue}>Não foi possível conferir as contas depois do check-out agora. Referência: {read.issue}.</p>
+      : !bills.length ? <p className={styles.afterCheckoutEmpty}>Nenhuma conta aberta de hóspede que já saiu.</p>
+        : <ul>{bills.map(bill => {
+          const reference = bill.reservationExternalId ? references.get(bill.reservationExternalId) : undefined;
+          const days = bill.stayCheckOut ? daysBetween(bill.stayCheckOut, today) : null;
+          return <li key={bill.accountId} data-after-checkout={bill.accountId}>
+            <div><b>Suíte {bill.roomNumber}</b> · {bill.guestName ?? "Hóspede sem nome no app"}
+              <small>{bill.status === "open" ? "Conta aberta" : "Conta fechada · pagamento pendente"}
+                {bill.stayCheckOut ? ` · Check-out em ${stayDate(bill.stayCheckOut)} (há ${days} ${days === 1 ? "dia" : "dias"})` : ""}
+                {" · "}{reference ? <Link href={gestaoPath(`/reservas/${encodeURIComponent(reference)}`)}>Reserva {reference}</Link>
+                  : bill.reservationExternalId ? "Reserva não localizada na Stays" : "Sem reserva vinculada"}</small></div>
+            <strong>{money(bill.totalCents)}</strong>
+          </li>;
+        })}</ul>}
+  </section>;
+}
+
 export default async function ConsumptionPage({ searchParams }: { searchParams: Promise<Filters> }) {
   // Stays can start while the complete saved account snapshot is read.
   const staysPromise = getStaysHospitalitySnapshotForPage();
-  const [dashboard, requested, cookieStore] = await Promise.all([getConsumptionDashboardSourceForPage(), searchParams, cookies()]);
+  const today = todayKey();
+  const [dashboard, requested, cookieStore, afterCheckout] = await Promise.all([getConsumptionDashboardSourceForPage(), searchParams, cookies(),
+    listUnpaidConsumptionAfterCheckout(today)]);
   const { result, rooms } = dashboard;
   const readOnly = getBoundSessionIdentity(cookieStore.getAll())?.readOnly === true;
   const importEnabled = process.env.CONSUMOS_CHARGE_IMPORT_ENABLED === "true";
@@ -221,6 +251,10 @@ export default async function ConsumptionPage({ searchParams }: { searchParams: 
       checkoutDate: externalId ? reservationsById.get(externalId)?.checkOutDate ?? null : null });
   }
   const filters = { q, tab, link };
+  // Código da reserva para o link do alerta; sem a Stays, o alerta aparece sem o link.
+  const alertStays = afterCheckout.state === "ready" && afterCheckout.bills.some(bill => bill.reservationExternalId)
+    ? stays ?? await staysPromise.catch(() => null) : null;
+  const alertReferences = new Map(alertStays?.state === "connected" ? alertStays.reservations.map(item => [item.externalId, item.reference] as const) : []);
   const unlinked = accounts.filter(account => account.reservation.link_status === "unlinked").length;
 
   return <section className={styles.workspace}>
@@ -231,6 +265,7 @@ export default async function ConsumptionPage({ searchParams }: { searchParams: 
     </header>
     <div className={styles.syncLine}><ReservationAutoRefresh description="Contas e vínculos são conferidos a cada 60s" syncingLabel="Conferindo consumos…"/></div>
     <ConsumptionAutoAssociation enabled={!readOnly && importEnabled}/>
+    <AfterCheckoutAlert read={afterCheckout} today={today} references={alertReferences}/>
     {dashboard.state === "stored" ? <p className={styles.reviewNotice} role="status">
       Dados salvos de {dashboard.observedAt ? dateTime(dashboard.observedAt) : "sincronização anterior"}.
       {dashboard.canOperate ? " Conferindo novidades em segundo plano; a origem será validada novamente ao salvar." : " Conferindo a origem; ações ficam pausadas até a próxima atualização."}

@@ -460,6 +460,8 @@ export type NfceBlockCode =
   | "BEFORE_NFCE_START"
   | "PAYMENT_METHOD_UNSUPPORTED"
   | "MANUAL_ITEMS_REQUIRED"
+  /** R5: sem a cobrança de consumo toda recebida na reserva, com o mesmo valor da conta, não há nota. */
+  | "RECEIPT_MISSING"
   | "PRODUCT_UNMAPPED"
   | "PRODUCT_PENDING_REVIEW"
   | "PRODUCT_CLASSIFICATION_INVALID"

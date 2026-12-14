@@ -98,7 +98,8 @@ type ConsumptionRead = {
   billFacts: Map<string, RoutingBillFacts> | null;
 };
 type ChargeRow = { id: string; reservation_external_id: string; source_key: string; kind: string; source: string; status: string;
-  amount_cents: number | string; source_amount_cents: number | string | null; local_items: unknown[] | null; source_items?: unknown[] | null };
+  amount_cents: number | string; source_amount_cents: number | string | null; local_items: unknown[] | null; source_items?: unknown[] | null;
+  distributed_cents?: number | string | null };
 
 async function readConsumption(ids: readonly string[]): Promise<ConsumptionRead> {
   const accounts: ConsumptionRead["accounts"] = new Map();
@@ -113,7 +114,7 @@ async function readConsumption(ids: readonly string[]): Promise<ConsumptionRead>
     const { db, property } = await context();
     return { db, property, pages: await Promise.all(chunks(ids, CHUNK).map(part => Promise.all([
       // Todo consumo ativo da reserva conta: o do aplicativo (pela conta) e o lançado à mão (pela própria cobrança).
-      db.from("stay_charges").select("id,reservation_external_id,source_key,kind,source,status,amount_cents,source_amount_cents,local_items,source_items", { count: "exact" })
+      db.from("stay_charges").select("id,reservation_external_id,source_key,kind,source,status,amount_cents,source_amount_cents,distributed_cents,local_items,source_items", { count: "exact" })
         .eq("property_id", property).eq("status", "active").eq("kind", "consumption").in("source", ["consumption_api", "manual"])
         .in("reservation_external_id", part),
       // Todos os ambientes: só produção define o estado; nota de teste só acende hasTestNote.
@@ -131,7 +132,9 @@ async function readConsumption(ids: readonly string[]): Promise<ConsumptionRead>
       for (const row of charges.data as unknown as ChargeRow[]) {
         const charge: RoutingCharge = { id: row.id, kind: row.kind, source: row.source, status: row.status,
           amountCents: Number(row.amount_cents), sourceAmountCents: row.source_amount_cents === null || row.source_amount_cents === undefined ? null : Number(row.source_amount_cents),
-          localItems: row.local_items ?? null, sourceItems: row.source_items ?? null, sourceKey: row.source_key };
+          localItems: row.local_items ?? null, sourceItems: row.source_items ?? null, sourceKey: row.source_key,
+          // R5: o recebido decide se o consumo pode ter nota (consumption-note-routing.ts).
+          ...(row.distributed_cents === null || row.distributed_cents === undefined ? {} : { distributedCents: Number(row.distributed_cents) }) };
         // Chave da nota: a conta do aplicativo ou, no consumo lançado à mão, a própria cobrança.
         const key = consumptionNoteKey(charge);
         if (key) account(row.reservation_external_id, key).charge = charge;

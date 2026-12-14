@@ -102,7 +102,7 @@ const sameAddress = (a: string, b: string) => a.trim().replace(/\/+$/, "").toLow
  * da área são gravadas pelo endereço SUPABASE_URL. Se os dois existirem e apontarem para bancos
  * diferentes, a leitura é recusada: ler de um banco e gravar em outro nunca pode passar em silêncio.
  */
-function directClient(): DirectClient | "mismatch" | null {
+export function directClient(): DirectClient | "mismatch" | null {
   const address = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   if (!address || !process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return null;
   const writeAddress = process.env.SUPABASE_URL?.trim();

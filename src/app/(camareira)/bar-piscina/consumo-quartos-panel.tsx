@@ -131,6 +131,11 @@ export function ConsumoQuartosPanel({
   );
 }
 
+// Conta de suíte com valor a receber cujo check-out já passou (data de Brasília): o hóspede foi embora sem pagar.
+function guestLeftWithOpenBill(room: RoomBillOverview) {
+  return !room.isWalkin && room.status !== "paga" && !!room.stayCheckOut && room.stayCheckOut < todayKey() && room.grandTotal > 0;
+}
+
 // Conta avulsa: de ex-hóspede (já fez check-out) que quer consumir no bar — sem suíte, sem reserva, sem frigobar.
 function WalkinDialogButton() {
   const [open, setOpen] = useState(false);
@@ -302,6 +307,7 @@ function RoomAccordionItem({ room, minibarItems, isAdmin }: { room: RoomBillOver
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <span className="font-heading text-base">{roomSlotLabel(room, { withDates: true })}</span>
           {room.status === "fechada" && <Badge variant="secondary">Conta fechada</Badge>}
+          {guestLeftWithOpenBill(room) && <Badge variant="destructive">Hóspede já saiu — conta em aberto</Badge>}
         </span>
         <span className="text-xs text-muted-foreground mr-2">R$ {room.grandTotal.toFixed(2)}</span>
       </AccordionTrigger>

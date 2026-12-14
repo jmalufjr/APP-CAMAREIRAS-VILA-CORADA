@@ -76,3 +76,24 @@ it("permite editar hospedagem Expedia em lote aberto, mas não em lote recebido"
   expect(render("received")).toContain("retire-a do lote primeiro");
   expect(render("received")).toMatch(/<button type="button" disabled="">Adicionar hospedagem<\/button>/);
 });
+
+it("PEDIDO DO DONO: conta do app ainda não paga aparece no grupo Consumo, sem ações, com a situação da conta", () => {
+  const bill = { accountId: "bill-1", roomNumber: "6", status: "open" as const, reservationExternalId: "synthetic", guestName: "Klara",
+    stayCheckIn: "2026-12-08", stayCheckOut: "2026-12-11", totalCents: 1320,
+    items: [{ id: "minibar:agua", description: "Água com gás", quantity: 2, totalCents: 1320 }] };
+  const html = renderToStaticMarkup(createElement(ReservationPricingManager, { reference: "SYNTHETIC", book, sourceBook: book, charges: [],
+    available: true, consumptionAvailable: true, pendingConsumption: { state: "ready", bills: [bill, { ...bill, accountId: "bill-2", status: "closed_pending_payment" }] } }));
+  const consumption = group(html, "Consumo");
+  expect(consumption).toContain("Suíte 6 · conta do app aberta"); expect(consumption).toContain("2× Água com gás");
+  expect(consumption).toContain("Conta aberta na suíte — aguardando fechamento e pagamento");
+  expect(consumption).toContain("Conta fechada — aguardando pagamento");
+  expect(consumption).toMatch(/mais R\$\s26,40 em conta do app ainda não paga/);
+  expect(consumption).not.toContain("Nenhum consumo lançado.");
+  expect(consumption.match(/data-pending-account="[^"]+"[^]*?<\/div><strong>R\$\s13,20<\/strong><\/div>/g)).toHaveLength(2);
+  // Não é cobrança: o total da estadia não muda e a linha não tem botões.
+  expect(html).toMatch(/<b>Total da estadia<\/b>.*<strong>R\$\s110,00<\/strong>/);
+  expect(consumption.split("<section")[0]).not.toContain("<button");
+  const unavailable = renderToStaticMarkup(createElement(ReservationPricingManager, { reference: "SYNTHETIC", book, sourceBook: book, charges: [],
+    available: true, consumptionAvailable: true, pendingConsumption: { state: "unavailable", issue: "database_error" } }));
+  expect(group(unavailable, "Consumo")).toContain("Não foi possível conferir as contas de consumo do app");
+});

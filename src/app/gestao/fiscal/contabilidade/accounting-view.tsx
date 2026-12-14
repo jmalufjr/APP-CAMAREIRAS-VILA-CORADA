@@ -1,8 +1,10 @@
 import type { AccountingPreview } from "@/gestao/lib/integrations/fiscal/accounting/accounting-export.server";
 import type { NfseBasis } from "@/gestao/lib/integrations/fiscal/accounting/accounting-report";
+import type { ConsumptionConferenceRead } from "@/gestao/lib/integrations/fiscal/consumption-conference";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import { ActionBar, ButtonLink, Field, FilterBar, FiscalPage, Footnote, InlineNotice, Section, StatCard, StatGrid } from "../_ui";
 import { count, monthLabel, money, recentMonths } from "../fiscal-format";
+import { ConsumptionConferenceSection } from "./consumption-conference-view";
 
 const API = "/api/fiscal/contabilidade";
 const capitalize = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
@@ -17,7 +19,8 @@ function fileHref(kind: "consumo" | "hospedagem", month: string, format: "xlsx" 
  * Tela "Contabilidade": escolhe o mês e baixa, para cada tipo de nota, a planilha do mês e o pacote com todos os XML.
  * Os números da tela são uma prévia rápida; o arquivo confere cada nota pelo XML guardado.
  */
-export function AccountingView({ month, basis, preview }: { month: string; basis: NfseBasis; preview: AccountingPreview }) {
+export function AccountingView({ month, basis, preview, conference }: { month: string; basis: NfseBasis; preview: AccountingPreview;
+  /** Conferência do consumo (diária, não depende do mês escolhido); ausente = não mostrada. */ conference?: ConsumptionConferenceRead }) {
   const label = capitalize(monthLabel(month));
   const months = recentMonths(24);
   const options = months.includes(month) ? months : [month, ...months];
@@ -67,6 +70,8 @@ export function AccountingView({ month, basis, preview }: { month: string; basis
         <StatCard value={nfse ? money(nfse.totalCents) : "—"} label="Valor dos serviços" hint="Só autorizadas" />
       </StatGrid>
     </Section>
+
+    {conference ? <ConsumptionConferenceSection read={conference} /> : null}
 
     <Footnote>
       A planilha tem um resumo do mês e uma linha por nota, com número, chave de acesso, data, situação e valores.

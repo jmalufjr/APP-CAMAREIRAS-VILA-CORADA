@@ -6,10 +6,11 @@ import { readConsumptionBillVersion, readRawConsumptionBill } from "@/gestao/lib
 import { listConsumptionExclusions, listConsumptionReviews } from "@/gestao/lib/integrations/consumos/consumption-review.server";
 import { clearReservationMapResponseCache } from "@/gestao/lib/reservations/reservation-map-response-cache.server";
 import {
-  CONSUMPTION_ROUTE_MESSAGES, INCLUDED_IN_OLD_LODGING_NOTE, OLD_ACCOUNT_WARNING, OLD_LODGING_NOTE_CHECK_MESSAGE, PAYMENT_CHOICE_MESSAGE, itemizedConsumptionLines,
+  CONSUMPTION_ROUTE_MESSAGES, INCLUDED_IN_OLD_LODGING_NOTE, RECEIPT_GATE_MESSAGES, consumptionNoteBaseCents, consumptionReceiptGate, OLD_ACCOUNT_WARNING, OLD_LODGING_NOTE_CHECK_MESSAGE, PAYMENT_CHOICE_MESSAGE, itemizedConsumptionLines,
   lodgingNoteCoversConsumption, lodgingNoteMayCarryConsumption, nfceStartDate, pousadaDay, routeConsumptionCharge, routingBillFacts,
-  type OldLodgingNoteCoverage, type RoutingCharge, type RoutingLodgingInvoice,
+  type OldLodgingNoteCoverage, type ReceiptGateCharge, type RoutingCharge, type RoutingLodgingInvoice,
 } from "./consumption-note-routing";
+import { readManualChargeReceipt } from "./consumption-receipts.server";
 import { getInvoiceEditor, listInvoices } from "./invoice.server";
 import { NFCE_PAYMENT_CHOICES } from "./nfce-issue-options";
 import { loadNfceCertificate, nfceIssuanceEnabled, nfceIssuanceEnvironment, nfceIssuanceProblems, readNfceConfiguration } from "./nfce-config.server";
@@ -199,6 +200,21 @@ function serverBlocks(): NfceBlock[] {
   return blocks;
 }
 
+/**
+ * R5: a nota de consumo só sai de valor recebido na reserva (consumption-note-routing.ts). baseCents é o valor da conta
+ * por trás da nota (consumptionNoteBaseCents). Conta que já tem nota viva não ganha este aviso: vale a nota dela.
+ */
+function receiptBlock(charge: ReceiptGateCharge | null, baseCents: number, reservationExternalId: string | null, href: string): NfceBlock | null {
+  const reason = consumptionReceiptGate(charge, { baseCents, reservationExternalId });
+  if (!reason) return null;
+  const detail = reason === "receipt_pending" && charge ? ` Recebido na reserva: ${formatBrl(Math.max(0, charge.distributedCents))} de ${formatBrl(charge.amountCents)}.`
+    : reason === "receipt_amount_mismatch" && charge ? ` Na reserva: ${formatBrl(charge.amountCents)}; na conta: ${formatBrl(baseCents)}.` : "";
+  return { code: "RECEIPT_MISSING", href, message: `${RECEIPT_GATE_MESSAGES[reason]}${detail}` };
+}
+/** A trava do recebimento continua igual no instante de enviar? */
+const sameReceipt = (before: ReceiptGateCharge | null, after: ReceiptGateCharge | null | undefined, baseCents: number, reservationExternalId: string | null) =>
+  !!before && !!after && consumptionReceiptGate(after, { baseCents, reservationExternalId }) === null && after.amountCents === before.amountCents;
+
 async function computePreview(accountInput: string, options: NfcePreviewOptions = {}): Promise<PreviewContext> {
   if (options.source === "manual") return computeManualPreview(accountInput, options);
   if (typeof accountInput !== "string" || !UUID.test(accountInput)) throw new NfceError("INVALID_INPUT");
@@ -311,6 +327,17 @@ async function computePreview(accountInput: string, options: NfcePreviewOptions 
   if (productsCents !== (adjustedLines ? charge!.amountCents : bill.totals.productsCents))
     blocks.push({ code: "TOTAL_MISMATCH", message: "A soma dos itens não fechou com a conta. A emissão fica bloqueada até conferir." });
 
+  // 5b. R5: só sai nota de valor recebido na reserva (produção e teste). Conta com nota viva vale pela nota dela.
+  //     Com outro bloqueio da conta (sem pagamento, sem reserva, valor que não fecha...) a nota já não sai e vale a
+  //     frase dele; a trava é conferida de novo quando ele for resolvido.
+  const receiptCharge: ReceiptGateCharge | null = charge ? { status: charge.status, amountCents: charge.amountCents,
+    distributedCents: charge.distributedCents, reservationExternalId: charge.reservationExternalId } : null;
+  const noteBaseCents = consumptionNoteBaseCents({ amountCents, serviceFeeCents, serviceFeeMode });
+  const hasLiveDocument = documents.documents.some(document => document.status === "issued" || document.status === "submitting" || document.status === "unknown");
+  const receipt = hasLiveDocument ? null : receiptBlock(receiptCharge, noteBaseCents, bill.staysReservationId,
+    reservation ? gestaoPath(`/reservas/${encodeURIComponent(reservation.reference)}`) : consumoHref);
+  if (receipt && !blocks.length) blocks.push(receipt);
+
   // 6. Servidor pronto para emitir (R4: desligada, o consumo fica pendente)
   blocks.push(...serverBlocks());
 
@@ -343,9 +370,12 @@ async function computePreview(accountInput: string, options: NfcePreviewOptions 
     blocks, canIssue: blocks.length === 0 && items.every(item => item.blocks.length === 0), existing,
   };
   const recheck = async () => {
-    const current = await readConsumptionBillVersion(accountId);
-    if (current.state === "unavailable") return "unavailable" as const;
-    return current.state === "ready" && current.version === bill.version && current.status === "paid" ? "same" as const : "changed" as const;
+    const [current, charged] = await Promise.all([readConsumptionBillVersion(accountId), listImportedConsumptionCharges([accountId])]);
+    if (current.state === "unavailable" || charged.state !== "connected") return "unavailable" as const;
+    // R5 de novo no instante de enviar: o recebimento não pode ter sido desfeito depois da conferência.
+    const now = charged.charges.find(item => item.accountId.toLowerCase() === accountId && item.status === "active");
+    return current.state === "ready" && current.version === bill.version && current.status === "paid"
+      && sameReceipt(receiptCharge, now, noteBaseCents, bill.staysReservationId) ? "same" as const : "changed" as const;
   };
   return { preview, recheck };
 }
@@ -363,10 +393,11 @@ async function computeManualPreview(chargeInput: string, options: NfcePreviewOpt
   const chargeId = chargeInput.toLowerCase();
   const configuration = readNfceConfiguration();
   const environment = nfceIssuanceEnvironment() ?? nfceReadEnvironment();
-  const [read, links, documents] = await Promise.all([
+  const [read, links, documents, received] = await Promise.all([
     getManualConsumptionCharge(chargeId), listProductMap(), listNfceDocuments({ environment, accountId: chargeId, pageSize: 50 }),
+    readManualChargeReceipt(chargeId),
   ]);
-  if (read.state !== "connected") throw new NfceError("SOURCE_UNAVAILABLE");
+  if (read.state !== "connected" || received.state !== "connected") throw new NfceError("SOURCE_UNAVAILABLE");
   if (!read.charge) throw new NfceError("ACCOUNT_NOT_FOUND");
   if (!links.available || !documents.available) throw new NfceError("FISCAL_UNAVAILABLE");
   const charge = read.charge;
@@ -400,6 +431,10 @@ async function computeManualPreview(chargeInput: string, options: NfcePreviewOpt
     blocks.push({ code: "TOTAL_MISMATCH", href: reservationHref, message: `A soma dos produtos (${formatBrl(productsCents)}) é diferente do valor do consumo lançado (${formatBrl(charge.amountCents)}). `
       + "Ajuste os produtos ou corrija o valor do lançamento na reserva." });
   if (items.length > NFCE_MAX_ITEMS) blocks.push({ code: "ACCOUNT_EMPTY", message: "Este consumo tem itens demais para uma única nota. Fale com o suporte." });
+  // R5: só sai nota de valor recebido na reserva. O valor da nota é a soma dos produtos (sem taxa separada).
+  const hasLiveDocument = documents.documents.some(document => document.status === "issued" || document.status === "submitting" || document.status === "unknown");
+  const receipt = hasLiveDocument || !lines ? null : receiptBlock(received.charge, productsCents, charge.reservationExternalId, reservationHref);
+  if (receipt && !blocks.length) blocks.push(receipt);
   blocks.push(...serverBlocks());
 
   // Consumo lançado à mão não tem forma de pagamento registrada: a confirmação sempre pede.
@@ -425,10 +460,12 @@ async function computeManualPreview(chargeInput: string, options: NfcePreviewOpt
     blocks, canIssue: blocks.length === 0 && items.length > 0 && items.every(item => item.blocks.length === 0), existing,
   };
   const recheck = async () => {
-    const current = await getManualConsumptionCharge(chargeId);
-    if (current.state !== "connected") return "unavailable" as const;
+    const [current, receivedNow] = await Promise.all([getManualConsumptionCharge(chargeId), readManualChargeReceipt(chargeId)]);
+    if (current.state !== "connected" || receivedNow.state !== "connected") return "unavailable" as const;
     return current.charge && current.charge.status === "active" && current.charge.revision === charge.revision
-      && current.charge.amountCents === charge.amountCents ? "same" as const : "changed" as const;
+      && current.charge.amountCents === charge.amountCents
+      // R5 de novo no instante de enviar: o recebimento não pode ter sido desfeito depois da conferência.
+      && sameReceipt(received.charge, receivedNow.charge, productsCents, charge.reservationExternalId) ? "same" as const : "changed" as const;
   };
   return { preview, recheck };
 }

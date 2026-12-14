@@ -9,12 +9,12 @@ export type PriceBooksRead = { state: "connected" | "unavailable"; books: Map<st
 
 /** One financial interpretation shared by the header, receipt controls and final indicators. */
 export function reservationFinancialSnapshot(reservation: StaysReservationCore, charges: readonly StayCharge[],
-  receivables: readonly ReservationReceivable[], prices: PriceBooksRead, chargesAvailable: boolean) {
+  receivables: readonly ReservationReceivable[], prices: PriceBooksRead, chargesAvailable: boolean, openConsumptionCents: number | null = 0) {
   const sourceBook = sourcePriceBook(reservation);
   const book = prices.books.get(reservation.externalId) ?? sourceBook;
   const split = priceBookSplit(book);
   const mode = staysCollectionMode(reservation.originName);
-  const summary = reservationMoneySummary(book.totalCents, charges, receivables, mode, split.extrasCents);
+  const summary = reservationMoneySummary(book.totalCents, charges, receivables, mode, split.extrasCents, openConsumptionCents);
   const stale = book.revision > 0 && book.sourceKey !== sourceBook.sourceKey;
   const lodging = charges.find(charge => charge.kind === "lodging" && charge.status === "active");
   const settlement = lodging?.settlement;

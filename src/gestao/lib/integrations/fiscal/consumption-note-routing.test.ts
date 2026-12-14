@@ -4,6 +4,7 @@ import {
   consumptionNoteKey, consumptionReasonSentence, isHandAdjustedCharge, itemizedConsumptionLines, lodgingNoteAmount, lodgingNoteCoversConsumption,
   lodgingNoteExpectedCents, lodgingNoteMayCarryConsumption, lodgingTextMentionsConsumption, nfceMode, nfceProductionActive, nfceStartDate, oldLodgingNoteCoverage,
   pousadaDay, productAwaitingAccountantMessage, productUnlinkedMessage, routeConsumptionCharge, wasInsideLodgingOnlyNote, type RoutingCharge,
+  RECEIPT_GATE_MESSAGES, RECEIPT_PENDING_MESSAGE, consumptionNoteBaseCents, consumptionReceiptGate,
 } from "./consumption-note-routing";
 
 // Dados inventados: nenhum id, valor ou produto daqui existe de verdade.
@@ -384,5 +385,46 @@ describe("nota de consumo ligada em produção: o caminho normal", () => {
     expect(routeConsumptionCharge(imported({ amountCents: 2000 }), { ...ON, liveNfceAccountIds: live }).reason).toBe("consumption_note_exists");
     // Outra conta da mesma reserva segue a regra dela.
     expect(routeConsumptionCharge(imported({ sourceKey: `consumption-account:${OTHER}` }), { ...ON, liveNfceAccountIds: live }).reason).toBe("ready");
+  });
+});
+
+describe("R5: nota de consumo só de valor recebido na reserva", () => {
+  const charge = (more: Partial<{ status: string; amountCents: number; distributedCents: number; reservationExternalId: string | null }> = {}) =>
+    ({ status: "active", amountCents: 7600, distributedCents: 7600, reservationExternalId: "stays-a", ...more });
+  it("valor da conta por trás da nota: com a taxa fora da nota ela volta a somar; com a taxa dentro, a nota já é o valor", () => {
+    // Notas reais: 70,00 com taxa 6,00 fora ↔ cobrança 76,00; 106,80 com taxa 8,80 dentro ↔ cobrança 106,80.
+    expect(consumptionNoteBaseCents({ amountCents: 7000, serviceFeeCents: 600, serviceFeeMode: "excluded" })).toBe(7600);
+    expect(consumptionNoteBaseCents({ amountCents: 10680, serviceFeeCents: 880, serviceFeeMode: "voutro" })).toBe(10680);
+    expect(consumptionNoteBaseCents({ amountCents: 1000, serviceFeeCents: 0, serviceFeeMode: "excluded" })).toBe(1000);
+  });
+  it("só libera com a cobrança ativa, na mesma reserva, com o mesmo valor e toda recebida", () => {
+    expect(consumptionReceiptGate(charge(), { baseCents: 7600, reservationExternalId: "stays-a" })).toBeNull();
+    expect(consumptionReceiptGate(charge(), { baseCents: 7600 })).toBeNull();
+    expect(consumptionReceiptGate(null, { baseCents: 7600 })).toBe("receipt_charge_missing");
+    expect(consumptionReceiptGate(charge({ status: "cancelled", distributedCents: 0 }), { baseCents: 7600 })).toBe("receipt_charge_missing");
+    expect(consumptionReceiptGate(charge(), { baseCents: 7600, reservationExternalId: "stays-b" })).toBe("receipt_charge_missing");
+    expect(consumptionReceiptGate(charge(), { baseCents: 7600, reservationExternalId: null })).toBe("receipt_charge_missing");
+    expect(consumptionReceiptGate(charge({ distributedCents: 0 }), { baseCents: 7600 })).toBe("receipt_pending");
+    expect(consumptionReceiptGate(charge({ distributedCents: 7599 }), { baseCents: 7600 })).toBe("receipt_pending");
+    expect(consumptionReceiptGate(charge({ distributedCents: Number.NaN }), { baseCents: 7600 })).toBe("receipt_pending");
+    expect(consumptionReceiptGate(charge(), { baseCents: 7000 })).toBe("receipt_amount_mismatch");
+    expect(consumptionReceiptGate(charge({ amountCents: 0, distributedCents: 0 }), { baseCents: 0 })).toBe("receipt_amount_mismatch");
+    // nota de 70,00 com a taxa fora ↔ cobrança de 76,00 recebida: libera
+    expect(consumptionReceiptGate(charge(), { baseCents: consumptionNoteBaseCents({ amountCents: 7000, serviceFeeCents: 600, serviceFeeMode: "excluded" }) })).toBeNull();
+    for (const reason of ["receipt_charge_missing", "receipt_pending"] as const) expect(RECEIPT_GATE_MESSAGES[reason]).toContain("Sem recebimento na reserva");
+    expect(RECEIPT_GATE_MESSAGES.receipt_amount_mismatch).toContain("diferente do valor da conta");
+  });
+  it("a regra única deixa o consumo pendente enquanto a cobrança não está toda recebida, com a frase e o caminho da reserva", () => {
+    expect(routeConsumptionCharge(imported({ distributedCents: 0 }), ON)).toMatchObject({ route: "consumption_note", reason: "receipt_pending",
+      nfceBlocked: true, message: RECEIPT_PENDING_MESSAGE, resolve: "reservation" });
+    expect(routeConsumptionCharge(imported({ distributedCents: 2500 }), ON).reason).toBe("ready");
+    // sem a leitura do recebido, a regra não decide por ele (a emissão confere no servidor)
+    expect(routeConsumptionCharge(imported(), ON).reason).toBe("ready");
+    expect(routeConsumptionCharge(manual({ distributedCents: 100, localItems: [item(PRODUCT_A, 1, 700)] }), ON).reason).toBe("receipt_pending");
+    expect(consumptionAccountState({ charge: imported({ distributedCents: 1000 }), documents: [] }, ON)).toMatchObject({ state: "pending", reason: "receipt_pending" });
+    expect(consumptionReasonSentence("receipt_pending")).toBe(RECEIPT_PENDING_MESSAGE);
+    // nota de produção viva continua valendo pela nota dela
+    expect(consumptionAccountState({ charge: imported({ distributedCents: 0 }), documents: [document("issued")] }, ON).state).toBe("issued");
+    expect(routeConsumptionCharge(imported({ distributedCents: 0 }), { ...ON, liveNfceAccountIds: new Set([ACCOUNT]) }).reason).toBe("consumption_note_exists");
   });
 });

@@ -12,6 +12,7 @@ import type { ReservationNotesSummary } from "@/gestao/lib/integrations/fiscal/n
 import { listStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
 import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server";
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
+import { listPendingConsumptionForReservations, type UnpaidConsumptionRead } from "@/gestao/lib/integrations/consumos/unpaid-consumption-bills.server";
 import { ReservationAutoRefresh } from "@/gestao/components/reservations/reservation-auto-refresh";
 import { PagePerformanceReporter } from "@/gestao/components/observability/performance-reporter";
 import {
@@ -51,6 +52,11 @@ const dateTime = (item: string | null | undefined) => {
     dateStyle: "medium", timeStyle: "short", timeZone: "America/Sao_Paulo",
   }).format(new Date(timestamp)) : item;
 };
+
+/** Consumo em conta do app ainda sem cobrança; null quando a leitura falhou (a reserva fica pendente). */
+function pendingConsumptionCents(read: UnpaidConsumptionRead) {
+  return read.state === "ready" ? read.bills.reduce((sum, bill) => sum + bill.totalCents, 0) : null;
+}
 
 function BackToReservations() {
   return <Link className="reservationDetailBack" href={gestaoPath("/reservas")}>
@@ -138,17 +144,18 @@ export default async function ReservationDetailPage({ params }: { params: Promis
       const listingName = listing?.internalName ?? "Acomodação não informada pela Stays";
       const nights = reservationNights(reservation.checkInDate, reservation.checkOutDate);
       const adrCents = reservationAdrCents(reservation.grossCents, reservation.checkInDate, reservation.checkOutDate);
-      const [receivableStore, chargeStore, prices, commissionStore, noteStore] = await Promise.all([
+      const [receivableStore, chargeStore, prices, commissionStore, noteStore, pendingConsumption] = await Promise.all([
         listReservationReceivables({ reservationExternalId: reservation.externalId, pageSize: 100 }),
         listStayCharges(reservation.externalId),
         listPriceBooks([reservation.externalId]),
         listReservationCommissions([reservation.externalId]),
         listReservationNotes([reservation.externalId]),
+        listPendingConsumptionForReservations([reservation.externalId]),
       ]);
       const notes = noteStore.notes.get(reservation.externalId);
       const charges = chargeStore.state === "connected" ? chargeStore.charges : [];
       const currentReceivables = receivableStore.state === "connected" ? receivableStore.receivables : [];
-      const financial = reservationFinancialSnapshot(reservation, charges, currentReceivables, prices, chargeStore.state === "connected");
+      const financial = reservationFinancialSnapshot(reservation, charges, currentReceivables, prices, chargeStore.state === "connected", pendingConsumptionCents(pendingConsumption));
       const notesContext = reservationNotesContext(reservation, financial, charges);
 
       return <section className="reservationDetailWorkspace reservationCaseFile"><PagePerformanceReporter routeKey="reservation_detail"/>
@@ -164,7 +171,7 @@ export default async function ReservationDetailPage({ params }: { params: Promis
           </div>
         </section>
 
-        <ReservationMoneyWorkspace reservation={reservation} charges={charges} receivables={currentReceivables} financial={financial} paymentsAvailable={receivableStore.state === "connected"} commissionStore={commissionStore}/>
+        <ReservationMoneyWorkspace reservation={reservation} charges={charges} receivables={currentReceivables} financial={financial} paymentsAvailable={receivableStore.state === "connected"} commissionStore={commissionStore} pendingConsumption={pendingConsumption}/>
         <ReservationNotesPanel reference={reservation.reference} initial={notes ?? null} checkoutPassed={notesContext.checkoutPassed} environment={noteStore.environment} nfceProduction={noteStore.nfceProduction}
           stage={reservationStayStage(reservation.status, reservation.checkInDate, reservation.checkOutDate, asOfDate)}
           expected={notesContext.expected} stamp={notesContext.stamp}/>
@@ -194,7 +201,7 @@ export default async function ReservationDetailPage({ params }: { params: Promis
     const receivables = mapReservationReceivables(detail, detail.payments, listings, result.syncedAt.slice(0, 10), primaryGuest);
     const completePaymentRead = detail.paymentsState === "available" && (detail.paymentsRejectedCount ?? 0) === 0 && receivables.conflictCount === 0;
     after(() => synchronizeStaysReservationTransactions(receivables.items, { reconcileStale: completePaymentRead }));
-    const [receivableStore, chargeStore, prices, commissionStore, noteStore, guestLink, guestForms] = await Promise.all([
+    const [receivableStore, chargeStore, prices, commissionStore, noteStore, guestLink, guestForms, pendingConsumption] = await Promise.all([
       listReservationReceivables({ reservationExternalId: detail.externalId, pageSize: 100 }),
       listStayCharges(detail.externalId),
       listPriceBooks([detail.externalId]),
@@ -202,13 +209,14 @@ export default async function ReservationDetailPage({ params }: { params: Promis
       listReservationNotes([detail.externalId]),
       guestFormLink(detail.externalId),
       guestFormSubmissions({ externalId: detail.externalId }),
+      listPendingConsumptionForReservations([detail.externalId]),
     ]);
     const requestHeaders = await headers();
     const siteOrigin = `${requestHeaders.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https"}://${requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host") ?? ""}`;
     const notes = noteStore.notes.get(detail.externalId);
     const charges = chargeStore.state === "connected" ? chargeStore.charges : [];
     const currentReceivables = receivableStore.state === "connected" ? receivableStore.receivables : [];
-    const financial = reservationFinancialSnapshot(detail, charges, currentReceivables, prices, chargeStore.state === "connected");
+    const financial = reservationFinancialSnapshot(detail, charges, currentReceivables, prices, chargeStore.state === "connected", pendingConsumptionCents(pendingConsumption));
     const notesContext = reservationNotesContext(detail, financial, charges);
 
     return <section className="reservationDetailWorkspace reservationCaseFile"><PagePerformanceReporter routeKey="reservation_detail"/>
@@ -235,7 +243,7 @@ export default async function ReservationDetailPage({ params }: { params: Promis
         </div>
       </section>
 
-      <ReservationMoneyWorkspace reservation={detail} charges={charges} receivables={currentReceivables} financial={financial} paymentsAvailable={receivableStore.state === "connected"} commissionStore={commissionStore}/>
+      <ReservationMoneyWorkspace reservation={detail} charges={charges} receivables={currentReceivables} financial={financial} paymentsAvailable={receivableStore.state === "connected"} commissionStore={commissionStore} pendingConsumption={pendingConsumption}/>
       <ReservationNotesPanel reference={detail.reference} initial={notes ?? null} checkoutPassed={notesContext.checkoutPassed} environment={noteStore.environment} nfceProduction={noteStore.nfceProduction}
         stage={reservationStayStage(detail.status, detail.checkInDate, detail.checkOutDate, asOfDate)}
         expected={notesContext.expected} stamp={notesContext.stamp}/>

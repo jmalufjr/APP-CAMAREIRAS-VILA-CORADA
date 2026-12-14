@@ -59,9 +59,11 @@ function rowsFromImported(items: readonly ConsumptionChargeItem[], sourceItems: 
  *  - "consumption": a lista de consumo e o botão "Adicionar consumo", para o grupo "Consumo".
  * Sem only, um botão único oferece os dois tipos.
  */
-export function ReservationManualConsumption({ reference, charges, book, sourceBook, available, pricingAvailable, embedded = false, only }: {
+export function ReservationManualConsumption({ reference, charges, book, sourceBook, available, pricingAvailable, embedded = false, only, emptyText }: {
   reference: string; charges: readonly StayCharge[];
   book?: PriceBook; sourceBook?: PriceBook; available: boolean; pricingAvailable?: boolean; embedded?: boolean; only?: "extra" | "consumption";
+  /** Texto quando não há cobrança de consumo (ex.: há conta do app ainda não paga listada acima). */
+  emptyText?: string;
 }) {
   const router = useRouter();
   const [mode, setMode] = useState<"edit" | "cancel" | "imported" | null>(null);
@@ -229,7 +231,7 @@ export function ReservationManualConsumption({ reference, charges, book, sourceB
   // Só o botão de extra: fica no cabeçalho do grupo "Hospedagem e extras"; as linhas dos extras são desenhadas lá.
   if (only === "extra") return <>{addButton}{dialog}</>;
   return <section className={embedded ? `${styles.panel} ${ledger.embedded}` : `reservationCaseSection ${styles.panel}`} id="consumos" aria-label={only === "consumption" ? "Consumo da reserva" : "Extras e consumo locais"}><header>{!embedded ? <div><h3>{only === "consumption" ? "Consumo" : "Extras e consumo"}</h3><p>Lançamentos manuais.</p></div> : null}{addButton}</header>
-    {!available ? <p role="status">Consumos indisponíveis. Atualize a página para lançar ou consultar cobranças.</p> : !items.length ? <p className={styles.empty}>{only === "consumption" ? "Nenhum consumo lançado." : "Nenhum consumo lançado. Extras aparecem nas linhas acima."}</p> : items.map(charge => <article className={`${styles.consumption} ${charge.source === "consumption_api" ? ledger.importedConsumption : ""}`} key={charge.id}>
+    {!available ? <p role="status">Consumos indisponíveis. Atualize a página para lançar ou consultar cobranças.</p> : !items.length ? <p className={styles.empty}>{emptyText ?? (only === "consumption" ? "Nenhum consumo lançado." : "Nenhum consumo lançado. Extras aparecem nas linhas acima.")}</p> : items.map(charge => <article className={`${styles.consumption} ${charge.source === "consumption_api" ? ledger.importedConsumption : ""}`} key={charge.id}>
       <div className={ledger.consumptionMain}><b>{charge.description}</b><small>Consumo · Competência: {charge.competenceDate.split("-").reverse().join("/")} · {charge.source === "manual" ? "Manual" : "App de consumos"}</small>{charge.source === "manual" && !itemizedConsumptionLines(charge.localItems, charge.amountCents) ? <small>{MANUAL_CONSUMPTION_NOTE}.</small> : null}
         {charge.source === "manual" && charge.localItems?.length ? <details className={ledger.consumptionDetails}><summary>Ver produtos</summary>
           <ul>{charge.localItems.map(item => <li key={item.id}><span>{item.description}<small>{item.category === "pool_bar" ? "Bar da piscina" : "Frigobar"} · {item.quantity} un.</small></span><strong>{money(item.totalCents)}</strong></li>)}</ul></details> : null}<small>Recebido: {money(charge.distributedCents)} · Saldo: {money(charge.amountCents - charge.distributedCents)}</small>

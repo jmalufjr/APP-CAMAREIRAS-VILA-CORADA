@@ -30,23 +30,34 @@ export function reservationEntryCapacityCents(charges: readonly StayCharge[], mo
   return mode === "direct" && remainingCents !== null ? remainingCents : reservationDirectPendingCents(charges, mode);
 }
 
-export function reservationMoneySummary(totalCents: number, charges: readonly StayCharge[], receivables: readonly ReservationReceivable[], mode: "direct" | "ota" | "unknown", directExtrasCents = 0) {
+/**
+ * openConsumptionCents: consumo em conta do app ainda não paga e sem cobrança na gestão (conta aberta ou fechada
+ * na suíte). Entra no valor esperado — dinheiro que ainda falta receber — sem virar cobrança. null = não foi
+ * possível conferir as contas do app; nesse caso a reserva nunca aparece como quitada.
+ */
+export function reservationMoneySummary(totalCents: number, charges: readonly StayCharge[], receivables: readonly ReservationReceivable[], mode: "direct" | "ota" | "unknown", directExtrasCents = 0, openConsumptionCents: number | null = 0) {
   const active = charges.filter(c => c.status === "active");
   const lodging = active.find(c => c.kind === "lodging");
   const consumptionCents = active.filter(c => c.kind === "consumption").reduce((sum, c) => sum + c.amountCents, 0);
+  const pendingConsumptionCents = Math.max(0, openConsumptionCents ?? 0);
   const receivedCents = active.reduce((sum, c) => sum + c.distributedCents, 0);
   const settlement = lodging?.settlement;
-  const expectedCents = mode === "direct" ? totalCents + consumptionCents
+  const expectedCents = mode === "direct" ? totalCents + consumptionCents + pendingConsumptionCents
     : settlement && (settlement.commissionConfirmed !== false || settlement.channel === "expedia")
-      ? settlement.netCents + directExtrasCents + consumptionCents : null;
+      ? settlement.netCents + directExtrasCents + consumptionCents + pendingConsumptionCents : null;
   const paymentCents = receivables.filter(r => r.source === "stays" && !["cancelled", "reversed"].includes(r.status)).reduce((sum, r) => sum + r.platformConfirmedCents, 0);
-  return { consumptionCents, extrasCents: directExtrasCents, totalCents: totalCents + consumptionCents, receivedCents, paymentCents, expectedCents,
+  return { consumptionCents, openConsumptionCents: pendingConsumptionCents, openConsumptionUnknown: openConsumptionCents === null, extrasCents: directExtrasCents, totalCents: totalCents + consumptionCents, receivedCents, paymentCents, expectedCents,
     remainingCents: expectedCents === null ? null : Math.max(0, expectedCents - receivedCents),
     excessCents: expectedCents === null ? null : Math.max(0, receivedCents - expectedCents),
     commissionCents: settlement && settlement.commissionConfirmed !== false ? settlement.commissionCents : null };
 }
 
+const brl = (cents: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
+
 export function reservationFinancialStatus(summary: ReturnType<typeof reservationMoneySummary>, ready: boolean, batchReceived: boolean) {
+  // Consumo pendente na suíte vem antes de tudo: uma reserva nunca parece quitada com conta do app por receber.
+  if (summary.openConsumptionUnknown) return { state: "pending" as const, reason: "Não foi possível conferir as contas de consumo do app; a reserva fica pendente até a conferência." };
+  if (summary.openConsumptionCents > 0) return { state: "pending" as const, reason: `Há consumo em conta aberta na suíte (${brl(summary.openConsumptionCents)}); falta fechar e receber.` };
   if (!ready) return { state: "pending" as const, reason: "Valores ou entradas financeiras a conferir." };
   if (summary.expectedCents === null) return { state: "pending" as const, reason: "Defina a comissão e o líquido no lote da OTA." };
   if (summary.expectedCents <= 0) return { state: "pending" as const, reason: "Valor a receber zerado; revise a reserva antes de concluir." };

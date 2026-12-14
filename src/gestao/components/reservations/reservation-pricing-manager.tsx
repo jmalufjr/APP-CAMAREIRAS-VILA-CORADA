@@ -5,11 +5,14 @@ import { FinanceDialog } from "@/gestao/components/finance/finance-dialog";
 import { ReservationManualConsumption } from "./reservation-manual-consumption";
 import { pricingTotal, type PriceBook, type PriceItem } from "@/gestao/lib/finance/reservation-pricing";
 import type { StayCharge } from "@/gestao/lib/finance/receipt-distributions";
+import type { UnpaidConsumptionRead } from "@/gestao/lib/integrations/consumos/unpaid-consumption-bills.server";
 import styles from "./reservation-ledger.module.css";
 import { gestaoPath } from "@/gestao/lib/base-path";
 const money = (n: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(n / 100);
-export function ReservationPricingManager({ reference, book, sourceBook, charges, available, consumptionAvailable }: {
+export function ReservationPricingManager({ reference, book, sourceBook, charges, available, consumptionAvailable, pendingConsumption = { state: "ready", bills: [] } }: {
   reference: string; book: PriceBook; sourceBook: PriceBook; charges: readonly StayCharge[]; available: boolean; consumptionAvailable: boolean;
+  /** Contas do app das camareiras ainda não pagas e sem cobrança: aparecem como linhas informativas, sem ações. */
+  pendingConsumption?: UnpaidConsumptionRead;
 }) {
   const router = useRouter();
   const [selected, setSelected] = useState<PriceItem | null>(null);
@@ -24,6 +27,7 @@ export function ReservationPricingManager({ reference, book, sourceBook, charges
   const stale = book.revision > 0 && book.sourceKey !== sourceBook.sourceKey;
   const consumption = charges.filter(c => c.kind === "consumption" && c.status === "active");
   const consumptionCents = consumption.reduce((sum, c) => sum + c.amountCents, 0);
+  const pendingCents = pendingConsumption.state === "ready" ? pendingConsumption.bills.reduce((sum, bill) => sum + bill.totalCents, 0) : 0;
   // Hospedagem e extras andam juntos (é o que sai na nota de hospedagem); o consumo tem grupo e subtotal próprios.
   const lodgingAndExtrasCents = pricingTotal(book.items.filter(i => i.kind === "lodging" || i.kind === "extra"));
   function open(action: "edit" | "delete" | "review", item: PriceItem | null = null) {
@@ -73,8 +77,16 @@ export function ReservationPricingManager({ reference, book, sourceBook, charges
       {rows("lodging")}{!book.items.some(i => i.kind === "lodging") ? <p className={styles.empty}>Nenhuma hospedagem cobrada nesta composição.</p> : null}
       {rows("extra")}{!book.items.some(i => i.kind === "extra") ? <p className={styles.empty}>Nenhum extra lançado.</p> : null}
     </article>
-    <article className={styles.group} aria-labelledby="reservation-values-consumption"><header><div><h3 id="reservation-values-consumption">Consumo</h3><span>{money(consumptionCents)}</span></div><span className={styles.subtle}>Bar e frigobar · separado da hospedagem</span></header>
-      <ReservationManualConsumption reference={reference} charges={charges} book={book} sourceBook={sourceBook} available={consumptionAvailable} pricingAvailable={available} embedded only="consumption"/>
+    <article className={styles.group} aria-labelledby="reservation-values-consumption"><header><div><h3 id="reservation-values-consumption">Consumo</h3><span>{money(consumptionCents)}</span></div><span className={styles.subtle}>Bar e frigobar · separado da hospedagem{pendingCents > 0 ? ` · mais ${money(pendingCents)} em conta do app ainda não paga` : ""}</span></header>
+      {pendingConsumption.state === "unavailable" ? <p role="status" className={styles.notice}>Não foi possível conferir as contas de consumo do app das camareiras agora. Pode haver consumo ainda não lançado nesta reserva; atualize a página para tentar novamente.</p>
+        : pendingConsumption.bills.map(bill => <div className={`${styles.row} ${styles.pendingAccount}`} key={bill.accountId} data-pending-account={bill.accountId}>
+          <div><b>Suíte {bill.roomNumber} · conta do app {bill.status === "open" ? "aberta" : "fechada"}</b>
+            <small>{bill.items.length ? bill.items.map(item => `${item.quantity}× ${item.description}`).join(" · ") : "Itens da conta"}</small>
+            <em>{bill.status === "open" ? "Conta aberta na suíte — aguardando fechamento e pagamento" : "Conta fechada — aguardando pagamento"}</em></div>
+          <strong>{money(bill.totalCents)}</strong>
+        </div>)}
+      <ReservationManualConsumption reference={reference} charges={charges} book={book} sourceBook={sourceBook} available={consumptionAvailable} pricingAvailable={available} embedded only="consumption"
+        emptyText={pendingCents > 0 ? "Nenhuma cobrança de consumo lançada ainda. A conta acima entra aqui quando for fechada e associada." : undefined}/>
     </article>
     <div className={styles.total}><div><b>Total da estadia</b><small>Hospedagem e extras + consumo · sem duplicar os extras importados</small></div><strong>{available && consumptionAvailable ? money(book.totalCents + consumptionCents) : "A confirmar"}</strong></div>
     {book.revision > 0 ? <p className={styles.subtle}>Composição local · revisão {book.revision}. Total original consultado na Stays: {money(sourceBook.totalCents)}. Ajustes não são enviados à Stays.</p> : null}

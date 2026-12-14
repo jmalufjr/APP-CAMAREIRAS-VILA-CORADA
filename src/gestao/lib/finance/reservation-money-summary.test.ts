@@ -60,3 +60,18 @@ it("partitions OTA lodging and direct extras without counting the Stays total tw
   expect(reservationFinancialStatus(result, true, true).state).toBe("completed");
   expect(reservationChargesReady(book, [splitCharges[0]], "ota")).toBe(false);
 });
+it("conta do app ainda não paga entra como esperado e mantém a reserva pendente com motivo claro", () => {
+  const paid = [{ ...charges[0], distributedCents: 10000 }] as StayCharge[];
+  const quitada = reservationMoneySummary(10000, paid, [], "direct");
+  expect(reservationFinancialStatus(quitada, true, true).state).toBe("completed");
+  const open = reservationMoneySummary(10000, paid, [], "direct", 0, 1320);
+  expect(open).toMatchObject({ expectedCents: 11320, remainingCents: 1320, openConsumptionCents: 1320, consumptionCents: 0 });
+  const status = reservationFinancialStatus(open, true, true);
+  expect(status.state).toBe("pending");
+  expect(status.reason).toMatch(/^Há consumo em conta aberta na suíte \(R\$\s13,20\); falta fechar e receber\.$/);
+  const unknown = reservationMoneySummary(10000, paid, [], "direct", 0, null);
+  expect(unknown.expectedCents).toBe(10000);
+  expect(reservationFinancialStatus(unknown, true, true)).toMatchObject({ state: "pending", reason: expect.stringContaining("Não foi possível conferir") });
+  const ota = reservationMoneySummary(10000, [{ ...charges[0], distributedCents: 8500, settlement: { netCents: 8500, commissionCents: 1500 } as StayCharge["settlement"] }], [], "ota", 0, 500);
+  expect(ota).toMatchObject({ expectedCents: 9000, remainingCents: 500 });
+});

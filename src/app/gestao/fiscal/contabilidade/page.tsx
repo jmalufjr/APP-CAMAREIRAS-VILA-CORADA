@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { accountingPreview } from "@/gestao/lib/integrations/fiscal/accounting/accounting-export.server";
 import { isAccountingMonth, previousAccountingMonth } from "@/gestao/lib/integrations/fiscal/accounting/accounting-report";
+import { readConsumptionConference } from "@/gestao/lib/integrations/fiscal/consumption-conference.server";
 import { AccountingView } from "./accounting-view";
 
 export const dynamic = "force-dynamic";
@@ -15,6 +16,7 @@ export default async function FiscalAccountingPage({ searchParams }: { searchPar
   const requested = first(params.mes);
   const month = isAccountingMonth(requested) ? requested : previousAccountingMonth();
   const basis = first(params.base) === "competencia" ? "competencia" : "emissao";
-  const preview = await accountingPreview(month);
-  return <AccountingView month={month} basis={basis} preview={preview} />;
+  // A conferência do consumo é do dia (não do mês escolhido) e só lê: falha dela não derruba a página.
+  const [preview, conference] = await Promise.all([accountingPreview(month), readConsumptionConference()]);
+  return <AccountingView month={month} basis={basis} preview={preview} conference={conference} />;
 }

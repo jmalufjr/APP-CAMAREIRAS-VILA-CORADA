@@ -14,7 +14,7 @@ import type { createAdminClient } from "@/lib/supabase/admin";
 
 type DirectClient = ReturnType<typeof createAdminClient>;
 
-const BILL_SELECT =
+export const BILL_SELECT =
   "id, room_id, status, guest_slot, guest_name_hint, stays_reservation_id, version, service_charge_waived, payment_method, opened_at, updated_at, closed_at, paid_at, rooms(number)";
 const MINIBAR_SELECT = "bill_id, minibar_item_id, quantity, price_snapshot, minibar_items(name)";
 const POOLBAR_SELECT =

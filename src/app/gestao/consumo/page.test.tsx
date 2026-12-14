@@ -14,6 +14,8 @@ vi.mock("@/gestao/lib/integrations/consumos/consumption-charge.server", () => ({
 vi.mock("@/gestao/lib/integrations/consumos/consumption-review.server", () => ({ listConsumptionReviews: listReviews, listConsumptionExclusions: listExclusions }));
 vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server", () => ({ getStaysHospitalitySnapshotForPage: getStays, getVisiblePrimaryGuestNames: getGuestNames }));
 vi.mock("@/gestao/lib/finance/manual-reservation-transactions.server", () => ({ listKnownGuestNamesByReservation: getStoredNames }));
+const { listAfterCheckout } = vi.hoisted(() => ({ listAfterCheckout: vi.fn() }));
+vi.mock("@/gestao/lib/integrations/consumos/unpaid-consumption-bills.server", () => ({ listUnpaidConsumptionAfterCheckout: listAfterCheckout }));
 
 import ConsumptionPage from "./page";
 
@@ -38,6 +40,31 @@ describe("página de Consumo", () => {
     getStays.mockResolvedValue({ state: "connected", complete: true, syncedAt: new Date().toISOString(), reservations: [] });
     getGuestNames.mockResolvedValue(new Map());
     getStoredNames.mockResolvedValue(new Map());
+    listAfterCheckout.mockReset(); listAfterCheckout.mockResolvedValue({ state: "ready", bills: [] });
+  });
+
+  it("alerta contas abertas depois do check-out, com link para a reserva", async () => {
+    listAccounts.mockResolvedValue({ state: "ready", source: "production", accounts: [] });
+    getStays.mockResolvedValue({ state: "connected", complete: true, syncedAt: new Date().toISOString(),
+      reservations: [{ externalId: "stays-1", reference: "RX02J" }] });
+    listAfterCheckout.mockResolvedValue({ state: "ready", bills: [{ accountId: "bill-1", roomNumber: "6", status: "open",
+      reservationExternalId: "stays-1", guestName: "Klara", stayCheckIn: "2026-12-08", stayCheckOut: "2026-12-11", totalCents: 1320,
+      items: [{ id: "minibar:agua", description: "Água com gás", quantity: 2, totalCents: 1320 }] }] });
+    const html = renderToStaticMarkup(await ConsumptionPage({ searchParams: Promise.resolve({}) }));
+    expect(html).toContain("Contas abertas depois do check-out");
+    expect(html).toContain("Suíte 6"); expect(html).toContain("Klara"); expect(html).toMatch(/R\$\s13,20/);
+    expect(html).toContain("Check-out em 11/12/2026"); expect(html).toMatch(/há \d+ dias?/);
+    expect(html).toContain("/reservas/RX02J"); expect(html).toContain("Reserva RX02J");
+  });
+
+  it("mostra estado vazio e não esconde falha na leitura do alerta", async () => {
+    listAccounts.mockResolvedValue({ state: "ready", source: "production", accounts: [] });
+    let html = renderToStaticMarkup(await ConsumptionPage({ searchParams: Promise.resolve({}) }));
+    expect(html).toContain("Nenhuma conta aberta de hóspede que já saiu.");
+    listAfterCheckout.mockResolvedValue({ state: "unavailable", issue: "database_error" });
+    html = renderToStaticMarkup(await ConsumptionPage({ searchParams: Promise.resolve({}) }));
+    expect(html).toContain("Não foi possível conferir as contas depois do check-out");
+    expect(html).not.toContain("Nenhuma conta aberta de hóspede que já saiu.");
   });
 
   it("não inventa contas nem fala em token quando a leitura direta falha", async () => {

@@ -18,6 +18,7 @@ import { listReservationCardReadModels } from "@/gestao/lib/finance/manual-reser
 import { listVisibleStayCharges } from "@/gestao/lib/finance/receipt-distributions.server";
 import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server";
 import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-financial-snapshot";
+import { listPendingConsumptionForReservations, pendingConsumptionCentsByReservation } from "@/gestao/lib/integrations/consumos/unpaid-consumption-bills.server";
 import { listReservationNotes } from "@/gestao/lib/integrations/fiscal/notes-read.server";
 import { reservationNotesContext } from "./reservation-notes-context";
 import { measureServerPage } from "@/gestao/lib/observability/performance-observability.server";
@@ -120,12 +121,16 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
   const page = Number.isFinite(requestedPage) ? Math.min(Math.max(requestedPage, 1), pageCount) : 1;
   const visible = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const visibleReservationExternalIds = visible.map((reservation) => reservation.externalId);
-  const [cardReadModels, chargeReadModels, priceReadModels, noteStore] = await Promise.all([
+  const [cardReadModels, chargeReadModels, priceReadModels, noteStore, pendingConsumption] = await Promise.all([
     listReservationCardReadModels(visibleReservationExternalIds),
     listVisibleStayCharges(visibleReservationExternalIds),
     listPriceBooks(visibleReservationExternalIds),
     listReservationNotes(visibleReservationExternalIds),
+    listPendingConsumptionForReservations(visibleReservationExternalIds),
   ]);
+  // Mesma regra da página da reserva: consumo em conta do app ainda não paga mantém a reserva pendente;
+  // leitura falha = null (nunca "sem consumo").
+  const pendingConsumptionCents = pendingConsumption.state === "ready" ? pendingConsumptionCentsByReservation(pendingConsumption.bills) : null;
   const storedGuestNames = cardReadModels.guestNames;
   const knownPrimaryGuestNames = new Map(visible.flatMap((reservation) => {
     const name = primaryGuestNamesForSearch?.get(reservation.externalId) ?? reservation.primaryGuestName ?? storedGuestNames.get(reservation.externalId);
@@ -222,7 +227,8 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
         const stayStage = reservationStayStage(reservation.status, reservation.checkInDate, reservation.checkOutDate, snapshot.metrics.asOfDate);
         const nights = reservationNights(reservation.checkInDate, reservation.checkOutDate);
         const charges = chargeReadModels.charges.get(reservation.externalId) ?? [];
-        const financial = reservationFinancialSnapshot(reservation, charges, [], priceReadModels, chargeReadModels.state === "connected");
+        const financial = reservationFinancialSnapshot(reservation, charges, [], priceReadModels, chargeReadModels.state === "connected",
+          pendingConsumptionCents ? pendingConsumptionCents.get(reservation.externalId) ?? 0 : null);
         const cashStatus = financial.status;
         const amountsAvailable = financial.pricesAvailable && financial.chargesAvailable && !financial.stale && reservation.currency === "BRL";
         const dailyRateCents = amountsAvailable ? reservationAdrCents(financial.summary.totalCents, reservation.checkInDate, reservation.checkOutDate) : null;

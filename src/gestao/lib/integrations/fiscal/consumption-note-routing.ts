@@ -21,6 +21,12 @@
  *      d) conta paga sem forma de pagamento NÃO bloqueia: a confirmação da emissão pede a forma de pagamento.
  *      g) conta paga antes da data de início (FISCAL_NFCE_START_DATE) NÃO bloqueia: só ganha o aviso de conta antiga.
  *  R4. Nota de consumo desligada ou em teste: o consumo fica pendente com a frase própria. Nunca migra para a hospedagem.
+ *  R5. DECISÃO DO DONO (14/12/2026): NUNCA sai nota de consumo (produção ou teste) de um valor que não tem o
+ *      recebimento correspondente na reserva. A conta só tem nota quando a reserva tem a cobrança de consumo dela
+ *      (ativa, na mesma reserva), com o MESMO valor da conta (a cobrança leva a taxa de 10% do bar; a nota pode
+ *      deixá-la de fora, ver consumptionNoteBaseCents) e TODA recebida (distribuído >= valor). Vale também para o
+ *      consumo lançado à mão. É conferido no servidor, na emissão (nfce-issuance.server.ts), e não só nas telas.
+ *      Sem isso o consumo fica pendente (consumptionReceiptGate, RECEIPT_GATE_MESSAGES).
  *
  * Proteção: conta que já tem nota de consumo de PRODUÇÃO viva (enviando, aguardando ou emitida) vale pela nota dela.
  */
@@ -98,7 +104,9 @@ export type ConsumptionRouteReason =
   /** e) valor ajustado à mão que não fecha com os produtos */
   | "adjusted_by_hand"
   /** f) consumo lançado à mão sem os produtos */
-  | "manual_without_items";
+  | "manual_without_items"
+  /** R5: a cobrança de consumo da reserva ainda não está toda recebida */
+  | "receipt_pending";
 /** Onde a pessoa resolve a pendência. A tela transforma em link. */
 export type ConsumptionResolve = "fiscal_status" | "reservation";
 
@@ -120,6 +128,8 @@ export type RoutingCharge = {
   sourceItems?: readonly unknown[] | null;
   /** "consumption-account:<id da conta>" nas cobranças importadas. */
   sourceKey?: string | null;
+  /** R5: quanto do valor já foi recebido (recebimentos distribuídos à cobrança). Ausente = não lido (não decide). */
+  distributedCents?: number | null;
 };
 export type RoutingLodgingInvoice = { status: InvoiceState; scope: InvoiceScope; number?: string | null;
   /** Valor da nota, quando conhecido. */ amountCents?: number | null; amount_cents?: number | string | null;
@@ -192,6 +202,8 @@ export const OLD_LODGING_NOTE_CHECK_MESSAGE = "A nota de hospedagem antiga pode 
  * é lançar os produtos pelo aplicativo de consumo (conta da suíte), que gera a nota de consumo, e cancelar o
  * lançamento à mão (para o hóspede não pagar duas vezes).
  */
+/** R5: a cobrança existe, mas ainda não está toda recebida. */
+export const RECEIPT_PENDING_MESSAGE = "Sem recebimento na reserva: a conta precisa estar paga e o recebimento lançado na reserva antes da nota.";
 export const MANUAL_WITHOUT_ITEMS_MESSAGE = "Consumo lançado sem os produtos. Para emitir a nota de consumo, edite este consumo e escolha os produtos do cardápio.";
 export const CONSUMPTION_ROUTE_MESSAGES: Record<ConsumptionRouteReason, string | null> = {
   ready: null,
@@ -203,10 +215,12 @@ export const CONSUMPTION_ROUTE_MESSAGES: Record<ConsumptionRouteReason, string |
   nfce_test: "A nota de consumo está em teste",
   adjusted_by_hand: "O valor foi ajustado à mão e não bate com os produtos. Desfaça o ajuste ou corrija os itens.",
   manual_without_items: MANUAL_WITHOUT_ITEMS_MESSAGE,
+  receipt_pending: RECEIPT_PENDING_MESSAGE,
 };
 const CONSUMPTION_ROUTE_RESOLVE: Record<ConsumptionRouteReason, ConsumptionResolve | null> = {
   ready: null, consumption_note_exists: null, lodging_note_total: null, lodging_note_legacy: null, lodging_note_check: null,
   nfce_off: "fiscal_status", nfce_test: "fiscal_status", adjusted_by_hand: "reservation", manual_without_items: "reservation",
+  receipt_pending: "reservation",
 };
 /** c) conta ainda sem pagamento. */
 export const AWAITING_PAYMENT_MESSAGE = "Aguardando pagamento da conta";
@@ -375,6 +389,49 @@ export function wasInsideLodgingOnlyNote(charge: RoutingCharge, context: Pick<Co
   return paidBeforeNfceStart(facts, context.nfceStartDate) || (!!facts && facts.paid && (!facts.paymentRecognized || !facts.paidAt));
 }
 
+/** R5: a cobrança lida ainda não está toda recebida. Sem a leitura do recebido (ausente), não decide. */
+const receiptMissing = (charge: Pick<RoutingCharge, "amountCents" | "distributedCents">): boolean =>
+  typeof charge.distributedCents === "number" && !(charge.distributedCents >= charge.amountCents);
+
+/** R5: por que a nota de consumo não pode sair por falta de recebimento. */
+export type ConsumptionReceiptReason =
+  /** a reserva não tem a cobrança de consumo desta conta (ou ela foi cancelada, ou está em outra reserva) */
+  | "receipt_charge_missing"
+  /** a cobrança existe, mas o recebimento distribuído a ela não cobre o valor */
+  | "receipt_pending"
+  /** a cobrança existe, mas o valor dela é diferente do valor da conta em que a nota se baseia */
+  | "receipt_amount_mismatch";
+export const RECEIPT_GATE_MESSAGES: Record<ConsumptionReceiptReason, string> = {
+  receipt_charge_missing: "Sem recebimento na reserva: o consumo desta conta ainda não foi lançado na reserva. "
+    + "A conta precisa estar paga e o recebimento lançado na reserva antes da nota.",
+  receipt_pending: RECEIPT_PENDING_MESSAGE,
+  receipt_amount_mismatch: "O valor do consumo lançado na reserva é diferente do valor da conta. "
+    + "A nota só sai quando os dois são iguais e o recebimento cobre o valor.",
+};
+/** O mínimo de uma cobrança da reserva para a trava do recebimento. */
+export type ReceiptGateCharge = { status: string; amountCents: number; distributedCents: number; reservationExternalId?: string | null };
+/**
+ * R5. A trava do recebimento: null = pode ter nota; senão, o motivo. baseCents é o valor da CONTA em que a nota se
+ * baseia, com a taxa de serviço (consumptionNoteBaseCents). Com reservationExternalId, a cobrança tem de estar nessa
+ * reserva. Cobrança ausente, cancelada ou de outra reserva = "receipt_charge_missing".
+ */
+export function consumptionReceiptGate(charge: ReceiptGateCharge | null | undefined,
+  expected: { baseCents: number; reservationExternalId?: string | null }): ConsumptionReceiptReason | null {
+  if (!charge || charge.status !== "active"
+    || (expected.reservationExternalId !== undefined && charge.reservationExternalId !== expected.reservationExternalId)) return "receipt_charge_missing";
+  if (!Number.isSafeInteger(expected.baseCents) || expected.baseCents < 1 || charge.amountCents !== expected.baseCents) return "receipt_amount_mismatch";
+  if (!Number.isSafeInteger(charge.distributedCents) || charge.distributedCents < charge.amountCents) return "receipt_pending";
+  return null;
+}
+/**
+ * Valor da conta por trás de uma nota de consumo, que é o valor da cobrança na reserva: com taxa "excluded" a taxa
+ * de 10% do bar fica fora da nota e é somada de volta (nota 70,00 + taxa 6,00 = cobrança 76,00); com "voutro" ela
+ * já está dentro da nota (nota 106,80 com taxa 8,80 = cobrança 106,80).
+ */
+export function consumptionNoteBaseCents(note: { amountCents: number; serviceFeeCents: number; serviceFeeMode: string }): number {
+  return note.amountCents + (note.serviceFeeMode === "voutro" ? 0 : Math.max(0, note.serviceFeeCents));
+}
+
 /** A situação de UMA cobrança de consumo ativa: tem nota de consumo (sempre), salvo o caso histórico da nota antiga. */
 export function routeConsumptionCharge(charge: RoutingCharge, context: ConsumptionRoutingContext): ConsumptionRouteDecision {
   const accountId = consumptionChargeAccountId(charge);
@@ -392,6 +449,8 @@ export function routeConsumptionCharge(charge: RoutingCharge, context: Consumpti
   const old = context.oldLodgingNote ?? oldLodgingNoteCoverage(context.lodgingInvoice, [charge], context);
   if (old.kind === "covers" && key && old.keys.includes(key)) return decide("lodging_note", "lodging_note_legacy", true);
   if (old.kind === "check") return decide("consumption_note", "lodging_note_check", true);
+  // R5: sem o recebimento completo na reserva, não há nota.
+  if (receiptMissing(charge)) return decide("consumption_note", "receipt_pending", true);
   // f) consumo lançado à mão: só tem nota com os produtos informados.
   if (!isImportedConsumption(charge)) {
     if (!itemizedConsumptionLines(charge.localItems, charge.amountCents)) return decide("consumption_note", "manual_without_items", true);
