@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { FinanceDialog } from "./finance-dialog";
 import { OtaBrand } from "./ota-brand";
@@ -8,6 +8,7 @@ import { batchDisplayTitle, batchDueState } from "@/gestao/lib/finance/ota-batch
 import type { FinancialAccountChoice } from "@/gestao/lib/finance/financial-accounts";
 import styles from "./ota-batches.module.css";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import { BATCH_SORTS, BATCH_TABS, DEFAULT_FILTERS, DUE_FILTERS, batchMatches, batchNetKnown, commissionPending as hasPendingCommission, sortBatches, summarizeBatches, tabCounts, type BatchFilters } from "@/gestao/lib/finance/ota-batch-filters";
 
 type Option = { reference: string; label: string; amountCents: number; commissionCents: number | null; channel: OtaChannel; batchId: string | null };
 type Draft = { title: string; channel: OtaChannel; expectedDate: string; items: { reference: string; label: string; source: number; commission: string }[] };
@@ -24,8 +25,9 @@ const blank = (): Draft => ({ title: "", channel: "booking", expectedDate: "", i
 const actionNames = { save: "Composição salva", receive: "Baixa registrada", reverse: "Baixa desfeita", cancel: "Lote excluído" };
 type PaymentsReport = { text: string; items: { referencia: string; motivo: string }[]; gravacaoLigada: boolean | null };
 
-export function OtaBatchesManager({ initialStatus = "open", initialReference = "", accounts = [] }: { initialStatus?: string; initialReference?: string; accounts?: readonly FinancialAccountChoice[] }) {
-  const [status, setStatus] = useState(initialStatus), [page, setPage] = useState(1), [refresh, setRefresh] = useState(0);
+export function OtaBatchesManager({ initialStatus = "open", initialReference = "", initialTab = "all", accounts = [] }: { initialStatus?: string; initialReference?: string; initialTab?: BatchFilters["tab"]; accounts?: readonly FinancialAccountChoice[] }) {
+  const [status, setStatus] = useState(initialStatus), [refresh, setRefresh] = useState(0);
+  const [filters, setFilters] = useState<BatchFilters>({ ...DEFAULT_FILTERS, tab: initialTab });
   const [batches, setBatches] = useState<OtaBatch[]>([]), [count, setCount] = useState(0), [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null), [notice, setNotice] = useState("");
   const [selected, setSelected] = useState<OtaBatch | null>(null), [mode, setMode] = useState<BatchInput["action"] | "details" | null>(null);
@@ -33,6 +35,7 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
   const [reference, setReference] = useState(""), [reason, setReason] = useState(""), [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null), [dirty, setDirty] = useState(false);
   const [effectiveDate, setEffectiveDate] = useState(""), [account, setAccount] = useState("");
+  const [receiveCommissions, setReceiveCommissions] = useState<Record<string, string>>({});
   const [syncing, setSyncing] = useState(false), [syncNotice, setSyncNotice] = useState("");
   const [paymentsBusy, setPaymentsBusy] = useState(false), [paymentsReport, setPaymentsReport] = useState<PaymentsReport | null>(null);
   const [today, setToday] = useState(todayInFortaleza);
@@ -72,12 +75,22 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
   }
   useEffect(() => {
     const controller = new AbortController();
-    fetch(gestaoPath(`/api/lotes?page=${page}&status=${status}`), { signal: controller.signal, cache: "no-store" }).then(read)
+    // A API entrega 50 lotes por página; as abas e os filtros precisam da lista inteira da situação escolhida.
+    (async () => {
+      const all: OtaBatch[] = [];
+      let total = 0;
+      for (let page = 1; page <= 40; page++) {
+        const body = await fetch(gestaoPath(`/api/lotes?page=${page}&status=${status}`), { signal: controller.signal, cache: "no-store" }).then(read);
+        all.push(...body.batches); total = body.count;
+        if (!body.batches.length || all.length >= total) break;
+      }
+      return { batches: all, count: total };
+    })()
       .then(body => { setBatches(body.batches); setCount(body.count); setError(null); })
       .catch(caught => { if (!controller.signal.aborted) setError(caught.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [page, status, refresh]);
+  }, [status, refresh]);
   function close() { if (!busy && (!dirty || window.confirm("Descartar as alterações deste lote?"))) { modalSequence.current++; setMode(null); setSelected(null); } }
   async function open(next: NonNullable<typeof mode>, batch: OtaBatch | null = null, suggestedReference = "") {
     const sequence = ++modalSequence.current;
@@ -103,7 +116,7 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
       } catch (caught) { if (sequence === modalSequence.current) setModalError(caught instanceof Error ? caught.message : "Reservas indisponíveis."); }
       finally { if (sequence === modalSequence.current) setOptionsLoading(false); }
     }
-    if (next === "receive") { setEffectiveDate(""); setAccount(""); }
+    if (next === "receive") { setEffectiveDate(""); setAccount(""); setReceiveCommissions(Object.fromEntries((batch?.items ?? []).filter(i => i.commission_confirmed === false).map(i => [i.reference, ""]))); }
   }
   const preview = draft.items.map(i => { try { const a = batchAmounts(i.source, cents(i.commission), draft.channel); return { gross_cents: a.grossCents, commission_cents: cents(i.commission), net_cents: a.netCents }; } catch { return null; } });
   const totals = batchTotals(preview.filter(i => i !== null));
@@ -115,11 +128,18 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
     if (!choice) return;
     setDraft({ ...draft, items: [...draft.items, { reference: choice.reference, label: choice.label, source: choice.amountCents, commission: choice.commissionCents === null ? "" : (choice.commissionCents / 100).toFixed(2) }] }); setReference(""); setDirty(true);
   }
+  const pendingReceive = mode === "receive" ? (selected?.items ?? []).filter(i => i.commission_confirmed === false) : [];
+  const receiveCommissionsInvalid = pendingReceive.some(i => { const value = cents(receiveCommissions[i.reference] ?? ""); return !Number.isSafeInteger(value) || value < 0; });
+  const visible = useMemo(() => sortBatches(batches.filter(batch => batchMatches(batch, filters, today)), filters.sort), [batches, filters, today]);
+  const counts = useMemo(() => tabCounts(batches, filters, today), [batches, filters, today]);
+  const summary = useMemo(() => summarizeBatches(visible, today), [visible, today]);
+  const filtering = filters.query.trim() !== "" || filters.due !== "all" || filters.from !== "" || filters.to !== "";
+  const setFilter = <K extends keyof BatchFilters>(key: K, value: BatchFilters[K]) => setFilters(current => ({ ...current, [key]: value }));
   async function submit(event: React.FormEvent) {
     event.preventDefault(); if (busy || !mode || mode === "details") return;
     const payload = { id: selected?.id ?? null, expectedVersion: selected?.version ?? 0, action: mode,
       title: draft.title, channel: draft.channel, expectedDate: draft.expectedDate || null,
-      items: draft.items.map(i => ({ reference: i.reference, commissionCents: cents(i.commission), sourceCents: i.source,
+      items: draft.items.map(i => ({ reference: i.reference, commissionCents: cents(i.commission.trim() || (mode === "receive" ? receiveCommissions[i.reference] ?? "" : "")), sourceCents: i.source,
         commissionConfirmed: true })),
       reason: reason || (mode === "save" ? "Organização manual do lote" : "Recebimento do repasse OTA"),
       receiptId: null, effectiveDate, account };
@@ -127,15 +147,44 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
     if (retry.current?.signature !== signature) retry.current = { signature, requestId: crypto.randomUUID() };
     setBusy(true); setModalError(null);
     try {
-      await fetch(gestaoPath("/api/lotes"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, requestId: retry.current.requestId }) }).then(read);
-      setNotice(actionNames[mode]); setStatus(mode === "receive" ? "received" : mode === "cancel" ? "cancelled" : "open"); setPage(1); setMode(null); setDirty(false); reload();
+      // Expedia com comissão a conferir: o líquido já vem da Stays. Antes da baixa, grava a comissão informada
+      // aqui (só recompõe o bruto) e só então registra o recebimento, na versão seguinte do lote.
+      let expectedVersion = payload.expectedVersion;
+      if (mode === "receive" && selected && pendingReceive.length) {
+        const save = { id: selected.id, expectedVersion, action: "save" as const, title: batchDisplayTitle(selected.title, selected.automation_key), channel: selected.channel,
+          expectedDate: selected.expected_date, items: selected.items.map(i => ({ reference: i.reference, sourceCents: i.source_cents, commissionConfirmed: true,
+            commissionCents: i.commission_confirmed === false ? cents(receiveCommissions[i.reference] ?? "") : i.commission_cents })),
+          reason: "Comissão confirmada na baixa do lote", receiptId: null, effectiveDate: "", account: "", requestId: crypto.randomUUID() };
+        await fetch(gestaoPath("/api/lotes"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(save) }).then(read);
+        expectedVersion += 1;
+        setSelected({ ...selected, version: expectedVersion, items: selected.items.map(i => ({ ...i, commission_confirmed: true })) });
+        retry.current = null;
+      }
+      const requestId = retry.current?.requestId ?? crypto.randomUUID();
+      await fetch(gestaoPath("/api/lotes"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, expectedVersion, requestId }) }).then(read);
+      setNotice(actionNames[mode]); setStatus(mode === "receive" ? "received" : mode === "cancel" ? "cancelled" : "open"); setMode(null); setDirty(false); reload();
     } catch (caught) { setModalError(caught instanceof Error ? caught.message : "Não foi possível concluir."); }
     finally { setBusy(false); }
   }
   return <section className={styles.page}>
     <header className={styles.heading}><div><p>Hospedagem · repasses por canal</p><h1>Lotes</h1><span>Cada lote reúne hospedagens de uma OTA. Confira a comissão e registre o repasse líquido quando chegar à conta.</span></div><button className={styles.primary} onClick={() => open("save")}>Novo lote</button></header>
     {initialReference ? <div className={styles.reservationPrompt}><div><b>Reserva {initialReference}</b><span>Somente a hospedagem entra no lote. Extras e consumo são recebidos diretamente pela pousada.</span></div><button type="button" className={styles.primary} onClick={() => open("save", null, initialReference)}>Criar lote com esta reserva</button><small>Se já houver um lote aberto da mesma OTA, use “Editar lote · adicionar reserva” abaixo.</small></div> : null}
-    <div className={styles.toolbar}><nav aria-label="Situação dos lotes">{[["open", "A receber"], ["received", "Recebidos"], ["cancelled", "Excluídos"]].map(([key, label]) => <button key={key} aria-pressed={status === key} onClick={() => { if (key === status && page === 1) reload(); else { setStatus(key); setPage(1); setLoading(true); } }}>{label}</button>)}</nav><div className={styles.actions}><button onClick={() => void sync()} disabled={syncing}>{syncing ? "Conferindo reservas…" : "Conferir novos lotes"}</button><button onClick={() => void checkPayments()} disabled={paymentsBusy}>{paymentsBusy ? "Conferindo pagamentos… (pode levar alguns minutos)" : "Conferir pagamentos da Stays"}</button></div></div>
+    <div className={styles.toolbar}><nav aria-label="Situação dos lotes">{[["open", "A receber"], ["received", "Recebidos"], ["cancelled", "Excluídos"]].map(([key, label]) => <button key={key} aria-pressed={status === key} onClick={() => { if (key === status) reload(); else { setStatus(key); setLoading(true); } }}>{label}</button>)}</nav><div className={styles.actions}><button onClick={() => void sync()} disabled={syncing}>{syncing ? "Conferindo reservas…" : "Conferir novos lotes"}</button><button onClick={() => void checkPayments()} disabled={paymentsBusy}>{paymentsBusy ? "Conferindo pagamentos… (pode levar alguns minutos)" : "Conferir pagamentos da Stays"}</button></div></div>
+    <div className={styles.otaTabs} role="tablist" aria-label="Lotes por OTA">{BATCH_TABS.map(tab => <button key={tab.key} type="button" role="tab" aria-selected={filters.tab === tab.key} data-channel={tab.key} onClick={() => setFilter("tab", tab.key)}><span>{tab.label}</span><small>{loading ? "…" : counts[tab.key]}</small></button>)}</div>
+    <div className={styles.filters}>
+      <label className={styles.search}><span>Buscar</span><input type="search" value={filters.query} onChange={e => setFilter("query", e.target.value)} placeholder="Nome do lote, reserva, suíte ou entrada"/></label>
+      <label><span>Situação do prazo</span><select value={filters.due} onChange={e => setFilter("due", e.target.value as BatchFilters["due"])}>{DUE_FILTERS.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}</select></label>
+      <label><span>Vencimento de</span><input type="date" value={filters.from} max={filters.to || undefined} onChange={e => setFilter("from", e.target.value)}/></label>
+      <label><span>até</span><input type="date" value={filters.to} min={filters.from || undefined} onChange={e => setFilter("to", e.target.value)}/></label>
+      <label><span>Ordenar por</span><select value={filters.sort} onChange={e => setFilter("sort", e.target.value as BatchFilters["sort"])}>{BATCH_SORTS.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}</select></label>
+      {filtering ? <button type="button" className={styles.clearFilters} onClick={() => setFilters(current => ({ ...DEFAULT_FILTERS, tab: current.tab, sort: current.sort }))}>Limpar filtros</button> : null}
+    </div>
+    {!loading && !error ? <dl className={styles.summary}>
+      <div><dt>Lotes</dt><dd>{summary.count}</dd></div>
+      <div><dt>{status === "received" ? "Líquido recebido" : status === "cancelled" ? "Líquido dos excluídos" : "Líquido a receber"}</dt><dd>{money(summary.netCents)}</dd></div>
+      {status === "open" ? <div data-tone={summary.overdue ? "alert" : undefined}><dt>Atrasados</dt><dd>{summary.overdue}{summary.overdue ? <small>{money(summary.overdueCents)}</small> : null}</dd></div> : null}
+      {status === "open" ? <div data-tone={summary.commissionPending ? "warn" : undefined}><dt>Comissão a conferir</dt><dd>{summary.commissionPending}</dd></div> : null}
+    </dl> : null}
     {syncNotice ? <p role="status" className={styles.syncNotice}>{syncNotice}</p> : null}
     {paymentsReport ? <div role="status" className={styles.notice}>
       <p>{paymentsReport.text}</p>
@@ -144,12 +193,12 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
       {paymentsReport.items.length ? <><p><b>Para conferir: {paymentsReport.items.length}</b></p><ul className={styles.history}>{paymentsReport.items.slice(0, 300).map((item, index) => <li key={index}><b>{item.referencia}</b><span>{item.motivo}</span></li>)}</ul></> : null}
     </div> : null}
     {notice ? <p role="status" className={styles.notice}>{notice}</p> : null}
-    {loading ? <p role="status" className={styles.empty}>Carregando lotes…</p> : error ? <p role="alert" className={styles.empty}>{error}</p> : !batches.length ? <div className={styles.empty}><h2>{status === "open" ? "Nenhum lote a receber" : "Nenhum lote nesta situação"}</h2><p>{status === "open" ? "As reservas elegíveis serão agrupadas automaticamente. Você também pode criar um lote manual." : "Os lotes aparecerão aqui após a operação."}</p>{status === "open" ? <button type="button" className={styles.primary} onClick={() => open("save")}>Criar primeiro lote</button> : null}</div> : <div className={styles.list}>{batches.map(batch => { const sum = batchTotals(batch.items); const commissionPending = batch.items.some(i => i.commission_confirmed === false); const dueState = batchDueState(batch.status, batch.expected_date, today); return <article className={styles.card} data-channel={batch.channel} data-overdue={dueState === "overdue"} key={batch.id}>
-      <header className={styles.cardHeader}><div className={styles.cardIdentity}><div className={styles.cardTopline}><OtaBrand channel={batch.channel}/><span className={styles.batchStatus} data-status={dueState === "overdue" ? "overdue" : batch.status}>{dueState === "overdue" ? "Atrasado" : batch.status === "received" ? "Recebido" : batch.status === "cancelled" ? "Excluído" : "A receber"}</span></div><h2>{batchDisplayTitle(batch.title, batch.automation_key)}</h2><div className={styles.dueLine}><span>{batch.status === "received" ? "Venceu em" : "Vencimento"}</span>{batch.expected_date ? <time dateTime={batch.expected_date}>{date(batch.expected_date)}</time> : <strong>A definir</strong>}{dueState === "today" ? <b>Vence hoje</b> : null}{dueState === "overdue" ? <b>Prazo vencido</b> : null}</div><p className={styles.cardMeta}><span>{batch.items.length} {batch.items.length === 1 ? "reserva" : "reservas"}</span>{batch.status === "received" ? <span>Recebido em {date(batch.receipt?.effective_date ?? null)}</span> : null}{batch.automation_key ? <span>Agrupamento automático</span> : null}{batch.status === "received" && batch.receipt_id && batch.receipt ? <Link href={gestaoPath(`/financeiro/transacoes?receiptId=${batch.receipt_id}`)}>Entrada {batch.receipt.receipt_code}</Link> : null}</p>{commissionPending ? <p className={styles.pendingCommission}>Comissão a conferir · edite o lote antes de registrar o recebimento.</p> : null}</div></header>
+    {loading ? <p role="status" className={styles.empty}>Carregando lotes…</p> : error ? <p role="alert" className={styles.empty}>{error}</p> : !batches.length ? <div className={styles.empty}><h2>{status === "open" ? "Nenhum lote a receber" : "Nenhum lote nesta situação"}</h2><p>{status === "open" ? "As reservas elegíveis serão agrupadas automaticamente. Você também pode criar um lote manual." : "Os lotes aparecerão aqui após a operação."}</p>{status === "open" ? <button type="button" className={styles.primary} onClick={() => open("save")}>Criar primeiro lote</button> : null}</div> : !visible.length ? <div className={styles.empty}><h2>Nenhum lote encontrado</h2><p>Nenhum lote {filters.tab === "all" ? "" : `da ${otaChannels[filters.tab]} `}corresponde aos filtros escolhidos.</p>{filtering ? <button type="button" onClick={() => setFilters(current => ({ ...DEFAULT_FILTERS, tab: current.tab, sort: current.sort }))}>Limpar filtros</button> : null}</div> : <div className={styles.list}>{visible.map(batch => { const sum = batchTotals(batch.items); const commissionPending = hasPendingCommission(batch); const canReceive = batch.items.length > 0 && batchNetKnown(batch); const dueState = batchDueState(batch.status, batch.expected_date, today); return <article className={styles.card} data-channel={batch.channel} data-overdue={dueState === "overdue"} key={batch.id}>
+      <header className={styles.cardHeader}><div className={styles.cardIdentity}><div className={styles.cardTopline}><OtaBrand channel={batch.channel}/><span className={styles.batchStatus} data-status={dueState === "overdue" ? "overdue" : batch.status}>{dueState === "overdue" ? "Atrasado" : batch.status === "received" ? "Recebido" : batch.status === "cancelled" ? "Excluído" : "A receber"}</span></div><h2>{batchDisplayTitle(batch.title, batch.automation_key)}</h2><div className={styles.dueLine}><span>{batch.status === "received" ? "Venceu em" : "Vencimento"}</span>{batch.expected_date ? <time dateTime={batch.expected_date}>{date(batch.expected_date)}</time> : <strong>A definir</strong>}{dueState === "today" ? <b>Vence hoje</b> : null}{dueState === "overdue" ? <b>Prazo vencido</b> : null}</div><p className={styles.cardMeta}><span>{batch.items.length} {batch.items.length === 1 ? "reserva" : "reservas"}</span>{batch.status === "received" ? <span>Recebido em {date(batch.receipt?.effective_date ?? null)}</span> : null}{batch.automation_key ? <span>Agrupamento automático</span> : null}{batch.status === "received" && batch.receipt_id && batch.receipt ? <Link href={gestaoPath(`/financeiro/transacoes?receiptId=${batch.receipt_id}`)}>Entrada {batch.receipt.receipt_code}</Link> : null}</p>{commissionPending ? <p className={styles.pendingCommission}>{batch.channel === "expedia" ? "Comissão a conferir · o líquido já vem da Stays, então o recebimento pode ser registrado. A comissão serve só para recompor o bruto." : "Comissão a conferir · edite o lote antes de registrar o recebimento."}</p> : null}</div></header>
       <dl className={styles.cardTotals}><div><dt>Hospedagem bruta</dt><dd>{commissionPending && batch.channel === "expedia" ? "A conferir" : money(sum.gross)}</dd></div><div><dt>Comissão da OTA</dt><dd>{commissionPending ? "A conferir" : `− ${money(sum.commission)}`}</dd></div><div className={styles.cardNet}><dt>{batch.status === "received" ? "Líquido recebido" : "Líquido do repasse"}</dt><dd>{commissionPending && batch.channel !== "expedia" ? "A conferir" : money(sum.net)}</dd></div></dl>
-      <div className={styles.actions}><button onClick={() => open("details", batch)}>Ver reservas e histórico</button>{batch.status === "open" ? <><button onClick={() => open("save", batch, initialReference || undefined)}>Editar lote{initialReference ? " · adicionar reserva" : ""}</button><button className={styles.primary} disabled={!batch.items.length || commissionPending} title={commissionPending ? "Confirme todas as comissões antes da baixa" : undefined} onClick={() => open("receive", batch)}>Registrar recebimento</button></> : batch.status === "received" ? <button onClick={() => open("reverse", batch)}>Desfazer baixa</button> : null}</div>
+      <div className={styles.actions}><button onClick={() => open("details", batch)}>Ver reservas e histórico</button>{batch.status === "open" ? <><button onClick={() => open("save", batch, initialReference || undefined)}>Editar lote{initialReference ? " · adicionar reserva" : ""}</button><button className={styles.primary} disabled={!canReceive} title={!canReceive && commissionPending ? "Confirme todas as comissões antes da baixa" : undefined} onClick={() => open("receive", batch)}>Registrar recebimento</button></> : batch.status === "received" ? <button onClick={() => open("reverse", batch)}>Desfazer baixa</button> : null}</div>
     </article>; })}</div>}
-    <div className={styles.pagination}><span>{count} lotes · página {page} de {Math.max(1, Math.ceil(count / 50))}</span><button disabled={page <= 1 || loading} onClick={() => { setPage(p => p - 1); setLoading(true); }}>Anterior</button><button disabled={page * 50 >= count || loading} onClick={() => { setPage(p => p + 1); setLoading(true); }}>Próxima</button></div>
+    {!loading && !error && batches.length ? <p className={styles.pagination}>{visible.length === count ? `${count} ${count === 1 ? "lote" : "lotes"}` : `Mostrando ${visible.length} de ${count} lotes`}</p> : null}
     {mode ? <FinanceDialog title={mode === "save" ? selected ? "Editar lote" : "Novo lote" : mode === "receive" ? "Registrar recebimento do lote" : mode === "reverse" ? "Desfazer baixa" : mode === "cancel" ? "Excluir lote" : selected ? batchDisplayTitle(selected.title, selected.automation_key) : "Lote"} busy={busy} onClose={close}>
       <form onSubmit={submit} className={styles.editor}><fieldset disabled={busy}>
         {mode === "save" ? <>
@@ -166,6 +215,7 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
         </> : mode === "receive" ? <>
           <div className={styles.equation}><span>{selected?.items.length} reservas</span><span>Líquido a receber <b>{money(savedTotals.net)}</b></span></div>
           <p className={styles.hint}>Uma entrada em Transações, pelo líquido do lote. Ao confirmar, o sistema atribui automaticamente cada parcela à hospedagem da reserva correspondente. A comissão já está descontada; extras e consumo ficam fora deste repasse.</p>
+          {pendingReceive.length ? <div className={styles.allocationPreview}><h4>Comissão da Expedia a confirmar</h4><p className={styles.hint}>O líquido já veio da Stays e não muda. Informe a comissão de cada reserva (zero, se não souber ou não houver) só para registrar o bruto; ela fica gravada no histórico do lote antes da baixa.</p>{pendingReceive.map(item => <label key={item.charge_id} className={styles.commissionField}><span>{item.reference} · {item.listing}</span><input required type="number" inputMode="decimal" min="0" step="0.01" aria-label={`Comissão de ${item.reference}`} value={receiveCommissions[item.reference] ?? ""} onChange={e => { setReceiveCommissions(current => ({ ...current, [item.reference]: e.target.value })); setDirty(true); }}/></label>)}</div> : null}
           <div className={styles.allocationPreview}><h4>Distribuição automática</h4>{selected?.items.map(item => <div key={item.charge_id}><span>{item.reference} · {item.listing}</span><strong>{money(item.net_cents)}</strong></div>)}</div>
           <p className={styles.notice}>Ao confirmar, será criada uma única entrada financeira por este lote, no valor líquido calculado acima. Não registre o mesmo depósito separadamente.</p><div className={styles.fields}><label>Data efetiva do recebimento<input required type="date" value={effectiveDate} onChange={e => { setEffectiveDate(e.target.value); setDirty(true); }}/></label><label>Conta financeira<select required value={account} onChange={e => { setAccount(e.target.value); setDirty(true); }}><option value="">Selecione uma conta</option>{accounts.filter(row => row.active && row.kind === "bank" && (!effectiveDate || effectiveDate >= row.openingDate)).map(row => <option key={row.id} value={row.name}>{row.name}</option>)}</select></label></div>{!accounts.some(row => row.active && row.kind === "bank") ? <p className={styles.hint}>Cadastre uma <Link href={gestaoPath("/financeiro/contas")}>conta bancária</Link> antes de baixar o lote.</p> : null}
           <p className={styles.hint}>Valores diferentes não serão ajustados automaticamente. Revise a comissão ou o recebimento antes da baixa.</p>
@@ -173,7 +223,7 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
       </fieldset><footer className={styles.modalFooter}><div aria-live="polite">{modalError ? <p role="alert">{modalError}</p> : invalid && mode === "save" ? <p>Informe uma comissão válida para cada reserva.</p> : <small>Totais calculados pelas reservas. Operações com histórico.</small>}</div><div className={styles.actions}>
         {selected?.status === "open" && ["save", "details"].includes(mode) ? <button type="button" className={styles.danger} disabled={busy} onClick={() => { if (!dirty || window.confirm("Descartar alterações e excluir o lote salvo?")) { setMode("cancel"); setDirty(false); setModalError(null); } }}>Excluir lote</button> : null}
         <button type="button" disabled={busy} onClick={close}>{mode === "details" ? "Fechar" : "Voltar"}</button>
-        {mode !== "details" ? <button className={styles.primary} type="submit" disabled={busy || (mode === "save" && (invalid || optionsLoading || draft.items.length === 0)) || (mode === "receive" && (!effectiveDate || !account))}>{busy ? "Salvando…" : mode === "save" ? "Salvar lote" : mode === "receive" ? "Confirmar recebimento" : mode === "reverse" ? "Desfazer baixa" : "Excluir lote"}</button> : null}
+        {mode !== "details" ? <button className={styles.primary} type="submit" disabled={busy || (mode === "save" && (invalid || optionsLoading || draft.items.length === 0)) || (mode === "receive" && (!effectiveDate || !account || receiveCommissionsInvalid))}>{busy ? "Salvando…" : mode === "save" ? "Salvar lote" : mode === "receive" ? "Confirmar recebimento" : mode === "reverse" ? "Desfazer baixa" : "Excluir lote"}</button> : null}
       </div></footer></form>
     </FinanceDialog> : null}
   </section>;

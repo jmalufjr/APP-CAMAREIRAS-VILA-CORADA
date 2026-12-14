@@ -10,6 +10,9 @@ describe("Lotes operacionais", () => {
     expect(html).toContain("Novo lote");
     expect(html).toContain("Carregando lotes");
     expect(html).toContain("Recebidos");
+    expect(html).toContain("Lotes por OTA");
+    expect(html).toContain("Expedia");
+    expect(html).toContain("Buscar");
     expect(html).not.toContain("Em breve");
     expect(html).not.toContain("R$");
   });
