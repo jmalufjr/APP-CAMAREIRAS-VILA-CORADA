@@ -207,6 +207,8 @@ export type LodgingNotePanel = {
   waiver?: LodgingWaiverView | null;
   /** O servidor aceitaria marcar a cortesia agora (nota de R$ 0,00, sem nota viva). Ausente = false. */
   canWaive?: boolean;
+  /** false = nota emitida fora do sistema ainda sem o arquivo (não ligada à nota do portal nacional). */
+  filesAvailable?: boolean;
 };
 /** O titular da reserva como a Stays tem cadastrado (ver ReservationNotesPanelData.guest). */
 export type ReservationGuest = {
@@ -468,6 +470,7 @@ function lodging(raw: unknown): LodgingNotePanel {
     configured: typeof source.configured === "boolean" ? source.configured : null,
     xmlHref: safeAreaHref(source.xmlHref), manageHref: safeAreaHref(source.manageHref), blocks: noteBlocks,
     waiver: parseLodgingWaiver(source.waiver), canWaive: source.canWaive === true,
+    ...(source.filesAvailable === false ? { filesAvailable: false } : {}),
   };
 }
 
@@ -802,7 +805,7 @@ export function lodgingActions(lodging: LodgingNotePanel, canWrite: boolean, blo
     // Cortesia 100% marcada: a nota não sai (o servidor também recusa) até alguém desfazer a cortesia.
     issue: canWrite && !blocked && open && !lodging.waiver && isOpenNoteState(lodging.state) && typeof lodging.amountCents === "number" && lodging.amountCents > 0,
     query: canWrite && lodging.state === "processing",
-    files: !!lodging.invoiceId && (lodging.status === "issued" || lodging.status === "cancelled"),
+    files: !!lodging.invoiceId && (lodging.status === "issued" || lodging.status === "cancelled") && lodging.filesAvailable !== false,
     // A nota de hospedagem é cancelada no portal nacional; aqui só se confere se o cancelamento já consta.
     cancel: canWrite && lodging.status === "issued",
   };

@@ -1,6 +1,7 @@
 import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { accountHintMatches, parseBankStatement } from "./bank-statement-import";
+import { INTERNAL_CREDIT_PREFIXES, bankSituation, type BankFilter } from "./bank-entry-situation";
 
 export type BankEntry = {
   id: string; postedOn: string; amountCents: number; description: string;
@@ -30,7 +31,7 @@ export async function listBankAccounts(): Promise<BankAccountChoice[]> {
   if (error) throw new Error("BANK_UNAVAILABLE");
   return (data ?? []).map(row => ({ id: row.id, name: row.name, bankName: row.bank_name, active: row.active }));
 }
-export async function listBankEntries(input: { accountId: string; page: number; status: "all" | "pending" | "matched" }) {
+export async function listBankEntries(input: { accountId: string; page: number; status: BankFilter; month?: string | null }) {
   const { db, property } = await scope();
   const account = await db.from("financial_accounts").select("id").eq("property_id", property).eq("kind", "bank").eq("id", input.accountId).maybeSingle();
   if (account.error || !account.data) throw new Error("BANK_ACCOUNT_UNAVAILABLE");
@@ -38,7 +39,17 @@ export async function listBankEntries(input: { accountId: string; page: number; 
     .select("id,posted_on,amount_cents,description,document_number,bank_type,matched_at", { count: "exact" })
     .eq("property_id", property).eq("account_id", input.accountId);
   if (input.status === "matched") query = query.not("matched_at", "is", null);
-  if (input.status === "pending") query = query.is("matched_at", null);
+  if (input.status === "debits") query = query.is("matched_at", null).lt("amount_cents", 0);
+  if (input.status === "credits") {
+    query = query.is("matched_at", null).gt("amount_cents", 0);
+    for (const prefix of INTERNAL_CREDIT_PREFIXES) query = query.not("description", "like", `${prefix}%`);
+  }
+  if (input.status === "internal") query = query.is("matched_at", null).gt("amount_cents", 0)
+    .or(INTERNAL_CREDIT_PREFIXES.map(prefix => `description.like.${prefix.replace(/[,()]/g, "")}*`).join(","));
+  if (input.month) {
+    const range = monthRange(input.month);
+    query = query.gte("posted_on", range.from).lte("posted_on", range.to);
+  }
   const page = Math.max(1, Math.min(100_000, input.page));
   const { data, error, count } = await query.order("posted_on", { ascending: false }).order("id", { ascending: false })
     .range((page - 1) * 50, page * 50 - 1);
@@ -66,7 +77,7 @@ export async function listBankEntries(input: { accountId: string; page: number; 
   }));
   return { entries, count: count ?? 0, page };
 }
-export async function listReceiptCandidates(input: { accountId: string; page: number; search: string; postedOn: string | null; nearby: boolean }) {
+export async function listReceiptCandidates(input: { accountId: string; page: number; search: string; postedOn: string | null; nearby: boolean; unmatchedOnly?: boolean }) {
   const { db, property } = await scope();
   const account = await db.from("financial_accounts").select("id").eq("property_id", property)
     .eq("kind", "bank").eq("id", input.accountId).maybeSingle();
@@ -84,6 +95,7 @@ export async function listReceiptCandidates(input: { accountId: string; page: nu
   const search = input.search.trim().replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/\s+/g, " ").slice(0, 80).trim();
   if (search) query = query.or(`receipt_code.ilike.%${search}%,description.ilike.%${search}%`);
   const page = Math.max(1, Math.min(100_000, input.page));
+  if (input.unmatchedOnly) return unmatchedReceiptCandidates(db, property, input.accountId, query, page);
   const { data, error, count } = await query.order("effective_date", { ascending: false }).order("id", { ascending: false })
     .range((page - 1) * 50, page * 50 - 1);
   if (error) throw new Error("BANK_UNAVAILABLE");
@@ -169,4 +181,86 @@ export async function changeBankMatch(accountId: string, entryId: string, receip
     const codes = ["BANK_MATCH_AMOUNT_MISMATCH", "BANK_RECEIPT_UNAVAILABLE", "BANK_ENTRY_UNAVAILABLE", "BANK_RECEIPT_CHANGED", "BANK_ACCOUNT_UNAVAILABLE"];
     throw new Error(codes.find(code => error.message.includes(code)) ?? "BANK_MATCH_FAILED");
   }
+}
+
+/** "AAAA-MM" -> primeiro e último dia do mês. */
+function monthRange(month: string): { from: string; to: string } {
+  const match = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!match || Number(match[2]) < 1 || Number(match[2]) > 12) throw new Error("BANK_DATE_INVALID");
+  const last = new Date(Date.UTC(Number(match[1]), Number(match[2]), 0)).getUTCDate();
+  return { from: `${month}-01`, to: `${month}-${String(last).padStart(2, "0")}` };
+}
+
+export type BankSummaryLine = { count: number; cents: number };
+export type BankSummary = {
+  matched: BankSummaryLine; credit: BankSummaryLine; internal: BankSummaryLine; debit: BankSummaryLine;
+  /** Entradas do sistema nesta conta (não canceladas) sem nenhum crédito do extrato ligado. */
+  receiptsWithoutBank: BankSummaryLine;
+  months: string[];
+};
+/** Totais por situação, para o topo da tela. month = só aquele mês (AAAA-MM); sem month = tudo. */
+export async function bankSummary(input: { accountId: string; month?: string | null }): Promise<BankSummary> {
+  const { db, property } = await scope();
+  const account = await db.from("financial_accounts").select("id").eq("property_id", property).eq("kind", "bank").eq("id", input.accountId).maybeSingle();
+  if (account.error || !account.data) throw new Error("BANK_ACCOUNT_UNAVAILABLE");
+  const range = input.month ? monthRange(input.month) : null;
+  const empty = (): BankSummaryLine => ({ count: 0, cents: 0 });
+  const summary: BankSummary = { matched: empty(), credit: empty(), internal: empty(), debit: empty(), receiptsWithoutBank: empty(), months: [] };
+  const months = new Set<string>();
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await db.from("bank_statement_entries").select("posted_on,amount_cents,description,matched_at")
+      .eq("property_id", property).eq("account_id", input.accountId).order("id").range(offset, offset + 999);
+    if (error) throw new Error("BANK_UNAVAILABLE");
+    for (const row of data ?? []) {
+      months.add(String(row.posted_on).slice(0, 7));
+      if (range && (row.posted_on < range.from || row.posted_on > range.to)) continue;
+      const amountCents = Number(row.amount_cents);
+      const line = summary[bankSituation({ amountCents, description: row.description ?? "", matchedAt: row.matched_at })];
+      line.count += 1; line.cents += amountCents;
+    }
+    if ((data ?? []).length < 1000) break;
+  }
+  const matchedReceipts = new Set<string>();
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await db.from("bank_statement_matches").select("receipt_id")
+      .eq("property_id", property).eq("account_id", input.accountId).is("revoked_at", null).order("id").range(offset, offset + 999);
+    if (error) throw new Error("BANK_UNAVAILABLE");
+    for (const row of data ?? []) matchedReceipts.add(row.receipt_id);
+    if ((data ?? []).length < 1000) break;
+  }
+  for (let offset = 0; ; offset += 1000) {
+    let query = db.from("financial_receipts").select("id,amount_cents,effective_date")
+      .eq("property_id", property).eq("account_id", input.accountId).neq("status", "cancelled");
+    if (range) query = query.gte("effective_date", range.from).lte("effective_date", range.to);
+    const { data, error } = await query.order("id").range(offset, offset + 999);
+    if (error) throw new Error("BANK_UNAVAILABLE");
+    for (const row of data ?? []) if (!matchedReceipts.has(row.id)) {
+      summary.receiptsWithoutBank.count += 1; summary.receiptsWithoutBank.cents += Number(row.amount_cents);
+    }
+    if ((data ?? []).length < 1000) break;
+  }
+  summary.months = [...months].sort().reverse();
+  return summary;
+}
+
+type ReceiptRow = { id: string; receipt_code: string; effective_date: string; amount_cents: number | string; description: string | null; status: string };
+/** Só as entradas sem crédito do extrato ligado: lê todas as do filtro e pagina aqui (a conta tem poucos milhares). */
+async function unmatchedReceiptCandidates(db: ReturnType<typeof client>, property: string, accountId: string,
+  query: { order: (...args: never[]) => unknown }, page: number) {
+  const matched = new Set<string>();
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await db.from("bank_statement_matches").select("receipt_id")
+      .eq("property_id", property).eq("account_id", accountId).is("revoked_at", null).order("id").range(offset, offset + 999);
+    if (error) throw new Error("BANK_UNAVAILABLE");
+    for (const row of data ?? []) matched.add(row.receipt_id);
+    if ((data ?? []).length < 1000) break;
+  }
+  const ordered = query as unknown as { order: (column: string, options: { ascending: boolean }) => typeof ordered;
+    range: (from: number, to: number) => PromiseLike<{ data: ReceiptRow[] | null; error: unknown }> };
+  const { data, error } = await ordered.order("effective_date", { ascending: false }).order("id", { ascending: false }).range(0, 4999);
+  if (error) throw new Error("BANK_UNAVAILABLE");
+  const open = (data ?? []).filter(row => !matched.has(row.id));
+  const candidates: ReceiptCandidate[] = open.slice((page - 1) * 50, page * 50).map(row => ({ id: row.id, code: row.receipt_code,
+    date: row.effective_date, amountCents: Number(row.amount_cents), description: row.description ?? "Entrada financeira", status: row.status, matched: false }));
+  return { candidates, count: open.length, page };
 }

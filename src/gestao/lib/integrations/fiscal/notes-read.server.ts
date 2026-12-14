@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { listUnpaidConsumptionBills } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
 import { readConsumptionBillFacts } from "./consumption-bill-facts.server";
 import {
+  EXTERNAL_LODGING_NOTE_NUMBER,
   chargeProductLines, consumptionAccountState, consumptionNoteKey, consumptionReasonSentence, isImportedConsumption, lodgingNoteExpectedCents,
   lodgingNoteMayCarryConsumption, nfceMode, nfceProductionActive, nfceStartDate, oldLodgingNoteCoverage, type RoutingBillFacts, type RoutingCharge,
 } from "./consumption-note-routing";
@@ -10,6 +11,7 @@ import { lodgingInvoiceDiffers, type InvoiceSummary } from "./invoice";
 import { listInvoices } from "./invoice.server";
 import { applyLodgingWaiver } from "./lodging-waiver";
 import { listLodgingWaivers, type LodgingWaiverStore } from "./lodging-waiver.server";
+import { listExternalNoteLinks } from "./external-notes.server";
 import { decryptAdnOriginal } from "./adn-payload.server";
 import { nfceIssuanceEnvironment } from "./nfce-config.server";
 import { nfceConsumerView, type NfceConsumerView } from "./nfce-consumer";
@@ -243,6 +245,9 @@ export async function listReservationNotes(externalIds: readonly string[], optio
     options.waivers ?? listLodgingWaivers(ids).catch(() => ({ available: false, waivers: new Map() }) as LodgingWaiverStore),
   ]);
   const serviceLinks = consumption.available ? await serviceCheckLinks(consumption) : null;
+  // Nota emitida fora do sistema: o número verdadeiro vem da nota do portal nacional ligada a ela (migration 13).
+  const externalNoteIds = [...invoiceStore.invoices.values()].filter(invoice => invoice.status === "issued" && invoice.number === EXTERNAL_LODGING_NOTE_NUMBER).map(invoice => invoice.id);
+  const externalLinks = externalNoteIds.length ? await listExternalNoteLinks(externalNoteIds) : new Map<string, { number: string }>();
   for (const id of ids) {
     const invoice = invoiceStore.invoices.get(id);
     const accounts = [...(consumption.accounts.get(id)?.entries() ?? [])];
@@ -261,7 +266,8 @@ export async function listReservationNotes(externalIds: readonly string[], optio
       lodging = { ...shown, status: invoice.status, amountCents: Number(invoice.amount_cents), invoiceId: invoice.id, scope: invoice.scope,
         // Só a nota só de hospedagem que pode ser antiga (pelo texto e pela data gravados nela) aceita valores da regra antiga.
         ...(invoice.scope === "lodging_only" ? { oldRule: lodgingNoteMayCarryConsumption(invoice) } : {}),
-        ...(invoice.number ? { number: invoice.number } : {}),
+        ...(invoice.number === EXTERNAL_LODGING_NOTE_NUMBER ? (externalLinks.get(invoice.id) ? { number: externalLinks.get(invoice.id)!.number } : {})
+          : invoice.number ? { number: invoice.number } : {}),
         ...(expected !== undefined ? { expectedAmountCents: expected, amountMismatch: lodgingInvoiceDiffers(invoice, expected) } : {}) };
     }
     // Cortesia 100% (sem nota): sem nota viva a hospedagem fica "Não se aplica"; nota viva nunca é escondida.

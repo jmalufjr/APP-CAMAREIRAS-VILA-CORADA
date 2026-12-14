@@ -4,7 +4,7 @@ import { listExistingStayChargesByReference, listStayCharges } from "@/gestao/li
 import { listConsumptionBillIdsForReservation } from "@/gestao/lib/integrations/consumos/consumption-raw-lines.server";
 import { getStaysHospitalitySnapshot } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
 import {
-  UNCHARGED_PAID_ACCOUNT_MESSAGE, consumptionAccountState, consumptionNoteKey, isImportedConsumption,
+  EXTERNAL_LODGING_NOTE_NUMBER, UNCHARGED_PAID_ACCOUNT_MESSAGE, consumptionAccountState, consumptionNoteKey, isImportedConsumption,
   lodgingNoteMayCarryConsumption, nfceMode, nfceProductionActive, nfceStartDate, oldLodgingNoteCoverage, routingBillFacts,
   type ConsumptionResolve, type ConsumptionRoute, type ConsumptionRouteReason, type OldLodgingNoteCoverage, type RoutingBillFacts, type RoutingCharge,
   type RoutingLodgingInvoice,
@@ -15,6 +15,7 @@ import {
 import { getInvoiceEditor, issuanceConfigured, listInvoices } from "./invoice.server";
 import { LODGING_WAIVER_DESCRIPTION, isLiveLodgingInvoice, lodgingWaiverEligibility, lodgingWaiverSentence, type LodgingWaiverView } from "./lodging-waiver";
 import { getLodgingWaiver } from "./lodging-waiver.server";
+import { getExternalNoteLink } from "./external-notes.server";
 import { nfceIssuanceEnabled, nfceIssuanceEnvironment } from "./nfce-config.server";
 import type { NfceConsumerView } from "./nfce-consumer";
 import { SERVICE_CHARGE_ONLY_MESSAGE, formatBrl } from "./nfce-items";
@@ -101,6 +102,8 @@ export type LodgingNoteCard = {
   waiver: LodgingWaiverView | null;
   /** O servidor aceitaria marcar a cortesia agora: nota de R$ 0,00, sem nota viva e sem marcação. */
   canWaive: boolean;
+  /** false = nota emitida fora do sistema que ainda não foi ligada à nota do portal nacional: não há PDF nem XML. */
+  filesAvailable?: boolean;
 };
 export type ConsumptionAccountCard = {
   /** Chave da nota: a conta do aplicativo ou, no consumo lançado à mão, a cobrança da reserva. */
@@ -327,6 +330,18 @@ async function lodgingCard(reference: string, externalId: string): Promise<{ car
   } };
 }
 
+/**
+ * Nota emitida fora do sistema (marcação EMITIDA-EXTERNA): ligada à nota do portal nacional, mostra o número e a data
+ * verdadeiros e abre o PDF/XML de lá; ainda sem vínculo, o cartão diz isso e não oferece arquivo que não existe.
+ */
+async function withExternalNote(card: LodgingNoteCard): Promise<LodgingNoteCard> {
+  if (!card.invoice || card.invoice.status !== "issued" || card.invoice.number !== EXTERNAL_LODGING_NOTE_NUMBER) return card;
+  const link = await getExternalNoteLink(card.invoice.id).catch(() => null);
+  if (link) return { ...card, invoice: { ...card.invoice, number: link.number, issuedAt: link.issuedAt ?? card.invoice.issuedAt } };
+  return { ...card, invoice: { ...card.invoice, number: null }, pdfHref: null, xmlHref: null, filesAvailable: false,
+    blocks: [...card.blocks, { code: "EXTERNAL_NOTE_UNLINKED", message: "Nota emitida fora do sistema. O arquivo ainda não foi localizado no portal nacional; confira na área fiscal." }] };
+}
+
 function serviceFeeNote(preview: NfceIssuePreview): string | null {
   if (preview.serviceFeeCents <= 0) return null;
   const corkage = preview.serviceChargeCents && preview.serviceChargeCents > 0 ? ` (inclui taxa de rolha ${formatBrl(preview.serviceChargeCents)})` : "";
@@ -362,7 +377,7 @@ export async function getReservationNotesPanel(reference: string): Promise<Reser
       if (!isImportedConsumption(charge)) manualTitles.set(key, charge.description);
     }
   }
-  const lodging = lodgingRead.card;
+  const lodging = await withExternalNote(lodgingRead.card);
   // Notas de consumo pela CONTA também (e não só pela reserva gravada na nota): conta movida de reserva continua
   // com a nota dela, e o consumo nunca ganha uma segunda nota.
   const moved = chargeByAccount.size ? await listNfceDocuments({ environment: "all", accountIds: [...chargeByAccount.keys()], pageSize: 200 })

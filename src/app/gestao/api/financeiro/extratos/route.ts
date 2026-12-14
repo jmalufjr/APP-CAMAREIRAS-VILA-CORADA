@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requestHasDirectorSession, requestSessionIdentity } from "@/gestao/lib/auth/manual-transaction-request-auth.server";
-import { importStatement, listBankEntries, listBankImports, listReceiptCandidates, previewStatement } from "@/gestao/lib/finance/bank-statements.server";
+import { bankSummary, importStatement, listBankEntries, listBankImports, listReceiptCandidates, previewStatement } from "@/gestao/lib/finance/bank-statements.server";
+import { BANK_FILTERS, type BankFilter } from "@/gestao/lib/finance/bank-entry-situation";
 import { isUuid } from "@/gestao/lib/finance/reservation-receivables";
 
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
@@ -21,6 +22,9 @@ export async function GET(request: NextRequest) {
   if (!isUuid(accountId)) return json({ error: "Selecione uma conta bancária." }, 400);
   try {
     if (request.nextUrl.searchParams.get("view") === "imports") return json({ imports: await listBankImports(accountId) });
+    const month = request.nextUrl.searchParams.get("month") || null;
+    if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return json({ error: "Filtro inválido." }, 400);
+    if (request.nextUrl.searchParams.get("view") === "summary") return json(await bankSummary({ accountId, month }));
     if (request.nextUrl.searchParams.get("view") === "candidates") {
       const postedOn = request.nextUrl.searchParams.get("postedOn");
       const nearby = request.nextUrl.searchParams.get("mode") === "nearby";
@@ -29,13 +33,16 @@ export async function GET(request: NextRequest) {
       if (nearby && (!postedOn || !/^\d{4}-\d{2}-\d{2}$/.test(postedOn))
         || !Number.isInteger(page) || page < 1 || page > 100_000 || search.length > 80)
         return json({ error: "Filtro inválido." }, 400);
-      return json(await listReceiptCandidates({ accountId, page, search, postedOn, nearby }));
+      const unmatchedOnly = request.nextUrl.searchParams.get("open") === "1";
+      return json(await listReceiptCandidates({ accountId, page, search, postedOn, nearby, unmatchedOnly }));
     }
     const rawPage = Number(request.nextUrl.searchParams.get("page") ?? "1");
-    const status = request.nextUrl.searchParams.get("status") ?? "all";
-    if (!Number.isInteger(rawPage) || rawPage < 1 || rawPage > 100_000 || !["all", "pending", "matched"].includes(status))
+    // "pending" (nome antigo) = entradas a conciliar.
+    const raw = request.nextUrl.searchParams.get("status") ?? "all";
+    const status = raw === "pending" ? "credits" : raw;
+    if (!Number.isInteger(rawPage) || rawPage < 1 || rawPage > 100_000 || !(BANK_FILTERS as readonly string[]).includes(status))
       return json({ error: "Filtro inválido." }, 400);
-    return json(await listBankEntries({ accountId, page: rawPage, status: status as "all" | "pending" | "matched" }));
+    return json(await listBankEntries({ accountId, page: rawPage, status: status as BankFilter, month }));
   } catch { return json({ error: "Não foi possível consultar o extrato. Tente novamente." }, 503); }
 }
 

@@ -8,7 +8,7 @@ import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-f
 import type { InvoiceSummary, Recipient } from "./invoice";
 import { competenceProblem, defaultInvoiceCompetence, invoiceCheckoutPassed, invoiceIssuedAt, invoiceSentAt, invoiceServiceDescription } from "./invoice";
 import {
-  consumptionChargeAccountId, consumptionNoteKey, isImportedConsumption, lodgingNoteAmount, lodgingNoteExpectedCents, lodgingNoteMayCarryConsumption,
+  EXTERNAL_LODGING_NOTE_NUMBER, consumptionChargeAccountId, consumptionNoteKey, isImportedConsumption, lodgingNoteAmount, lodgingNoteExpectedCents, lodgingNoteMayCarryConsumption,
   lodgingTextMentionsConsumption, nfceProductionActive, nfceStartDate, oldLodgingNoteCoverage, type OldLodgingNoteCoverage, type RoutingBillFacts,
 } from "./consumption-note-routing";
 import { readConsumptionBillFacts } from "./consumption-bill-facts.server";
@@ -341,6 +341,16 @@ export async function getInvoicePdfSource(id:string, identity:SessionIdentity, r
   return archived ? {xml:archived.xml,key:archived.key,number:archived.number,cancelled:archived.cancelled} : null;
 }
 type ArchiveDb = Awaited<ReturnType<typeof context>>["db"];
+async function externalArchivedInvoice(id: string, requestedNumber?: string) {
+  const {getExternalNoteLink}=await import("./external-notes.server");
+  const link=await getExternalNoteLink(id);
+  if(!link)return null;
+  if(requestedNumber&&requestedNumber!==link.number&&requestedNumber!==EXTERNAL_LODGING_NOTE_NUMBER)return null;
+  const {getAdnPdfSource}=await import("./adn-pdf-source.server");
+  const source=await getAdnPdfSource(link.nsu);
+  if(!source||source.key!==link.accessKey)return null;
+  return {xml:source.xml,key:source.key,number:link.number,cancelled:source.cancelled,cancellationXml:null as string|null};
+}
 /** A nota guardada (a atual ou, com número, a original que foi cancelada e depois preparada de novo), já conferida. */
 async function archivedInvoice(db: ArchiveDb, property: string, id: string, requestedNumber?: string) {
   const {data,error}=await db.from("reservation_invoices").select("*").eq("property_id",property).eq("id",id).maybeSingle();
@@ -348,6 +358,8 @@ async function archivedInvoice(db: ArchiveDb, property: string, id: string, requ
   let row=data as InvoiceRow|null;
   if(!row)return null;
   if(row.property_id!==property)throw new Error("FISCAL_FORBIDDEN");
+  // Nota emitida fora do sistema: o arquivo vem da nota do acervo do portal nacional ligada a esta marcação.
+  if(row.status==="issued"&&row.number===EXTERNAL_LODGING_NOTE_NUMBER)return externalArchivedInvoice(row.id,requestedNumber);
   if(requestedNumber){
     if(!/^\d{1,20}$/.test(requestedNumber))return null;
     // Select the latest event for THIS original, never an earlier 'issued' event

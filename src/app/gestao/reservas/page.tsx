@@ -21,6 +21,7 @@ import { reservationFinancialSnapshot } from "@/gestao/lib/finance/reservation-f
 import { listPendingConsumptionForReservations, pendingConsumptionCentsByReservation } from "@/gestao/lib/integrations/consumos/unpaid-consumption-bills.server";
 import { listReservationNotes } from "@/gestao/lib/integrations/fiscal/notes-read.server";
 import { reservationNotesContext } from "./reservation-notes-context";
+import { noteLines, lodgingNoteDiffers, testNoteContext } from "@/gestao/components/fiscal/note-state-display";
 import { measureServerPage } from "@/gestao/lib/observability/performance-observability.server";
 import { completeReservationGuestNames, normalizeReservationSearch, reservationGuestSearchPlan, reservationMatchesQuery } from "@/gestao/lib/reservations/reservation-guest-search";
 import { gestaoPath } from "@/gestao/lib/base-path";
@@ -28,7 +29,15 @@ import { gestaoPath } from "@/gestao/lib/base-path";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-type Search = { q?: string; status?: string; channel?: string; listing?: string; from?: string; to?: string; page?: string };
+type Search = { q?: string; status?: string; channel?: string; listing?: string; from?: string; to?: string; page?: string; pend?: string };
+type PendTab = "" | "any" | "financeiro" | "nota" | "consumo" | "ok";
+const PEND_TABS: readonly { value: Exclude<PendTab, "">; label: string; hint: string }[] = [
+  { value: "any", label: "Com pendência", hint: "Qualquer coisa para verificar" },
+  { value: "financeiro", label: "Financeiro pendente", hint: "Falta receber ou conferir valor" },
+  { value: "nota", label: "Nota pendente", hint: "Nota de hospedagem ou consumo a emitir ou conferir" },
+  { value: "consumo", label: "Consumo em aberto", hint: "Conta do aplicativo ainda não paga" },
+  { value: "ok", label: "Sem pendência", hint: "Tudo quitado e com nota" },
+];
 type StageTab = "" | "reserved" | "hosted" | "finalized";
 const STAGE_TABS: readonly { value: StageTab; label: string }[] = [
   { value: "", label: "Todas" },
@@ -71,6 +80,7 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
     || left.externalId.localeCompare(right.externalId, "pt-BR"));
   const normalizedQuery = normalizeReservationSearch(search.q ?? "");
   const selectedStage: StageTab = search.status === "reserved" || search.status === "hosted" || search.status === "finalized" ? search.status : "";
+  const selectedPend: PendTab = PEND_TABS.some(tab => tab.value === search.pend) ? search.pend as PendTab : "";
   const dateFrom = /^\d{4}-\d{2}-\d{2}$/.test(search.from ?? "") ? search.from : undefined;
   const dateTo = /^\d{4}-\d{2}-\d{2}$/.test(search.to ?? "") ? search.to : undefined;
   const missingGuestExternalIds = snapshot.reservations.filter(reservation => !reservation.primaryGuestName)
@@ -116,21 +126,54 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
       return byCreation || left.sourceIndex - right.sourceIndex;
     })
     .map(({ reservation }) => reservation);
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  // Pendências: com o filtro escolhido, a situação de TODAS as reservas do recorte é lida (financeiro, notas e
+  // consumo), para filtrar e contar; sem o filtro, só a da página visível.
+  const readAhead = selectedPend ? filtered : null;
+  const firstPageIds = (readAhead ?? filtered).map(reservation => reservation.externalId);
   const requestedPage = Number.parseInt(search.page ?? "1", 10);
-  const page = Number.isFinite(requestedPage) ? Math.min(Math.max(requestedPage, 1), pageCount) : 1;
-  const visible = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  const visibleReservationExternalIds = visible.map((reservation) => reservation.externalId);
-  const [cardReadModels, chargeReadModels, priceReadModels, noteStore, pendingConsumption] = await Promise.all([
-    listReservationCardReadModels(visibleReservationExternalIds),
-    listVisibleStayCharges(visibleReservationExternalIds),
-    listPriceBooks(visibleReservationExternalIds),
-    listReservationNotes(visibleReservationExternalIds),
-    listPendingConsumptionForReservations(visibleReservationExternalIds),
+  const preliminaryPageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const preliminaryPage = Number.isFinite(requestedPage) ? Math.min(Math.max(requestedPage, 1), preliminaryPageCount) : 1;
+  const readIds = readAhead ? firstPageIds : filtered.slice((preliminaryPage - 1) * PAGE_SIZE, preliminaryPage * PAGE_SIZE).map(reservation => reservation.externalId);
+  const [chargeReadModels, priceReadModels, noteStore, pendingConsumption] = await Promise.all([
+    listVisibleStayCharges(readIds),
+    listPriceBooks(readIds),
+    listReservationNotes(readIds),
+    listPendingConsumptionForReservations(readIds),
   ]);
   // Mesma regra da página da reserva: consumo em conta do app ainda não paga mantém a reserva pendente;
   // leitura falha = null (nunca "sem consumo").
   const pendingConsumptionCents = pendingConsumption.state === "ready" ? pendingConsumptionCentsByReservation(pendingConsumption.bills) : null;
+  const situationOf = (reservation: (typeof filtered)[number]) => {
+    const stage = reservationStayStage(reservation.status, reservation.checkInDate, reservation.checkOutDate, snapshot.metrics.asOfDate);
+    const charges = chargeReadModels.charges.get(reservation.externalId) ?? [];
+    const financial = reservationFinancialSnapshot(reservation, charges, [], priceReadModels, chargeReadModels.state === "connected",
+      pendingConsumptionCents ? pendingConsumptionCents.get(reservation.externalId) ?? 0 : null);
+    const notesContext = reservationNotesContext(reservation, financial, charges);
+    const notes = noteStore.notes.get(reservation.externalId);
+    const test = testNoteContext(notes, noteStore.environment);
+    const lines = noteLines(notes ? { lodging: notes.lodging.state, consumption: notes.consumption.state, hasTestNote: test.hasTestNote,
+      lodgingDiffers: lodgingNoteDiffers(notes.lodging, notesContext.expected) } : null,
+      { stage, checkoutPassed: notesContext.checkoutPassed, testEnvironment: test.testEnvironment });
+    const inactive = stage === "canceled" || stage === "blocked" || stage === "maintenance";
+    const pend = {
+      financeiro: !inactive && financial.status.state !== "completed",
+      nota: lines.some(line => line.tone === "pending"),
+      consumo: (pendingConsumptionCents?.get(reservation.externalId) ?? 0) > 0,
+    };
+    return { stage, charges, financial, notesContext, pend };
+  };
+  const situations = new Map(readAhead ? readAhead.map(reservation => [reservation.externalId, situationOf(reservation)] as const) : []);
+  const pendMatches = (pend: { financeiro: boolean; nota: boolean; consumo: boolean }, tab: PendTab) =>
+    tab === "" ? true : tab === "any" ? pend.financeiro || pend.nota || pend.consumo
+      : tab === "ok" ? !pend.financeiro && !pend.nota && !pend.consumo : pend[tab];
+  const pendCounts = readAhead ? Object.fromEntries(PEND_TABS.map(tab => [tab.value,
+    readAhead.filter(reservation => pendMatches(situations.get(reservation.externalId)!.pend, tab.value)).length])) as Record<string, number> : null;
+  const listed = readAhead ? readAhead.filter(reservation => pendMatches(situations.get(reservation.externalId)!.pend, selectedPend)) : filtered;
+  const pageCount = Math.max(1, Math.ceil(listed.length / PAGE_SIZE));
+  const page = Number.isFinite(requestedPage) ? Math.min(Math.max(requestedPage, 1), pageCount) : 1;
+  const visible = listed.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const visibleReservationExternalIds = visible.map((reservation) => reservation.externalId);
+  const cardReadModels = await listReservationCardReadModels(visibleReservationExternalIds);
   const storedGuestNames = cardReadModels.guestNames;
   const knownPrimaryGuestNames = new Map(visible.flatMap((reservation) => {
     const name = primaryGuestNamesForSearch?.get(reservation.externalId) ?? reservation.primaryGuestName ?? storedGuestNames.get(reservation.externalId);
@@ -152,6 +195,7 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
     if (search.listing) params.set("listing", search.listing);
     if (dateFrom) params.set("from", dateFrom);
     if (dateTo) params.set("to", dateTo);
+    if (selectedPend) params.set("pend", selectedPend);
     params.set("page", String(target));
     return gestaoPath(`/reservas?${params}`);
   };
@@ -163,6 +207,19 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
     if (search.listing) params.set("listing", search.listing);
     if (dateFrom) params.set("from", dateFrom);
     if (dateTo) params.set("to", dateTo);
+    if (selectedPend) params.set("pend", selectedPend);
+    const query = params.toString();
+    return query ? gestaoPath(`/reservas?${query}`) : gestaoPath("/reservas");
+  };
+  const pendHref = (pend: PendTab) => {
+    const params = new URLSearchParams();
+    if (search.q) params.set("q", search.q);
+    if (selectedStage) params.set("status", selectedStage);
+    if (search.channel) params.set("channel", search.channel);
+    if (search.listing) params.set("listing", search.listing);
+    if (dateFrom) params.set("from", dateFrom);
+    if (dateTo) params.set("to", dateTo);
+    if (pend) params.set("pend", pend);
     const query = params.toString();
     return query ? gestaoPath(`/reservas?${query}`) : gestaoPath("/reservas");
   };
@@ -200,7 +257,7 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
           <p className="reservationKicker">Registro de estadias</p>
           <h2 id="reservation-register-title">Reservas reais</h2>
         </div>
-        <p>{filtered.length} resultado{filtered.length === 1 ? "" : "s"} · mais recentes primeiro · página {page} de {pageCount}</p>
+        <p>{listed.length} resultado{listed.length === 1 ? "" : "s"} · mais recentes primeiro · página {page} de {pageCount}</p>
       </div>
 
       <nav className="reservationStageTabs" aria-label="Estágio da estadia">
@@ -209,8 +266,17 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
         </Link>)}
       </nav>
 
+      <nav className="reservationStageTabs reservationPendTabs" aria-label="Pendências">
+        <Link href={pendHref("")} aria-current={selectedPend === "" ? "page" : undefined}><span>Sem filtro de pendência</span><strong>{filtered.length}</strong></Link>
+        {PEND_TABS.map(({ value, label, hint }) => <Link key={value} href={pendHref(value)} title={hint} aria-current={selectedPend === value ? "page" : undefined}>
+          <span>{label}</span><strong>{pendCounts ? pendCounts[value] : "ver"}</strong>
+        </Link>)}
+      </nav>
+      {selectedPend ? <p className="reservationSearchNotice" role="status">Mostrando as reservas {PEND_TABS.find(tab => tab.value === selectedPend)!.label.toLowerCase()} dentro do recorte acima. Os números de cada pendência contam todas as reservas do recorte, não só a página.</p> : null}
+
       <form className="reservationFilters" method="get">
         {selectedStage ? <input type="hidden" name="status" value={selectedStage}/> : null}
+        {selectedPend ? <input type="hidden" name="pend" value={selectedPend}/> : null}
         <label className="reservationFilterSearch"><span>Buscar reserva</span><span className="reservationSearchInput"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="5.8"/><path d="m16 16 4 4"/></svg><input type="search" name="q" defaultValue={search.q} placeholder="Hóspede, código ou acomodação"/></span></label>
         <div className="reservationFilterControls">
           <label><span>Canal</span><select name="channel" defaultValue={search.channel ?? ""}><option value="">Todos os canais</option>{channels.map((channel) => <option value={channel} key={channel}>{channel}</option>)}</select></label>
@@ -224,15 +290,14 @@ export default async function ReservationsPage({ searchParams }: { searchParams:
       {searchNamesUnavailable ? <p role="status" className="reservationSearchNotice">Alguns nomes não estão disponíveis na Stays agora. Os resultados por nome podem estar incompletos; busque pelo código da reserva ou tente novamente.</p> : null}
 
       {visible.length ? <ul className="reservationList">{visible.map((reservation) => {
-        const stayStage = reservationStayStage(reservation.status, reservation.checkInDate, reservation.checkOutDate, snapshot.metrics.asOfDate);
+        const situation = situations.get(reservation.externalId) ?? situationOf(reservation);
+        const stayStage = situation.stage;
         const nights = reservationNights(reservation.checkInDate, reservation.checkOutDate);
-        const charges = chargeReadModels.charges.get(reservation.externalId) ?? [];
-        const financial = reservationFinancialSnapshot(reservation, charges, [], priceReadModels, chargeReadModels.state === "connected",
-          pendingConsumptionCents ? pendingConsumptionCents.get(reservation.externalId) ?? 0 : null);
+        const financial = situation.financial;
         const cashStatus = financial.status;
         const amountsAvailable = financial.pricesAvailable && financial.chargesAvailable && !financial.stale && reservation.currency === "BRL";
         const dailyRateCents = amountsAvailable ? reservationAdrCents(financial.summary.totalCents, reservation.checkInDate, reservation.checkOutDate) : null;
-        const notesContext = reservationNotesContext(reservation, financial, charges);
+        const notesContext = situation.notesContext;
         return <li key={reservation.externalId}>
           <Link className="reservationCard" href={gestaoPath(`/reservas/${encodeURIComponent(reservation.reference)}`)}>
             <div className="reservationCardDate" aria-label={`Estadia de ${reservation.checkInDate} a ${reservation.checkOutDate}`}>
