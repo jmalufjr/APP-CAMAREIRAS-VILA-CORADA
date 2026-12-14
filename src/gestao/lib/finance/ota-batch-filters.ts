@@ -53,7 +53,7 @@ export function batchMatches(batch: OtaBatch, filters: BatchFilters, today: stri
 }
 
 export function sortBatches(batches: readonly OtaBatch[], sort: BatchSort): OtaBatch[] {
-  const net = (batch: OtaBatch) => batchTotals(batch.items).net;
+  const net = (batch: OtaBatch) => batchTotals(batch.items).transfer;
   const dueKey = (batch: OtaBatch, missing: string) => batch.expected_date ?? missing;
   const copy = [...batches];
   if (sort === "due-asc") copy.sort((a, b) => dueKey(a, "9999-12-31").localeCompare(dueKey(b, "9999-12-31")) || a.id.localeCompare(b.id));
@@ -62,11 +62,12 @@ export function sortBatches(batches: readonly OtaBatch[], sort: BatchSort): OtaB
   return copy;
 }
 
+/** netCents: o repasse que cai na conta (líquido + ISS da Expedia). */
 export type BatchSummary = { count: number; netCents: number; overdue: number; overdueCents: number; commissionPending: number };
 export function summarizeBatches(batches: readonly OtaBatch[], today: string): BatchSummary {
   const summary: BatchSummary = { count: 0, netCents: 0, overdue: 0, overdueCents: 0, commissionPending: 0 };
   for (const batch of batches) {
-    const net = batchNetKnown(batch) ? batchTotals(batch.items).net : 0;
+    const net = batchNetKnown(batch) ? batchTotals(batch.items).transfer : 0;
     summary.count += 1;
     summary.netCents += net;
     if (batchDueState(batch.status, batch.expected_date, today) === "overdue") { summary.overdue += 1; summary.overdueCents += net; }
