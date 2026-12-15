@@ -64,22 +64,34 @@ describe("menu do sistema principal com a area ligada", () => {
     expect(html).not.toContain('href="/gestao"');
   });
 
-  it("dentro da area: grupo aberto com todos os subitens e so o atual marcado", async () => {
+  it("dentro da area: grupo aberto, as tres secoes com botao de abrir e so a secao atual aberta", async () => {
     const { gestaoMenuItems } = await import("@/gestao/lib/navigation/gestao-menu");
     const html = desktop(await render("admin", "true", "/gestao/reservas/mapa"));
     expect(html).toContain('aria-expanded="true"');
-    expect(links(html)).toEqual([...ADMIN_SEM_GESTAO, ...gestaoMenuItems.map((item) => item.href)]);
-    for (const item of gestaoMenuItems) expect(html).toContain(`>${item.label}</a>`);
+    const hospedagem = gestaoMenuItems.filter((item) => item.section === "Hospedagem");
+    expect(links(html)).toEqual([...ADMIN_SEM_GESTAO, ...hospedagem.map((item) => item.href)]);
+    for (const item of hospedagem) expect(html).toContain(`>${item.label}</a>`);
     expect([...html.matchAll(/aria-current="page"/g)]).toHaveLength(1);
     expect(html).toMatch(/<a href="\/gestao\/reservas\/mapa"[^>]*aria-current="page"/);
-    for (const section of ["Hospedagem", "Financeiro", "Fiscal"]) expect(html).toContain(`>${section}</p>`);
+    const secao = (nome: string) => html.match(new RegExp(`<button[^>]*aria-expanded="(true|false)"[^>]*><span[^>]*>${nome}</span>`))?.[1];
+    expect([secao("Hospedagem"), secao("Financeiro"), secao("Fiscal")]).toEqual(["true", "false", "false"]);
+  });
+
+  it("cada tela da area abre a sua secao e marca o seu item", async () => {
+    const { gestaoMenuItems } = await import("@/gestao/lib/navigation/gestao-menu");
+    for (const item of gestaoMenuItems) {
+      const html = desktop(await render("admin", "true", item.href));
+      const daSecao = gestaoMenuItems.filter((other) => other.section === item.section).map((other) => other.href);
+      expect(links(html)).toEqual([...ADMIN_SEM_GESTAO, ...daSecao]);
+      expect(html).toMatch(new RegExp(`<a href="${item.href}"[^>]*aria-current="page"`));
+    }
   });
 
   it("subitens da area nao sao pre-carregados; os itens do sistema principal continuam como eram", async () => {
     const html = desktop(await render("admin", "true", "/gestao/consumo"));
     const anchors = [...html.matchAll(/<a [^>]*>/g)].map((match) => match[0]);
     const gestao = anchors.filter((tag) => tag.includes('href="/gestao/'));
-    expect(gestao).toHaveLength(16);
+    expect(gestao).toHaveLength(6);
     for (const tag of gestao) expect(tag).toContain('data-prefetch="false"');
     for (const tag of anchors.filter((item) => !item.includes('href="/gestao/'))) expect(tag).not.toContain("data-prefetch");
   });
