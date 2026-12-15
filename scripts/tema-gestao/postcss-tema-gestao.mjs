@@ -129,6 +129,7 @@ export function papelDaPropriedade(prop) {
 const FAIXAS = {
   "reservation-map.module.css": /\.(hero|kicker|unitHeading)\b/,
   "reception.module.css": /\.(dayboard|dayboardTop|metrics|occupancy|occupancyTrack)\b/, // painel do dia da Recepção
+  "financial-accounts.module.css": /\.balance\b/, // cartão de saldo de Financeiro › Contas
 };
 const PAPEL_DA_FAIXA = { bg: "fb", fg: "ff", bd: "fd" };
 

@@ -13,22 +13,14 @@ import { gestaoPath } from "@/gestao/lib/base-path";
 const rootStyle: CSSProperties = { minHeight: 0, minWidth: 0 };
 const shellStyle: CSSProperties = { display: "block", minHeight: 0 };
 
-// Telas que ja usam as cores do site principal (claro, escuro bordo e escuro azul, conforme o seletor de tema do menu).
-// As cores vem de src/gestao/styles/gestao-tema.css (gerado por scripts/tema-gestao/gerar.mjs); as demais telas
-// continuam com a paleta antiga da area ate entrarem nesta lista.
-const TELAS_COM_TEMA_DO_SITE = ["/reservas", "/recepcao"];
-
-function usaTemaDoSite(pathname: string): boolean {
-  return TELAS_COM_TEMA_DO_SITE.some((tela) => {
-    const base = gestaoPath(tela);
-    return pathname === base || pathname.startsWith(`${base}/`);
-  });
-}
+// Toda a area usa as cores do site principal (claro, escuro bordo e escuro azul, conforme o seletor de tema do menu).
+// As cores vem de src/gestao/styles/gestao-tema.css (gerado por scripts/tema-gestao/gerar.mjs), que so vale com
+// data-tema="site"; sem o atributo a area volta a paleta antiga.
 
 export function AppShell({ children, readOnly = false }: { children: ReactNode; readOnly?: boolean }) {
   const pathname = usePathname();
   const isMap = pathname.startsWith(gestaoPath("/reservas/mapa"));
-  return <div className="gestao-root" id="gestao-root" data-tema={usaTemaDoSite(pathname) ? "site" : undefined} style={rootStyle}>
+  return <div className="gestao-root" id="gestao-root" data-tema="site" style={rootStyle}>
     <div className="appShell" data-read-only={readOnly ? "true" : undefined} style={shellStyle}>
       <div className="workspace">
         <main id="main" className={isMap ? "reservationMapMain" : undefined}>{children}</main>
