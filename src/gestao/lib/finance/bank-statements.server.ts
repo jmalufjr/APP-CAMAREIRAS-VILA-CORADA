@@ -2,7 +2,7 @@ import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { accountHintMatches, parseBankStatement } from "./bank-statement-import";
 import {
-  PENDING_CREDIT_CATEGORIES, bankSituation, cleanSearch, payerName, proximity, rankCandidates, receiptBankState, searchAmountRange, searchesText,
+  PENDING_CREDIT_CATEGORIES, REFUND_CATEGORY, bankSituation, cleanSearch, payerName, proximity, rankCandidates, receiptBankState, samePerson, searchAmountRange, searchesText,
   type BankDirection, type BankSituation, type BankSituationFilter, type MatchReference, type ReceiptBankState, type ReceiptScope,
 } from "./bank-entry-situation";
 import { receiptMatchesSearch } from "./transactions-view";
@@ -22,7 +22,14 @@ export type BankEntry = {
   /** Quantos créditos fazem parte do mesmo grupo de conciliação (0 quando não está conciliado). */
   groupSize: number;
   receipts: { id: string; code: string; amountCents: number }[];
+  /** Entrada conciliada: devoluções ao hóspede descontadas do grupo. */
+  refunds: LinkedEntry[];
+  /** Saída: entrada conciliada da qual esta devolução foi descontada. null = saída comum. */
+  refundOf: LinkedEntry | null;
 };
+export type LinkedEntry = { id: string; postedOn: string; amountCents: number; payerName: string | null };
+/** Saída que pode ser descontada do que está marcado. likely = mesma pessoa que pagou. */
+export type RefundCandidate = LinkedEntry & { description: string; likely: boolean };
 export type BankAccountChoice = { id: string; name: string; bankName: string | null; active: boolean };
 export type BankCategory = { code: string; label: string; direction: BankDirection };
 export type ReceiptReservation = { reference: string; externalId: string; guestName: string | null; listingName: string | null; cents: number };
@@ -56,7 +63,7 @@ export function bankReadError(error: DbError): Error {
   return new Error(MIGRATION_HINT.test(`${error?.code ?? ""} ${error?.message ?? ""}`) ? "BANK_MIGRATION_REQUIRED" : "BANK_UNAVAILABLE");
 }
 const RPC_CODES = ["BANK_MATCH_AMOUNT_MISMATCH", "BANK_MATCH_INVALID", "BANK_MATCH_FORBIDDEN", "BANK_RECEIPT_UNAVAILABLE", "BANK_ENTRY_UNAVAILABLE",
-  "BANK_RECEIPT_CHANGED", "BANK_CATEGORY_INVALID", "BANK_ACCOUNT_UNAVAILABLE"] as const;
+  "BANK_REFUND_UNAVAILABLE", "BANK_RECEIPT_CHANGED", "BANK_CATEGORY_INVALID", "BANK_ACCOUNT_UNAVAILABLE"] as const;
 function rpcErrorCode(error: DbError, fallback: string): string {
   const message = `${error?.code ?? ""} ${error?.message ?? ""}`;
   return RPC_CODES.find(code => message.includes(code)) ?? (MIGRATION_HINT.test(message) ? "BANK_MIGRATION_REQUIRED" : fallback);
@@ -132,12 +139,31 @@ export async function bankCategoryLabels(db: BankDb): Promise<Map<string, string
 export const BANK_PAGE_SIZE = 50;
 /** PostgREST responde 416 (PGRST103) quando o início da página pedida passa do total. */
 const isRangeError = (error: DbError) => !!error && /PGRST103|range not satisfiable/i.test(`${error.code ?? ""} ${error.message ?? ""}`);
-export const BANK_ENTRY_COLUMNS = "id,account_id,posted_on,amount_cents,description,document_number,bank_type,matched_at,category_code,category_note,reservation_reference,difference_cents";
+export const BANK_ENTRY_COLUMNS = "id,account_id,posted_on,amount_cents,description,document_number,bank_type,matched_at,category_code,category_note,reservation_reference,difference_cents,refund_of_entry_id";
 export type BankEntryRow = {
   id: string; account_id: string; posted_on: string; amount_cents: number | string; description: string; document_number: string | null;
   bank_type: string | null; matched_at: string | null; category_code: string | null; category_note: string | null;
   reservation_reference: string | null; difference_cents: number | string | null;
+  refund_of_entry_id?: string | null;
 };
+type LinkedRow = { id: string; posted_on: string; amount_cents: number | string; description: string };
+const LINKED_COLUMNS = "id,posted_on,amount_cents,description";
+const linkedEntry = (row: LinkedRow): LinkedEntry => ({ id: row.id, postedOn: row.posted_on, amountCents: Number(row.amount_cents), payerName: payerName(row.description ?? "") });
+/** Para cada saída descontada, a entrada conciliada de que ela saiu. */
+export async function refundedCredits(db: BankDb, property: string, rows: readonly BankEntryRow[]): Promise<Map<string, LinkedEntry>> {
+  const ids = rows.flatMap(row => row.refund_of_entry_id ? [row.refund_of_entry_id] : []);
+  const credits = await readByIds<LinkedRow>(ids, (chunk, from, to) => db.from("bank_statement_entries").select(LINKED_COLUMNS)
+    .eq("property_id", property).in("id", chunk).order("id").range(from, to));
+  return new Map(credits.map(row => [row.id, linkedEntry(row)]));
+}
+/** Devoluções descontadas de cada entrada conciliada. */
+export async function deductedRefunds(db: BankDb, property: string, entryIds: readonly string[]): Promise<Map<string, LinkedEntry[]>> {
+  const rows = await readByIds<LinkedRow & { refund_of_entry_id: string }>(entryIds, (chunk, from, to) => db.from("bank_statement_entries")
+    .select(`${LINKED_COLUMNS},refund_of_entry_id`).eq("property_id", property).in("refund_of_entry_id", chunk).order("id").range(from, to));
+  const refunds = new Map<string, LinkedEntry[]>();
+  for (const row of rows) refunds.set(row.refund_of_entry_id, [...(refunds.get(row.refund_of_entry_id) ?? []), linkedEntry(row)]);
+  return refunds;
+}
 /** Filtro para usar em `.or()`. Valor ("150" ou "150,35"): só pelo valor. Texto: descrição, documento, reserva e observação da classificação. */
 export function bankEntrySearchFilter(search: string | null | undefined): string | null {
   const text = cleanSearch(search ?? "");
@@ -152,7 +178,7 @@ export function bankEntrySearchFilter(search: string | null | undefined): string
   return parts.length ? parts.join(",") : null;
 }
 export function mapBankEntry(row: BankEntryRow, labels: Map<string, string>,
-  group?: Pick<BankEntry, "differenceCents" | "groupSize" | "receipts">): BankEntry {
+  links: Partial<Pick<BankEntry, "differenceCents" | "groupSize" | "receipts" | "refunds" | "refundOf">> = {}): BankEntry {
   const amountCents = Number(row.amount_cents);
   return {
     id: row.id, postedOn: row.posted_on, amountCents, description: row.description, documentNumber: row.document_number,
@@ -161,7 +187,7 @@ export function mapBankEntry(row: BankEntryRow, labels: Map<string, string>,
     payerName: payerName(row.description ?? ""),
     categoryCode: row.category_code, categoryLabel: row.category_code ? labels.get(row.category_code) ?? row.category_code : null,
     categoryNote: row.category_note, reservationReference: row.reservation_reference,
-    ...(group ?? { differenceCents: Number(row.difference_cents ?? 0), groupSize: row.matched_at ? 1 : 0, receipts: [] }),
+    differenceCents: Number(row.difference_cents ?? 0), groupSize: row.matched_at ? 1 : 0, receipts: [], refunds: [], refundOf: null, ...links,
   };
 }
 
@@ -246,6 +272,8 @@ export async function listBankEntries(input: {
     db.from("bank_statement_entries").select("id,difference_cents").eq("property_id", property).eq("account_id", input.accountId)
       .in("id", chunk).order("id").range(from, to));
   for (const row of outsideRows) differenceByEntry.set(row.id, Number(row.difference_cents ?? 0));
+  const [refunds, refundedFrom] = await Promise.all([
+    deductedRefunds(db, property, [...new Set([...matchedIds, ...groupMatches.map(match => match.entry_id)])]), refundedCredits(db, property, rows)]);
 
   const entries: BankEntry[] = rows.map(row => {
     const own = ownMatches.filter(match => match.entry_id === row.id);
@@ -259,6 +287,8 @@ export async function listBankEntries(input: {
         if (!receipt) throw new Error("BANK_UNAVAILABLE");
         return { id: match.receipt_id, code: receipt.receipt_code, amountCents: Number(receipt.amount_cents) };
       }),
+      refunds: [...group].flatMap(entryId => refunds.get(entryId) ?? []),
+      refundOf: row.refund_of_entry_id ? refundedFrom.get(row.refund_of_entry_id) ?? null : null,
     });
   });
   return { entries, count: count ?? 0, page, counts };
@@ -384,6 +414,7 @@ export async function matchedReceiptIds(db: BankDb, property: string, accountId?
   return new Set(rows.map(row => row.receipt_id));
 }
 
+/** matched inclui as em dinheiro (a comprovação delas não é o extrato); cash diz quantas são. */
 export type ReceiptTotals = Record<ReceiptScope | "cash", BankSummaryLine>;
 type CandidateRow = { id: string; receipt_code: string; effective_date: string; amount_cents: number | string; description: string | null; status: string; method: string };
 /**
@@ -395,7 +426,7 @@ type CandidateRow = { id: string; receipt_code: string; effective_date: string; 
  */
 export async function listReceiptCandidates(input: {
   accountId: string; page: number; search?: string | null; reference?: MatchReference | null;
-  /** open = a conciliar (padrão); matched = já ligadas ao banco; all = todas, com as em dinheiro. */
+  /** open = a conciliar (padrão); matched = resolvidas (ligadas ao banco ou em dinheiro); all = todas. */
   scope?: ReceiptScope;
   /** AAAA-MM do lançamento. Sem mês = todos. */
   month?: string | null;
@@ -412,10 +443,10 @@ export async function listReceiptCandidates(input: {
   let pool = receipts.map(row => ({ row, id: row.id, amountCents: Number(row.amount_cents), date: row.effective_date }));
   const months = [...new Set(receipts.map(row => String(row.effective_date).slice(0, 7)))].sort().reverse();
   if (input.month) pool = pool.filter(item => item.date.slice(0, 7) === input.month);
-  const stateOf = (item: (typeof pool)[number]) => receiptBankState({ method: item.row.method, matched: matched.has(item.id), accountKind: "bank" });
+  const stateOf = (item: (typeof pool)[number]) => receiptBankState({ method: item.row.method, description: item.row.description, matched: matched.has(item.id), accountKind: "bank" });
   const totalOf = (items: typeof pool): BankSummaryLine => ({ count: items.length, cents: items.reduce((sum, item) => sum + item.amountCents, 0) });
   const totalsOf = (items: typeof pool): ReceiptTotals => ({ open: totalOf(items.filter(item => stateOf(item) === "without")),
-    matched: totalOf(items.filter(item => stateOf(item) === "with")), all: totalOf(items), cash: totalOf(items.filter(item => stateOf(item) === "cash")) });
+    matched: totalOf(items.filter(item => stateOf(item) !== "without")), all: totalOf(items), cash: totalOf(items.filter(item => stateOf(item) === "cash")) });
   // overall = andamento do lado do sistema (só o mês vale); totals = o que a busca achou em cada situação.
   const overall = totalsOf(pool);
   const text = cleanSearch(input.search ?? "");
@@ -427,7 +458,7 @@ export async function listReceiptCandidates(input: {
   }
   const totals = totalsOf(pool);
   const receiptScope = input.scope ?? "open";
-  if (receiptScope !== "all") pool = pool.filter(item => stateOf(item) === (receiptScope === "open" ? "without" : "with"));
+  if (receiptScope !== "all") pool = pool.filter(item => (stateOf(item) === "without") === (receiptScope === "open"));
   const reference = input.reference ?? null;
   const ranked = rankCandidates(pool, reference);
   // Página pedida além do que sobrou (depois de conciliar): mostra a última que existe.
@@ -440,12 +471,12 @@ export async function listReceiptCandidates(input: {
     const isMatched = matched.has(item.id);
     return { id: item.id, code: item.row.receipt_code, date: item.date, amountCents: item.amountCents,
       description: item.row.description ?? "Entrada financeira", status: item.row.status, method: item.row.method,
-      matched: isMatched, bankState: receiptBankState({ method: item.row.method, matched: isMatched, accountKind: "bank" }),
+      matched: isMatched, bankState: stateOf(item),
       reservations: context?.reservations ?? [], reservationCount: context?.reservationCount ?? 0,
       guestName: context?.guestName ?? null, batch: context?.batch ?? null,
       amountDeltaCents: near?.amountDeltaCents ?? null, dayDistance: near && Number.isFinite(near.dayDistance) ? near.dayDistance : null,
       // Só o que ainda falta conciliar pode ser sugerido.
-      suggestion: receiptBankState({ method: item.row.method, matched: isMatched, accountKind: "bank" }) === "without" && (near?.suggestion ?? false) };
+      suggestion: stateOf(item) === "without" && (near?.suggestion ?? false) };
   });
   return { candidates, count: ranked.length, page, totals, overall, months };
 }
@@ -518,16 +549,44 @@ export async function importStatement(file: Uint8Array, name: string, accountId:
 // ---------------------------------------------------------------------------------------------------------------------
 /**
  * Concilia um grupo: N créditos ↔ 1 entrada, ou 1 crédito ↔ N entradas. allowDifference aceita soma diferente dentro do
- * limite. Devolve a diferença gravada (banco − sistema). Tudo ou nada: a função do banco roda em uma transação.
+ * limite. refundIds = saídas devolvidas ao hóspede, descontadas do total do banco. Devolve a diferença gravada (banco −
+ * sistema). Tudo ou nada: a função do banco roda em uma transação.
  */
-export async function matchBankGroup(input: { accountId: string; entryIds: string[]; receiptIds: string[]; allowDifference: boolean; actor: string }) {
+export async function matchBankGroup(input: { accountId: string; entryIds: string[]; receiptIds: string[]; refundIds?: string[]; allowDifference: boolean; actor: string }) {
   const { db, property } = await scope();
-  const { data, error } = await db.rpc("match_bank_statement_group", { target_property: property, target_account: input.accountId,
-    target_entries: input.entryIds, target_receipts: input.receiptIds, allow_difference: input.allowDifference, actor_name: input.actor });
+  const common = { target_property: property, target_account: input.accountId,
+    target_entries: input.entryIds, target_receipts: input.receiptIds, allow_difference: input.allowDifference, actor_name: input.actor };
+  const { data, error } = input.refundIds?.length
+    ? await db.rpc("match_bank_statement_group_with_refunds", { ...common, target_refunds: input.refundIds })
+    : await db.rpc("match_bank_statement_group", common);
   if (error) throw new Error(rpcErrorCode(error, "BANK_MATCH_FAILED"));
   const differenceCents = Number(data ?? 0);
   if (!Number.isSafeInteger(differenceCents)) throw new Error("BANK_MATCH_FAILED");
   return { differenceCents };
+}
+/**
+ * Saídas que podem ser descontadas das entradas marcadas: ainda livres, do mesmo dia em diante, menores que a soma delas,
+ * e classificadas como devolução a hóspede — ou sem categoria, mas para a mesma pessoa que pagou.
+ */
+export async function listRefundCandidates(input: { accountId: string; entryIds: string[] }): Promise<RefundCandidate[]> {
+  const { db, property } = await scope();
+  await requireBankAccount(db, property, input.accountId);
+  const credits = await readByIds<LinkedRow>(input.entryIds, (chunk, from, to) => db.from("bank_statement_entries").select(LINKED_COLUMNS)
+    .eq("property_id", property).eq("account_id", input.accountId).gt("amount_cents", 0).is("matched_at", null).in("id", chunk).order("id").range(from, to));
+  if (!credits.length) return [];
+  const since = credits.map(row => row.posted_on).sort()[0];
+  const total = credits.reduce((sum, row) => sum + Number(row.amount_cents), 0);
+  const rows = await readAllRows<LinkedRow & { category_code: string | null }>((from, to) => db.from("bank_statement_entries")
+    .select(`${LINKED_COLUMNS},category_code`).eq("property_id", property).eq("account_id", input.accountId)
+    .lt("amount_cents", 0).gt("amount_cents", -total).gte("posted_on", since).is("refund_of_entry_id", null)
+    .or(`category_code.is.null,category_code.eq.${REFUND_CATEGORY}`).order("id").range(from, to));
+  const payers = credits.map(row => payerName(row.description ?? ""));
+  return rows.map(row => {
+    const linked = linkedEntry(row);
+    return { ...linked, description: row.description, likely: payers.some(payer => samePerson(payer, linked.payerName)), refund: row.category_code === REFUND_CATEGORY };
+  }).filter(row => row.likely || row.refund)
+    .sort((a, b) => Number(b.likely) - Number(a.likely) || a.postedOn.localeCompare(b.postedOn) || a.id.localeCompare(b.id))
+    .slice(0, 30).map(({ id, postedOn, amountCents, payerName: payer, description, likely }) => ({ id, postedOn, amountCents, payerName: payer, description, likely }));
 }
 /** Desfaz a conciliação do crédito informado e de todo o grupo dele (os outros créditos ligados às mesmas entradas). */
 export async function unmatchBankEntry(input: { accountId: string; entryId: string; actor: string }) {
@@ -611,7 +670,7 @@ export async function bankSummary(input: { accountId: string; month?: string | n
       db.from("bank_statement_entries").select("posted_on,amount_cents,matched_at,category_code")
         .eq("property_id", property).eq("account_id", input.accountId).order("id").range(from, to)),
     matchedReceiptIds(db, property, input.accountId),
-    readAllRows<{ id: string; amount_cents: number | string; method: string }>((from, to) => db.from("financial_receipts").select("id,amount_cents,method")
+    readAllRows<{ id: string; amount_cents: number | string; method: string; description: string | null }>((from, to) => db.from("financial_receipts").select("id,amount_cents,method,description")
       .eq("property_id", property).eq("account_id", input.accountId).neq("status", "cancelled").order("id").range(from, to)),
   ]);
   for (const row of entries) {
@@ -623,7 +682,7 @@ export async function bankSummary(input: { accountId: string; month?: string | n
     else { add(summary.debits[situation === "classified" ? "classified" : "open"], amountCents); add(summary.debits.total, amountCents); }
   }
   for (const row of receipts) {
-    const state = receiptBankState({ method: row.method, matched: matchedReceipts.has(row.id), accountKind: "bank" });
+    const state = receiptBankState({ method: row.method, description: row.description, matched: matchedReceipts.has(row.id), accountKind: "bank" });
     if (state === "without") add(summary.receiptsWithoutBank, Number(row.amount_cents));
     if (state === "cash") add(summary.cashReceipts, Number(row.amount_cents));
   }

@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import type { BankAccountChoice, BankCategory, BankEntry, BankSearchCounts, BankSummary, ReceiptCandidate, ReceiptTotals } from "@/gestao/lib/finance/bank-statements.server";
+import type { BankAccountChoice, BankCategory, BankEntry, BankSearchCounts, BankSummary, ReceiptCandidate, ReceiptTotals, RefundCandidate } from "@/gestao/lib/finance/bank-statements.server";
 import {
   BANK_DIRECTIONS, BANK_DIRECTION_LABELS, RECEIPT_SCOPES, RECEIPT_SCOPE_LABELS, isPendingCategory, referenceFor, situationFilterLabel, situationFiltersFor,
   type BankDirection, type BankSituationFilter, type ReceiptScope,
@@ -13,7 +13,7 @@ import {
   isPicked, money, monthName, plural, progressHeadline, receiptPickState, receiptProgress, selectionPlan, sideRule, signedMoney, toggled,
   type ClassifyDraft, type ReconciliationInitial, type ReconciliationPane,
 } from "./bank-reconciliation-view";
-import { ClassifyDialog, ConfirmDialog, SelectionBar } from "./bank-statement-actions";
+import { ClassifyDialog, ConfirmDialog, RefundDialog, SelectionBar } from "./bank-statement-actions";
 import { BankStatementImport } from "./bank-statement-import";
 import { BankEntryRow, ListStatus, ReceiptRow, ScrollList } from "./bank-statement-lists";
 import { Meter, StatusTabs, type StatusTab } from "./bank-statement-progress";
@@ -23,7 +23,7 @@ import styles from "./bank-statement-board.module.css";
 
 type Listing = { entries: BankEntry[]; count: number; page: number; counts: BankSearchCounts | null };
 type CandidateListing = { candidates: ReceiptCandidate[]; count: number; page: number; totals: ReceiptTotals; overall: ReceiptTotals; months: string[] };
-type Dialog = { kind: "classify"; entries: BankEntry[] } | { kind: "difference" } | { kind: "undo"; entry: BankEntry } | null;
+type Dialog = { kind: "classify"; entries: BankEntry[] } | { kind: "difference" } | { kind: "refund" } | { kind: "undo"; entry: BankEntry } | null;
 type Posted = { ok: boolean; data: { error?: string; code?: string; [key: string]: unknown } | null };
 
 const EXTRATOS = "/api/financeiro/extratos";
@@ -32,7 +32,7 @@ const EXTRATOS = "/api/financeiro/extratos";
  * BANK_MATCH_AMOUNT_MISMATCH entra aqui porque a tela só oferece "Conciliar" quando as somas que ela conhece fecham (ou
  * ficam dentro do limite): se o servidor discorda, algum valor mudou depois que a lista foi carregada.
  */
-const STALE_CODES = new Set(["BANK_ENTRY_UNAVAILABLE", "BANK_RECEIPT_UNAVAILABLE", "BANK_RECEIPT_CHANGED", "BANK_MATCH_AMOUNT_MISMATCH"]);
+const STALE_CODES = new Set(["BANK_ENTRY_UNAVAILABLE", "BANK_RECEIPT_UNAVAILABLE", "BANK_REFUND_UNAVAILABLE", "BANK_RECEIPT_CHANGED", "BANK_MATCH_AMOUNT_MISMATCH"]);
 const AMOUNTS_CHANGED = "Algum valor mudou depois que a lista foi carregada, e as somas não fecham mais. A lista foi atualizada com os valores de agora: confira e marque de novo.";
 
 const SITUATION_TONES: Record<BankSituationFilter, StatusTab<string>["tone"]> = { open: "todo", matched: "ok", classified: "info", all: "info" };
@@ -60,6 +60,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
   const [systemTotals, setSystemTotals] = useState<Pick<CandidateListing, "totals" | "overall" | "months"> | null>(null);
   const [entries, setEntries] = useState<BankEntry[]>([]);
   const [receipts, setReceipts] = useState<ReceiptCandidate[]>([]);
+  const [refunds, setRefunds] = useState<RefundCandidate[]>([]);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [dialogError, setDialogError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -94,7 +95,10 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
   const categoryList = useRemoteJson<{ categories: BankCategory[] }>(gestaoPath(`${EXTRATOS}?view=categories`), 0);
   const categories = useMemo(() => (categoryList.data?.categories ?? []).filter(item => item.direction === direction), [categoryList.data, direction]);
 
-  const plan = useMemo(() => selectionPlan(direction, entries, receipts), [direction, entries, receipts]);
+  const plan = useMemo(() => selectionPlan(direction, entries, receipts, refunds), [direction, entries, receipts, refunds]);
+  // As devoluções possíveis dependem só do que está marcado no banco; busca quando a janela abre.
+  const refundOptions = useRemoteJson<{ refunds: RefundCandidate[] }>(dialog?.kind === "refund" && entries.length
+    ? gestaoPath(`${EXTRATOS}?${new URLSearchParams({ view: "refunds", accountId, entryIds: entries.map(entry => entry.id).join(",") })}`) : null, revision);
   const hasSelection = entries.length > 0 || receipts.length > 0;
   const rows = useMemo(() => mergeRows(listing.pages, page => page.entries), [listing.pages]);
   const candidateRows = useMemo(() => mergeRows(candidates.pages, page => page.candidates), [candidates.pages]);
@@ -103,7 +107,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
   const months = summary.data?.months ?? [];
   const statementEmpty = !!summary.data && summary.data.credits.total.count + summary.data.debits.total.count === 0;
 
-  function clearSelection() { setEntries([]); setReceipts([]); }
+  function clearSelection() { setEntries([]); setReceipts([]); setRefunds([]); }
   function chooseAccount(id: string) {
     setAccountId(id); setMonth(""); setCategory(""); setSearch(""); setReceiptSearch("");
     setReceiptScope("open"); setReceiptMonth(""); setSystemTotals(null);
@@ -133,7 +137,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     if (readOnly || !entryPickState(direction, entry, entries, receipts.length).allowed) return;
     // Marcou no banco: o próximo passo é achar o par entre as pendentes do sistema.
     if (credit && !isPicked(entries, entry.id)) setReceiptScope("open");
-    setEntries(current => toggled(current, entry)); setError(""); setNotice("");
+    setEntries(current => toggled(current, entry)); setRefunds([]); setError(""); setNotice("");
   }
   function toggleReceipt(candidate: ReceiptCandidate) {
     if (readOnly || !receiptPickState(candidate, entries.length, receipts).allowed) return;
@@ -166,10 +170,11 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     try { await action(); } finally { setBusy(false); }
   }
   const match = (allowDifference: boolean) => run(async () => {
-    const result = await post(`${EXTRATOS}/conciliar`, { accountId, entryIds: entries.map(entry => entry.id), receiptIds: receipts.map(receipt => receipt.id), allowDifference });
+    const result = await post(`${EXTRATOS}/conciliar`, { accountId, entryIds: entries.map(entry => entry.id), receiptIds: receipts.map(receipt => receipt.id),
+      ...(refunds.length ? { refundIds: refunds.map(refund => refund.id) } : {}), allowDifference });
     if (!result.ok) return fail(result, "Não foi possível conciliar. Nada foi gravado.", allowDifference);
     const difference = Number(result.data?.differenceCents ?? 0);
-    succeed(`Conciliado: ${plural(entries.length, "entrada do banco", "entradas do banco")} com ${plural(receipts.length, "entrada do sistema", "entradas do sistema")}.${difference ? ` Diferença anotada: ${signedMoney(difference)}.` : ""}`);
+    succeed(`Conciliado: ${plural(entries.length, "entrada do banco", "entradas do banco")} com ${plural(receipts.length, "entrada do sistema", "entradas do sistema")}.${refunds.length ? ` Devolução descontada: ${money(plan.refunds.cents)}.` : ""}${difference ? ` Diferença anotada: ${signedMoney(difference)}.` : ""}`);
   });
   const classify = (targets: readonly BankEntry[], draft: ClassifyDraft) => run(async () => {
     const result = await post(`${EXTRATOS}/classificar`, classifyBody(accountId, targets.map(entry => entry.id), draft));
@@ -308,7 +313,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
         <header className={styles.paneHeader}>
           <div><h2 id="system-pane-title">No sistema</h2>
             <p>Transações de entrada registradas{receiptMonth ? ` em ${monthName(receiptMonth)}` : ""} · <Link className={styles.paneLink} href={gestaoPath("/financeiro/transacoes")}>abrir Transações</Link></p></div>
-          {systemBar ? <strong className={styles.paneShare}>{progressHeadline(systemBar, { one: "entrada", many: "entradas" }).replace("no extrato", "pelo banco")}</strong> : null}
+          {systemBar ? <strong className={styles.paneShare}>{progressHeadline(systemBar, { one: "entrada", many: "entradas" }).replace("no extrato", "registrada")}</strong> : null}
           {systemBar ? <Meter bar={systemBar} label="Entradas do sistema conciliadas"/> : null}
         </header>
         <div className={styles.paneFilters}>
@@ -324,7 +329,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
             </select></label>
           </div>
           {reference || systemTotals?.totals.cash.count ? <p className={styles.resultLine}>{reference ? <span>Da mais parecida com {money(reference.amountCents)} para a menos parecida.</span>
-            : <span>Em Todas entram também {plural(systemTotals!.totals.cash.count, "recebida", "recebidas")} em dinheiro ({money(systemTotals!.totals.cash.cents)}), que não passam pelo banco.</span>}</p> : null}
+            : <span>Em Conciliadas {systemTotals!.totals.cash.count === 1 ? "está" : "estão"} também {plural(systemTotals!.totals.cash.count, "recebida", "recebidas")} em dinheiro ({money(systemTotals!.totals.cash.cents)}): baixa feita em mãos, sem passar pelo banco.</span>}</p> : null}
         </div>
         {systemRule ? <p className={styles.rule} id="system-rule" role="status">{systemRule}</p> : null}
         <ScrollList key={candidatesUrl} label="Entradas do sistema" shown={candidateRows.length} count={candidatesInfo?.count ?? 0}
@@ -344,20 +349,25 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     {notice || error || (hasSelection && !readOnly) ? <div className={styles.dock}>
       {error ? <p className={styles.error} role="alert"><span>{error}</span><button type="button" onClick={() => setError("")} aria-label="Fechar aviso">Fechar</button></p> : null}
       {notice ? <p className={styles.success} role="status"><span>{notice}</span><button type="button" onClick={() => setNotice("")} aria-label="Fechar aviso">Fechar</button></p> : null}
-      {hasSelection && !readOnly ? <SelectionBar direction={direction} plan={plan} entries={entries} receipts={receipts} busy={busy} pane={pane} onShowPane={showPane}
+      {hasSelection && !readOnly ? <SelectionBar direction={direction} plan={plan} entries={entries} receipts={receipts} refunds={refunds} busy={busy} pane={pane} onShowPane={showPane}
         onMatch={() => { if (plan.needsConfirmation) { setDialogError(""); setDialog({ kind: "difference" }); } else void match(false); }}
+        onDeduct={() => { setDialogError(""); setDialog({ kind: "refund" }); }}
+        onDropRefund={refund => setRefunds(current => current.filter(item => item.id !== refund.id))}
         onClassify={() => { setDialogError(""); setDialog({ kind: "classify", entries }); }} onClear={clearSelection}
-        onDropEntry={entry => setEntries(current => current.filter(item => item.id !== entry.id))}
+        onDropEntry={entry => { setEntries(current => current.filter(item => item.id !== entry.id)); setRefunds([]); }}
         onDropReceipt={receipt => setReceipts(current => current.filter(item => item.id !== receipt.id))}/> : null}
     </div> : null}
 
     {dialog?.kind === "classify" ? <ClassifyDialog direction={direction} entries={dialog.entries} categories={categories} categoriesFailed={categoryList.failed}
       categoriesLoading={categoryList.loading}
       busy={busy} error={dialogError} onSubmit={draft => void classify(dialog.entries, draft)} onClose={closeDialog}/> : null}
+    {dialog?.kind === "refund" ? <RefundDialog candidates={refundOptions.data?.refunds ?? []} loading={refundOptions.loading} failed={refundOptions.failed}
+      picked={refunds} onToggle={refund => setRefunds(current => toggled(current, refund))} onRetry={() => setRevision(value => value + 1)} onClose={closeDialog}/> : null}
     {dialog?.kind === "difference" && plan.difference ? <ConfirmDialog title="Conciliar com diferença" confirmLabel={plan.matchLabel ?? "Conciliar"}
       busy={busy} error={dialogError} onConfirm={() => void match(true)} onClose={closeDialog}>
       <dl className={styles.dialogSums}>
         <div><dt>Banco ({plan.bank.count})</dt><dd>{money(plan.bank.cents)}</dd></div>
+        {plan.refunds.count ? <div><dt>Devolvido ({plan.refunds.count})</dt><dd>{signedMoney(-plan.refunds.cents)}</dd></div> : null}
         <div><dt>Sistema ({plan.system.count})</dt><dd>{money(plan.system.cents)}</dd></div>
         <div data-total="true"><dt>Diferença</dt><dd>{signedMoney(plan.difference.differenceCents)}</dd></div>
       </dl>
@@ -368,7 +378,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
       onConfirm={() => void undo(dialog.entry)} onClose={closeDialog}>
       <p className={styles.dialogText}>{dialog.entry.groupSize > 1
         ? `Esta entrada do banco foi conciliada junto com ${dialog.entry.groupSize === 2 ? "outra entrada do banco" : `outras ${dialog.entry.groupSize - 1} entradas do banco`}. Desfazer solta o grupo inteiro: as ${dialog.entry.groupSize} entradas do banco e ${linkedText(dialog.entry.receipts.length)} voltam para Pendentes.`
-        : `A entrada do banco de ${money(dialog.entry.amountCents)} e ${linkedText(dialog.entry.receipts.length)} voltam para Pendentes.`}</p>
+        : `A entrada do banco de ${money(dialog.entry.amountCents)} e ${linkedText(dialog.entry.receipts.length)} voltam para Pendentes.`}{dialog.entry.refunds.length ? " A devolução descontada fica livre e continua classificada." : ""}</p>
       <p className={styles.helper}>Nenhum lançamento é apagado: só a ligação entre banco e sistema é desfeita.</p>
     </ConfirmDialog> : null}
   </div>;

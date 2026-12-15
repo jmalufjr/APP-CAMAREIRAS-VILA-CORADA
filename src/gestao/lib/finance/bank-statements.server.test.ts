@@ -23,7 +23,7 @@ vi.mock("@supabase/supabase-js", () => ({ createClient: () => ({
   },
 }) }));
 
-import { bankEntrySearchFilter, bankSummary, categorizeBankEntries, changeBankMatch, listBankCategories, listBankEntries, listReceiptCandidates, matchBankGroup } from "./bank-statements.server";
+import { bankEntrySearchFilter, bankSummary, categorizeBankEntries, changeBankMatch, listBankCategories, listBankEntries, listReceiptCandidates, listRefundCandidates, matchBankGroup } from "./bank-statements.server";
 
 const ACCOUNT = "b5c0e241-9e16-41dc-9a4a-728178a243c0";
 const queue = (table: string, ...results: { data?: unknown; error?: unknown; count?: number }[]) => { mock.results[table] = [...(mock.results[table] ?? []), ...results]; };
@@ -180,7 +180,7 @@ describe("listReceiptCandidates", () => {
     queue("bank_statement_matches", { data: [{ receipt_id: "r3" }] });
     const all = await listReceiptCandidates({ accountId: ACCOUNT, page: 1, scope: "all" });
     expect(all.candidates.map(item => [item.id, item.bankState])).toEqual([["r3", "with"], ["r1", "without"], ["r4", "cash"]]);
-    expect(all.totals).toEqual({ open: { count: 1, cents: 70000 }, matched: { count: 1, cents: 50000 }, all: { count: 3, cents: 170000 }, cash: { count: 1, cents: 50000 } });
+    expect(all.totals).toEqual({ open: { count: 1, cents: 70000 }, matched: { count: 2, cents: 100000 }, all: { count: 3, cents: 170000 }, cash: { count: 1, cents: 50000 } });
     expect(all.months).toEqual(["2026-08", "2026-06"]);
     queue("properties", { data: { id: "property" } }); queue("financial_accounts", { data: { id: ACCOUNT } });
     queue("financial_receipts", receipts); queue("bank_statement_matches", { data: [{ receipt_id: "r3" }] });
@@ -215,6 +215,37 @@ describe("listReceiptCandidates", () => {
     expect((await listReceiptCandidates({ accountId: ACCOUNT, page: 1, search: "150,00" })).candidates.map(item => item.id)).toEqual(["r1"]);
     queue("properties", { data: { id: "property" } }); queue("financial_accounts", { data: { id: ACCOUNT } }); queue("financial_receipts", receipts);
     expect((await listReceiptCandidates({ accountId: ACCOUNT, page: 1, search: "joao" })).candidates.map(item => item.id)).toEqual(["r2"]);
+  });
+});
+
+describe("devolução descontada", () => {
+  it("a entrada conciliada mostra a devolução, e a saída mostra de onde foi descontada", async () => {
+    queue("bank_statement_entries",
+      { data: [entry("c1", 648000, { matched_at: "2026-08-03T10:00:00Z" }), entry("d1", -324000, { category_code: "devolucao_hospede", refund_of_entry_id: "c1" })], count: 2 },
+      { data: [{ ...entry("d1", -324000), refund_of_entry_id: "c1" }] }, { data: [entry("c1", 648000)] });
+    queue("bank_statement_matches", { data: [{ entry_id: "c1", receipt_id: "r1" }] }, { data: [{ entry_id: "c1", receipt_id: "r1" }] });
+    queue("financial_receipts", { data: [{ id: "r1", receipt_code: "REC-1", amount_cents: 324000 }] });
+    const { entries } = await listBankEntries({ accountId: ACCOUNT, page: 1 });
+    expect(entries[0]).toMatchObject({ id: "c1", refunds: [{ id: "d1", amountCents: -324000 }], refundOf: null });
+    expect(entries[1]).toMatchObject({ id: "d1", situation: "classified", refunds: [], refundOf: { id: "c1", amountCents: 648000 } });
+  });
+  it("oferece a mesma pessoa primeiro, depois as classificadas como devolução; saída comum fica de fora", async () => {
+    const out = (id: string, amount: number, name: string, category: string | null) => entry(id, amount, { description: `Pix - Enviado · 04/08 10:00 ${name}`, category_code: category });
+    queue("bank_statement_entries", { data: [entry("c1", 648000)] },
+      { data: [out("d1", -1000, "PADARIA CENTRAL LTDA", null), out("d2", -5000, "ANA PAULA LIMA", "devolucao_hospede"), out("d3", -324000, "Maria Da", null)] });
+    expect((await listRefundCandidates({ accountId: ACCOUNT, entryIds: ["c1"] })).map(item => [item.id, item.likely])).toEqual([["d3", true], ["d2", false]]);
+    const steps = stepsOf("bank_statement_entries", 1);
+    expect(steps).toContainEqual(["gt", "amount_cents", -648000]);
+    expect(steps).toContainEqual(["gte", "posted_on", "2026-08-02"]);
+    expect(steps).toContainEqual(["is", "refund_of_entry_id", null]);
+  });
+  it("concilia descontando pela função com devoluções", async () => {
+    mock.rpc.mockResolvedValue({ data: 0, error: null });
+    await matchBankGroup({ accountId: ACCOUNT, entryIds: ["c1"], receiptIds: ["r1"], refundIds: ["d1"], allowDifference: false, actor: "ana" });
+    expect(mock.rpc).toHaveBeenCalledWith("match_bank_statement_group_with_refunds", expect.objectContaining({ target_entries: ["c1"], target_refunds: ["d1"] }));
+    mock.rpc.mockResolvedValue({ data: null, error: { message: "BANK_REFUND_UNAVAILABLE" } });
+    queue("properties", { data: { id: "property" } });
+    await expect(matchBankGroup({ accountId: ACCOUNT, entryIds: ["c1"], receiptIds: ["r1"], refundIds: ["d1"], allowDifference: false, actor: "ana" })).rejects.toThrow("BANK_REFUND_UNAVAILABLE");
   });
 });
 

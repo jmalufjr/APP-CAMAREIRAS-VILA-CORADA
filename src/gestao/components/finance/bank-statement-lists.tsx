@@ -78,6 +78,7 @@ export function BankEntryRow({ entry, pick, selectable, readOnly, busy, describe
       </span>
       {categorized && (entry.reservationReference || entry.categoryNote) ? <small>
         {entry.reservationReference ? `Reserva ${entry.reservationReference}` : ""}{entry.reservationReference && entry.categoryNote ? " · " : ""}{entry.categoryNote ?? ""}</small> : null}
+      {entry.refundOf ? <small>Descontada da entrada de {money(entry.refundOf.amountCents)} em {shortDate(entry.refundOf.postedOn)}</small> : null}
     </span>
     <b className={styles.amount} data-sign={credit ? "credit" : "debit"}>{signedMoney(entry.amountCents)}</b>
   </>;
@@ -93,13 +94,15 @@ export function BankEntryRow({ entry, pick, selectable, readOnly, busy, describe
       <span>Ligada a {entry.receipts.length ? entry.receipts.map((receipt, index) => <span key={receipt.id} title={money(receipt.amountCents)}>{index ? ", " : ""}
         <OpenLink href={receiptHref(receipt.id)} label={`${receipt.code}, abrir transação`}>{receipt.code}</OpenLink></span>) : "entrada do sistema"}
         {entry.groupSize > 1 ? ` · junto com ${entry.groupSize === 2 ? "outra entrada do banco" : `outras ${entry.groupSize - 1} entradas do banco`}` : ""}
+        {entry.refunds.length ? <em> · já descontada a devolução de {entry.refunds.map((refund, index) => <span key={refund.id}>{index ? ", " : ""}<OpenLink href={entryHref(refund.id)}
+          label={`Devolução de ${money(Math.abs(refund.amountCents))}, abrir transação`}>{money(Math.abs(refund.amountCents))} em {shortDate(refund.postedOn)}</OpenLink></span>)}</em> : null}
         {entry.differenceCents !== 0 ? <em> · diferença aceita de {signedMoney(entry.differenceCents)}</em> : null}</span>
       {!readOnly ? <button type="button" className={styles.rowAction} disabled={busy} onClick={onUndo}>Desfazer</button> : null}
     </div> : null}
     {!matched ? <div className={styles.rowFoot} data-align="end">
       <OpenLink href={entryHref(entry.id)} label={`Abrir transação ${title}, ${signedMoney(entry.amountCents)}`}>Abrir transação</OpenLink>
       {reservationCodes(entry.reservationReference).map(code => <ReservationLink key={code} reference={code}/>)}
-      {categorized && !readOnly ? <>
+      {categorized && !readOnly && !entry.refundOf ? <>
         <button type="button" className={styles.rowAction} disabled={busy} onClick={onReclassify}>Mudar</button>
         <button type="button" className={styles.rowAction} disabled={busy} onClick={onUnclassify}>Tirar classificação</button>
       </> : null}
@@ -123,7 +126,7 @@ function reservationText(candidate: ReceiptCandidate): string | null {
   return `${guest}${candidate.reservationCount === 1 ? "Reserva" : "Reservas"} ${shown}${rest > 0 ? ` e mais ${rest}` : ""}`;
 }
 
-/** Linha de entrada do sistema (recebimento) ainda sem extrato. Dinheiro (só aparece em "todas") nunca tem caixa de marcar. */
+/** Linha de entrada do sistema (recebimento) . Recebida em dinheiro já está resolvida: nunca tem caixa de marcar. */
 export function ReceiptRow({ candidate, pick, readOnly, busy, describedBy, onToggle }: {
   candidate: ReceiptCandidate; pick: PickState; readOnly: boolean; busy: boolean; describedBy?: string; onToggle: () => void;
 }) {
@@ -136,7 +139,7 @@ export function ReceiptRow({ candidate, pick, readOnly, busy, describedBy, onTog
       {reservation ? <small className={styles.guest}>{reservation}</small> : null}
       <small>{methodLabel(candidate.method)}{candidate.description ? ` · ${candidate.description}` : ""}</small>
       {near || candidate.bankState !== "without" ? <span className={styles.tags}>
-        {candidate.bankState !== "without" ? <span className={styles.tag} data-tone={candidate.bankState === "with" ? "matched" : "classified"}>{RECEIPT_BANK_LABELS[candidate.bankState]}</span> : null}
+        {candidate.bankState !== "without" ? <span className={styles.tag} data-tone={"matched"}>{RECEIPT_BANK_LABELS[candidate.bankState]}</span> : null}
         {near ? <small data-near={candidate.amountDeltaCents === 0}>{near}</small> : null}
       </span> : null}
     </span>

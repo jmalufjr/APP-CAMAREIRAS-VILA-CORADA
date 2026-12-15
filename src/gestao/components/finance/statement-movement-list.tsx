@@ -50,7 +50,7 @@ export function StatementMovementList({ direction, eyebrow, title, description, 
                 {direction === "out" ? <path d="M12 21V7m0 0-5 5m5-5 5 5M4 4h16"/> : <path d="M12 3v14m0 0-5-5m5 5 5-5M4 20h16"/>}</svg></span>
               <time dateTime={movement.postedOn}>{date(movement.postedOn)}</time>
               <div className={styles.identity}><strong>{movement.payerName ?? movement.description}</strong><span>{detail || (direction === "out" ? "Saída do banco" : "Entrada do banco")}{codes.map(code => <Fragment key={code}> · <Link href={gestaoPath(`/reservas/${encodeURIComponent(code)}`)}>Reserva {code}</Link></Fragment>)}
-                {movement.receipts.map(receipt => <Fragment key={receipt.id}> · <Link href={gestaoPath(`/financeiro/transacoes?receiptId=${encodeURIComponent(receipt.id)}`)}>Ligada a {receipt.code}</Link></Fragment>)}</span></div>
+                {movement.receipts.map(receipt => <Fragment key={receipt.id}> · <Link href={gestaoPath(`/financeiro/transacoes?receiptId=${encodeURIComponent(receipt.id)}`)}>Ligada a {receipt.code}</Link></Fragment>)}{movement.refunds.map(refund => <Fragment key={refund.id}> · Descontada a devolução de {money(Math.abs(refund.amountCents))}</Fragment>)}{movement.refundOf ? ` · Descontada da entrada de ${money(movement.refundOf.amountCents)}` : ""}</span></div>
               <span className={styles.account}>{movement.accountName}<small>{movement.bankType ?? "Extrato do banco"}</small></span>
               <strong className={styles.amount}>{direction === "in" ? "+" : ""}{money(movement.amountCents)}</strong>
               <span className={styles.movementState}>

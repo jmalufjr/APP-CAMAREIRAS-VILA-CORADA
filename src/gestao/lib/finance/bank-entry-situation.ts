@@ -59,17 +59,25 @@ export type ReceiptBankState = "with" | "without" | "cash";
 export const RECEIPT_BANK_LABELS: Record<ReceiptBankState, string> = {
   with: "Conciliada", without: "Pendente", cash: "Dinheiro (não passa no banco)",
 };
-/** Filtro do lado "No sistema": a conciliar, já ligadas ao banco, ou todas (com as recebidas em dinheiro). */
+/** Filtro do lado "No sistema": a conciliar, conciliadas (ligadas ao banco ou recebidas em dinheiro), ou todas. */
 export type ReceiptScope = "open" | "matched" | "all";
 export const RECEIPT_SCOPES: readonly ReceiptScope[] = ["open", "matched", "all"];
 export const RECEIPT_SCOPE_LABELS: Record<ReceiptScope, string> = { open: "Pendentes", matched: "Conciliadas", all: "Todas" };
 /**
- * Dinheiro nunca aparece no extrato: forma "cash" ou entrada lançada em conta que não é bancária (caixa).
- * Uma entrada já ligada a um crédito é sempre "Conciliada", qualquer que seja a forma.
+ * Entrada recebida em dinheiro. A conta do banco não aceita a forma "cash", então o dinheiro que vem da Stays e do consumo
+ * entra como "other" com a marca na descrição: "Dinheiro (Stays)" ou "… · dinheiro · conta …" (migração 10).
  */
-export function receiptBankState(receipt: { method: string; matched: boolean; accountKind?: string | null }): ReceiptBankState {
+export function isCashReceipt(receipt: { method: string; description?: string | null }): boolean {
+  if (receipt.method === "cash") return true;
+  return receipt.method === "other" && /^dinheiro \(stays\)|· dinheiro ·/i.test((receipt.description ?? "").trim());
+}
+/**
+ * Dinheiro nunca aparece no extrato: recebido em dinheiro (ver isCashReceipt) ou lançado em conta que não é bancária (caixa).
+ * A comprovação já foi feita na mão, então não fica pendente. Uma entrada já ligada a um crédito é sempre "Conciliada".
+ */
+export function receiptBankState(receipt: { method: string; description?: string | null; matched: boolean; accountKind?: string | null }): ReceiptBankState {
   if (receipt.matched) return "with";
-  if (receipt.method === "cash" || (receipt.accountKind != null && receipt.accountKind !== "bank")) return "cash";
+  if (isCashReceipt(receipt) || (receipt.accountKind != null && receipt.accountKind !== "bank")) return "cash";
   return "without";
 }
 
@@ -107,6 +115,17 @@ export const CATEGORY_NOTE_MAX = 300;
  */
 export function reservationCodes(text: string | null | undefined): string[] {
   return [...new Set((text ?? "").split(/[^A-Za-z0-9]+/).filter(part => /^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9]{5}$/.test(part)))];
+}
+
+/** Saída que é (ou pode ser) devolução a hóspede: só ela pode ser descontada de uma entrada conciliada. */
+export const REFUND_CATEGORY = "devolucao_hospede";
+export const MATCH_MAX_REFUNDS = 20;
+/** O extrato corta o nome no fim: basta o primeiro nome igual e o segundo começar igual. */
+export function samePerson(a: string | null, b: string | null): boolean {
+  const words = (value: string | null) => (value ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/\s+/).filter(Boolean);
+  const [first, second] = [words(a), words(b)];
+  if (first.length < 2 || second.length < 2 || first[0] !== second[0]) return false;
+  return first[1].startsWith(second[1]) || second[1].startsWith(first[1]);
 }
 
 export type MatchShape = "ok" | "empty" | "many_to_many" | "too_many";

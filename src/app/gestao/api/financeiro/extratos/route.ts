@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { requestHasDirectorSession, requestSessionIdentity } from "@/gestao/lib/auth/manual-transaction-request-auth.server";
-import { bankSummary, importStatement, listBankCategories, listBankEntries, listBankImports, listReceiptCandidates, previewStatement } from "@/gestao/lib/finance/bank-statements.server";
-import { BANK_DIRECTIONS, BANK_SITUATION_FILTERS, CATEGORY_CODE_PATTERN, RECEIPT_SCOPES, type BankDirection, type BankSituationFilter, type ReceiptScope } from "@/gestao/lib/finance/bank-entry-situation";
+import { bankSummary, importStatement, listBankCategories, listBankEntries, listBankImports, listReceiptCandidates, listRefundCandidates, previewStatement } from "@/gestao/lib/finance/bank-statements.server";
+import { BANK_DIRECTIONS, BANK_SITUATION_FILTERS, CATEGORY_CODE_PATTERN, MATCH_MAX_ENTRIES, RECEIPT_SCOPES, type BankDirection, type BankSituationFilter, type ReceiptScope } from "@/gestao/lib/finance/bank-entry-situation";
 import { isUuid } from "@/gestao/lib/finance/reservation-receivables";
 import { isCalendarDate } from "@/gestao/lib/finance/transaction-classification";
 import { json, pageParam, readFailure } from "./respostas";
@@ -38,6 +38,11 @@ export async function GET(request: NextRequest) {
     const accountId = params.get("accountId") ?? "";
     if (!isUuid(accountId)) return json({ error: "Selecione uma conta bancária." }, 400);
     if (view === "imports") return json({ imports: await listBankImports(accountId) });
+    if (view === "refunds") {
+      const entryIds = (params.get("entryIds") ?? "").split(",");
+      if (entryIds.length > MATCH_MAX_ENTRIES || !entryIds.every(isUuid)) return invalid();
+      return json({ refunds: await listRefundCandidates({ accountId, entryIds }) });
+    }
     const month = params.get("month") || null;
     if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return invalid();
     if (view === "summary") return json(await bankSummary({ accountId, month }));

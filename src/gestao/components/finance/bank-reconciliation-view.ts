@@ -57,7 +57,7 @@ export function debitProgress(debits: { open: Line; classified: Line; total: Lin
     segments: [{ key: "classified", percent: width(debits.classified.count, debits.total.count) }],
   };
 }
-/** Entradas do sistema: resolvido = já ligadas ao banco. As recebidas em dinheiro ficam de fora da conta. */
+/** Entradas do sistema: resolvido = ligadas ao banco ou recebidas em dinheiro (já confirmadas em mãos). */
 export function receiptProgress(totals: { open: Line; matched: Line }): ProgressBar {
   const total = { count: totals.open.count + totals.matched.count, cents: totals.open.cents + totals.matched.cents };
   return creditProgress({ open: totals.open, matched: totals.matched, classified: { count: 0, cents: 0 }, total });
@@ -153,8 +153,9 @@ export function parseReconciliationQuery(raw: RawParams, accountIds: readonly st
 // Seleção
 // ---------------------------------------------------------------------------------------------------------------------
 type Picked = { id: string };
-export type EntryLike = Picked & { amountCents: number; postedOn: string; situation: BankSituation };
+export type EntryLike = Picked & { amountCents: number; postedOn: string; situation: BankSituation; refundOf?: { id: string } | null };
 export type ReceiptLike = Picked & { amountCents: number; matched?: boolean; bankState?: ReceiptBankState };
+export type RefundLike = Picked & { amountCents: number };
 
 export const isPicked = (list: readonly Picked[], id: string) => list.some(item => item.id === id);
 export function toggled<T extends Picked>(list: readonly T[], item: T): T[] {
@@ -172,6 +173,7 @@ export function entryPickState(direction: BankDirection, entry: EntryLike, entri
   const picked = isPicked(entries, entry.id);
   if (picked) return { picked, allowed: true, reason: null };
   if (entry.situation === "matched") return { picked, allowed: false, reason: "Já conciliada. Para mudar, use Desfazer." };
+  if (entry.refundOf) return { picked, allowed: false, reason: "Já descontada de uma entrada conciliada. Para mudar, desfaça a conciliação dela." };
   if (direction === "debit") {
     return entries.length < CLASSIFY_MAX_ENTRIES ? { picked, allowed: true, reason: null }
       : { picked, allowed: false, reason: `Limite de ${CLASSIFY_MAX_ENTRIES} saídas por vez.` };
@@ -204,18 +206,22 @@ export function sideRule(side: "entry" | "receipt", entryCount: number, receiptC
 // ---------------------------------------------------------------------------------------------------------------------
 export type SelectionPlan = {
   kind: "none" | "debits" | "bank_only" | "system_only" | "exact" | "within_limit" | "over_limit";
-  bank: { count: number; cents: number }; system: { count: number; cents: number };
+  /** bank = só o que entrou; refunds = devoluções a descontar (positivo). */
+  bank: { count: number; cents: number }; system: { count: number; cents: number }; refunds: { count: number; cents: number };
   /** banco − sistema; null enquanto um dos lados está vazio. */
   difference: MatchDifference | null;
   canMatch: boolean; needsConfirmation: boolean; canClassify: boolean;
+  /** Entrou mais do que está no sistema: parte pode ter sido devolvida ao hóspede. */
+  canDeduct: boolean;
   matchLabel: string | null;
   /** Frase curta que diz o próximo passo (ou por que não dá para conciliar). */
   hint: string;
 };
-export function selectionPlan(direction: BankDirection, entries: readonly EntryLike[], receipts: readonly ReceiptLike[]): SelectionPlan {
+export function selectionPlan(direction: BankDirection, entries: readonly EntryLike[], receipts: readonly ReceiptLike[], deducted: readonly RefundLike[] = []): SelectionPlan {
   const bank = { count: entries.length, cents: entries.reduce((sum, entry) => sum + entry.amountCents, 0) };
   const system = { count: receipts.length, cents: receipts.reduce((sum, receipt) => sum + receipt.amountCents, 0) };
-  const base = { bank, system, difference: null, canMatch: false, needsConfirmation: false, canClassify: false, matchLabel: null };
+  const refunds = { count: deducted.length, cents: deducted.reduce((sum, refund) => sum + Math.abs(refund.amountCents), 0) };
+  const base = { bank, system, refunds, difference: null, canMatch: false, needsConfirmation: false, canClassify: false, canDeduct: false, matchLabel: null };
   if (direction === "debit") {
     return bank.count ? { ...base, kind: "debits", canClassify: true, hint: "Escolha a categoria destas saídas." }
       : { ...base, kind: "none", hint: "Marque as saídas que quer classificar." };
@@ -226,18 +232,19 @@ export function selectionPlan(direction: BankDirection, entries: readonly EntryL
       hint: "Agora marque em “No sistema” a entrada que corresponde. Se este dinheiro não é de hóspede, classifique." };
   }
   if (!bank.count) return { ...base, kind: "system_only", hint: "Agora marque em “No banco” a entrada do banco que pagou esta entrada do sistema." };
-  const difference = matchDifference(entries.map(entry => entry.amountCents), receipts.map(receipt => receipt.amountCents));
+  const difference = matchDifference([...entries, ...deducted.map(refund => ({ amountCents: -Math.abs(refund.amountCents) }))].map(entry => entry.amountCents), receipts.map(receipt => receipt.amountCents));
   if (difference.state === "exact") {
-    return { ...base, kind: "exact", difference, canMatch: true, matchLabel: "Conciliar", hint: "Os valores fecham." };
+    return { ...base, kind: "exact", difference, canMatch: true, matchLabel: "Conciliar", hint: refunds.count ? "Os valores fecham, já descontada a devolução." : "Os valores fecham." };
   }
   const gap = money(Math.abs(difference.differenceCents));
   const side = difference.differenceCents > 0 ? "a mais" : "a menos";
+  const canDeduct = difference.differenceCents > 0;
   if (difference.state === "within_limit") {
-    return { ...base, kind: "within_limit", difference, canMatch: true, needsConfirmation: true,
+    return { ...base, kind: "within_limit", difference, canDeduct, canMatch: true, needsConfirmation: true,
       matchLabel: `Conciliar com diferença de ${gap}`, hint: `O banco tem ${gap} ${side} que o sistema.` };
   }
-  return { ...base, kind: "over_limit", difference,
-    hint: `O banco tem ${gap} ${side} que o sistema. O máximo aceito aqui é ${money(difference.limitCents)}: confira o que está marcado.` };
+  return { ...base, kind: "over_limit", difference, canDeduct,
+    hint: `O banco tem ${gap} ${side} que o sistema. O máximo aceito aqui é ${money(difference.limitCents)}: confira o que está marcado${canDeduct ? " ou desconte o que foi devolvido ao hóspede" : ""}.` };
 }
 /** Texto da confirmação de "conciliar com diferença". */
 export function differenceExplanation(difference: MatchDifference): string {

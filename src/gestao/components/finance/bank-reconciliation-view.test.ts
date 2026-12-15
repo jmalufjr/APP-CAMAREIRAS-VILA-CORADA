@@ -188,6 +188,21 @@ describe("barra de seleção", () => {
   });
 });
 
+describe("descontar devolução", () => {
+  it("entrou mais do que está no sistema: oferece descontar; com a devolução, os valores fecham", () => {
+    const credit = entry("c1", 648_000), receipts = [{ id: "r1", amountCents: 162_000 }, { id: "r2", amountCents: 162_000 }];
+    expect(selectionPlan("credit", [credit], receipts)).toMatchObject({ kind: "over_limit", canMatch: false, canDeduct: true, hint: expect.stringContaining("devolvido ao hóspede") });
+    expect(selectionPlan("credit", [credit], receipts, [{ id: "d1", amountCents: -324_000 }]))
+      .toMatchObject({ kind: "exact", canMatch: true, canDeduct: false, bank: { count: 1, cents: 648_000 }, refunds: { count: 1, cents: 324_000 } });
+  });
+  it("entrou menos: não há o que descontar", () => {
+    expect(selectionPlan("credit", [entry("c1", 50_000)], [{ id: "r1", amountCents: 90_000 }])).toMatchObject({ kind: "over_limit", canDeduct: false });
+  });
+  it("saída já descontada não pode ser marcada para classificar", () => {
+    expect(entryPickState("debit", { ...entry("d1", -324_000, "classified"), refundOf: { id: "c1" } }, [], 0)).toMatchObject({ allowed: false });
+  });
+});
+
 describe("classificar", () => {
   it("valida como a rota", () => {
     expect(classifyDraftError({ categoryCode: "", note: "", reservationReference: "" })).toBe("Escolha uma categoria.");

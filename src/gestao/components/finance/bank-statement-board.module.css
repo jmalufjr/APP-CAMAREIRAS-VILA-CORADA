@@ -192,6 +192,12 @@ label.rowMain[data-blocked=true]>:not(input){opacity:.55}
 .dialogLead{display:grid;gap:.2rem;padding:.7rem .85rem;border-left:4px solid #a77b4b;border-radius:.5rem;background:#f8f1eb;font-size:.84rem;font-variant-numeric:tabular-nums}
 .dialogLead b{color:var(--plum)}
 .dialogLead span{color:var(--muted);font-size:.74rem;overflow-wrap:anywhere}
+.refundList{display:grid;gap:.4rem;max-height:18rem;margin:0;padding:0;overflow:auto;list-style:none}
+.refundList label{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:.65rem;min-height:2.75rem;padding:.5rem .7rem;border:1px solid var(--line);border-radius:.6rem;font-size:.84rem;cursor:pointer}
+.refundList input{width:1.15rem;min-height:0;height:1.15rem;padding:0}
+.refundList span{display:grid;gap:.1rem;min-width:0;overflow-wrap:anywhere}
+.refundList small{color:var(--muted);font-size:.74rem}
+.refundList b{font-variant-numeric:tabular-nums;white-space:nowrap}
 .dialogText{font-size:.86rem;line-height:1.5}
 .dialogSums{display:grid;gap:0;margin:0;font-variant-numeric:tabular-nums}
 .dialogSums div{display:flex;justify-content:space-between;gap:1rem;padding:.45rem 0;border-bottom:1px solid var(--line);font-size:.84rem}

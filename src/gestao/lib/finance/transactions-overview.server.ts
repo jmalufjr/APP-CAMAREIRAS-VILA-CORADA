@@ -1,8 +1,8 @@
 import "server-only";
 import { PENDING_CREDIT_CATEGORIES, cleanSearch, isPendingCategory, receiptBankState, searchesText, type BankSituation, type ReceiptBankState } from "./bank-entry-situation";
 import {
-  BANK_ENTRY_COLUMNS, bankCategoryLabels, bankEntrySearchFilter, bankReadError, bankScope, mapBankEntry, matchedReceiptIds,
-  readAllRows, readByIds, receiptContexts, receiptIdsByReservationSearch, type BankDb, type BankEntry, type BankEntryRow, type ReceiptContext,
+  BANK_ENTRY_COLUMNS, bankCategoryLabels, bankEntrySearchFilter, bankReadError, bankScope, deductedRefunds, mapBankEntry, matchedReceiptIds,
+  readAllRows, readByIds, receiptContexts, refundedCredits, receiptIdsByReservationSearch, type BankDb, type BankEntry, type BankEntryRow, type ReceiptContext,
 } from "./bank-statements.server";
 import {
   RECEIPT_KIND_LABELS, buildBreakdown, receiptKind, resolvedShare,
@@ -18,7 +18,7 @@ export const UNCLASSIFIED_KEY = "sem_classificacao";
 export type TransactionsSummary = {
   /** Entradas: entradas do sistema (não canceladas) + créditos do extrato classificados e não ligados a entrada ("só no extrato"). */
   in: MoneyLine;
-  /** Saídas: todos os débitos do extrato do período. Centavos negativos. */
+  /** Saídas: débitos do extrato do período, fora as devoluções já descontadas na conciliação. Centavos negativos. */
   out: MoneyLine;
   /** Entradas + saídas (saídas são negativas). */
   resultCents: number;
@@ -42,18 +42,18 @@ const add = (target: MoneyLine, cents: number) => { target.count += 1; target.ce
 /** Resumo do período com quebra por categoria. Lê o período inteiro (páginas de 1000) e soma aqui. */
 export async function transactionsSummary(period: TransactionPeriod = {}): Promise<TransactionsSummary> {
   const { db, property } = await bankScope();
-  type ReceiptRow = { id: string; amount_cents: number | string; method: string; account_id: string; distributed_cents: number | string | null };
-  type EntryRow = { amount_cents: number | string; matched_at: string | null; category_code: string | null };
+  type ReceiptRow = { id: string; amount_cents: number | string; method: string; description: string | null; account_id: string; distributed_cents: number | string | null };
+  type EntryRow = { amount_cents: number | string; matched_at: string | null; category_code: string | null; refund_of_entry_id?: string | null };
   const [receipts, entries, matched, accounts, labels, batches] = await Promise.all([
     readAllRows<ReceiptRow>((from, to) => {
-      let query = db.from("financial_receipts").select("id,amount_cents,method,account_id,distributed_cents")
+      let query = db.from("financial_receipts").select("id,amount_cents,method,description,account_id,distributed_cents")
         .eq("property_id", property).neq("status", "cancelled");
       if (period.dateFrom) query = query.gte("effective_date", period.dateFrom);
       if (period.dateTo) query = query.lte("effective_date", period.dateTo);
       return query.order("id").range(from, to);
     }),
     readAllRows<EntryRow>((from, to) => {
-      let query = db.from("bank_statement_entries").select("amount_cents,matched_at,category_code").eq("property_id", property);
+      let query = db.from("bank_statement_entries").select("amount_cents,matched_at,category_code,refund_of_entry_id").eq("property_id", property);
       if (period.dateFrom) query = query.gte("posted_on", period.dateFrom);
       if (period.dateTo) query = query.lte("posted_on", period.dateTo);
       return query.order("id").range(from, to);
@@ -83,7 +83,7 @@ export async function transactionsSummary(period: TransactionPeriod = {}): Promi
   const outItems: typeof inItems = [];
   for (const row of receipts) {
     const cents = Number(row.amount_cents);
-    const state = receiptBankState({ method: row.method, matched: matched.has(row.id), accountKind: accounts.get(row.account_id)?.kind ?? null });
+    const state = receiptBankState({ method: row.method, description: row.description, matched: matched.has(row.id), accountKind: accounts.get(row.account_id)?.kind ?? null });
     add(receiptTotals.total, cents);
     add(state === "with" ? receiptTotals.withBank : state === "cash" ? receiptTotals.cash : receiptTotals.withoutBank, cents);
     const kind: ReceiptKind = receiptKind({ batchChannel: batchChannel.get(row.id) ?? null, parts: parts.get(row.id) ?? [] });
@@ -101,6 +101,8 @@ export async function transactionsSummary(period: TransactionPeriod = {}): Promi
         inItems.push({ key: row.category_code, label: labels.get(row.category_code) ?? row.category_code, source: "statement", cents });
       } else add(statement.creditsOpen, cents);
     } else if (cents < 0) {
+      // Devolução descontada na conciliação: a entrada do sistema já é o valor que ficou. Contar aqui seria descontar duas vezes.
+      if (row.refund_of_entry_id) continue;
       add(out, cents);
       add(row.category_code ? statement.debitsClassified : statement.debitsOpen, cents);
       outItems.push(row.category_code
@@ -140,7 +142,8 @@ export async function getStatementMovement(entryId: string): Promise<StatementMo
     if (linked.error) throw bankReadError(linked.error);
     receipts = (linked.data ?? []).map(receipt => ({ id: receipt.id, code: receipt.receipt_code, amountCents: Number(receipt.amount_cents) }));
   }
-  return { ...mapBankEntry(row, labels), receipts, accountId: row.account_id, accountName: accounts.get(row.account_id)?.name ?? "Conta bancária" };
+  const [refunds, refundedFrom] = await Promise.all([deductedRefunds(db, property, row.matched_at ? [row.id] : []), refundedCredits(db, property, [row])]);
+  return { ...mapBankEntry(row, labels, { receipts, refunds: refunds.get(row.id) ?? [], refundOf: row.refund_of_entry_id ? refundedFrom.get(row.refund_of_entry_id) ?? null : null }), accountId: row.account_id, accountName: accounts.get(row.account_id)?.name ?? "Conta bancária" };
 }
 export type StatementMovement = BankEntry & { accountId: string; accountName: string };
 /**
@@ -178,8 +181,8 @@ export async function listStatementMovements(input: TransactionPeriod & {
     .range((page - 1) * pageSize, page * pageSize - 1);
   if (error) throw bankReadError(error);
   const rows = (data ?? []) as unknown as BankEntryRow[];
-  const [labels, accounts] = await Promise.all([bankCategoryLabels(db), accountKinds(db, property)]);
-  const movements: StatementMovement[] = rows.map(row => ({ ...mapBankEntry(row, labels), accountId: row.account_id,
+  const [labels, accounts, refundedFrom] = await Promise.all([bankCategoryLabels(db), accountKinds(db, property), refundedCredits(db, property, rows)]);
+  const movements: StatementMovement[] = rows.map(row => ({ ...mapBankEntry(row, labels, { refundOf: row.refund_of_entry_id ? refundedFrom.get(row.refund_of_entry_id) ?? null : null }), accountId: row.account_id,
     accountName: accounts.get(row.account_id)?.name ?? "Conta bancária" }));
   return { movements, count: count ?? 0, page, pageSize };
 }
@@ -196,8 +199,8 @@ export async function listReceiptOverview(receiptIds: readonly string[]): Promis
   if (!ids.length) return {};
   const { db, property } = await bankScope();
   const [receipts, matches, accounts] = await Promise.all([
-    readByIds<{ id: string; method: string; account_id: string }>(ids, (chunk, from, to) => db.from("financial_receipts")
-      .select("id,method,account_id").eq("property_id", property).in("id", chunk).order("id").range(from, to)),
+    readByIds<{ id: string; method: string; description: string | null; account_id: string }>(ids, (chunk, from, to) => db.from("financial_receipts")
+      .select("id,method,description,account_id").eq("property_id", property).in("id", chunk).order("id").range(from, to)),
     readByIds<{ receipt_id: string }>(ids, (chunk, from, to) => db.from("bank_statement_matches").select("receipt_id")
       .eq("property_id", property).is("revoked_at", null).in("receipt_id", chunk).order("id").range(from, to)),
     accountKinds(db, property),
@@ -209,7 +212,7 @@ export async function listReceiptOverview(receiptIds: readonly string[]): Promis
     const context = contexts.get(row.id);
     if (!context) continue;
     overview[row.id] = { ...context, kindLabel: RECEIPT_KIND_LABELS[context.kind], accountId: row.account_id ?? null,
-      bankState: receiptBankState({ method: row.method, matched: matched.has(row.id), accountKind: accounts.get(row.account_id)?.kind ?? null }) };
+      bankState: receiptBankState({ method: row.method, description: row.description, matched: matched.has(row.id), accountKind: accounts.get(row.account_id)?.kind ?? null }) };
   }
   return overview;
 }
@@ -245,7 +248,7 @@ export async function listReceiptIdsByFilter(input: TransactionPeriod & {
   return rows.filter(row => {
     if (states) {
       if (row.status === "cancelled") return false;
-      if (!states.includes(receiptBankState({ method: row.method, matched: matched.has(row.id), accountKind: accounts.get(row.account_id)?.kind ?? null }))) return false;
+      if (!states.includes(receiptBankState({ method: row.method, description: row.description, matched: matched.has(row.id), accountKind: accounts.get(row.account_id)?.kind ?? null }))) return false;
     }
     return byReservation.has(row.id)
       || receiptMatchesSearch({ code: row.receipt_code, description: row.description, amountCents: Number(row.amount_cents) }, input.search ?? "");

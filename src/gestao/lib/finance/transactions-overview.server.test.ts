@@ -87,6 +87,19 @@ describe("transactionsSummary: categoria pendente", () => {
   });
 });
 
+describe("transactionsSummary: devolução descontada", () => {
+  it("não sai duas vezes do resultado: a entrada do sistema já é o valor que ficou", async () => {
+    queue("financial_receipts", { data: [{ id: "r1", amount_cents: 324000, method: "pix", description: null, account_id: "bank", distributed_cents: 0 }] });
+    queue("bank_statement_entries", { data: [{ amount_cents: 648000, matched_at: "2026-01-12T10:00:00Z", category_code: null, refund_of_entry_id: null },
+      { amount_cents: -324000, matched_at: null, category_code: "devolucao_hospede", refund_of_entry_id: "c1" },
+      { amount_cents: -5000, matched_at: null, category_code: "devolucao_hospede", refund_of_entry_id: null }] });
+    queue("bank_statement_matches", { data: [{ receipt_id: "r1" }] });
+    queue("financial_accounts", accounts);
+    const summary = await transactionsSummary();
+    expect(summary).toMatchObject({ in: { count: 1, cents: 324000 }, out: { count: 1, cents: -5000 }, resultCents: 319000 });
+  });
+});
+
 describe("listStatementMovements", () => {
   it("saídas em aberto, com conta e categoria", async () => {
     queue("bank_statement_entries", { data: [{ id: "e1", account_id: "bank", posted_on: "2026-08-04", amount_cents: -4000, description: "Pagamento de Boleto · CELPE",

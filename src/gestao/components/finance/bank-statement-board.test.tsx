@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { BankEntry, BankSummary, ReceiptCandidate } from "@/gestao/lib/finance/bank-statements.server";
 import { creditProgress, entryPickState, receiptPickState, selectionPlan } from "./bank-reconciliation-view";
-import { ClassifyDialog, SelectionBar } from "./bank-statement-actions";
+import { ClassifyDialog, RefundDialog, SelectionBar } from "./bank-statement-actions";
 import { BankStatementBoard } from "./bank-statement-board";
 import { BankEntryRow, ListStatus, ReceiptRow, ScrollList } from "./bank-statement-lists";
 import { Meter, StatusTabs } from "./bank-statement-progress";
@@ -11,7 +11,7 @@ const noop = () => {};
 const entry = (over: Partial<BankEntry> = {}): BankEntry => ({
   id: "e1", postedOn: "2026-08-10", amountCents: 15_000, description: "Pix - Recebido · 10/08 12345678901 MARIA DA SILVA",
   documentNumber: null, bankType: null, matchedAt: null, situation: "open", payerName: "MARIA DA SILVA",
-  categoryCode: null, categoryLabel: null, categoryNote: null, reservationReference: null, differenceCents: 0, groupSize: 0, receipts: [], ...over });
+  categoryCode: null, categoryLabel: null, categoryNote: null, reservationReference: null, differenceCents: 0, groupSize: 0, receipts: [], refunds: [], refundOf: null, ...over });
 const candidate = (over: Partial<ReceiptCandidate> = {}): ReceiptCandidate => ({
   id: "r1", code: "REC-0001", date: "2026-08-09", amountCents: 15_000, description: "Sinal", status: "unmatched", method: "pix",
   matched: false, bankState: "without", reservations: [{ reference: "AB12C", externalId: "x", guestName: "Maria da Silva", listingName: "Suíte 3", cents: 15_000 }],
@@ -119,6 +119,32 @@ describe("barra de seleção", () => {
     expect(bar([entry()], [])).toContain("Classificar 1 entrada do banco");
     expect(bar([entry()], [])).not.toContain("crédito");
     expect(bar([entry({ id: "a", amountCents: -100 }), entry({ id: "b", amountCents: -200 })], [], "debit")).toContain("Classificar 2 saídas");
+  });
+});
+
+describe("devolução descontada", () => {
+  const refund = { id: "d1", postedOn: "2026-08-10", amountCents: -5_000, payerName: "MARIA DA SILVA", description: "Pix - Enviado", likely: true };
+  it("barra oferece descontar e, depois, mostra o que foi devolvido", () => {
+    const bar = (refunds: typeof refund[]) => renderToStaticMarkup(<SelectionBar direction="credit" plan={selectionPlan("credit", [entry({ amountCents: 20_000 })], [candidate()], refunds)}
+      entries={[entry({ amountCents: 20_000 })]} receipts={[candidate()]} refunds={refunds} busy={false} onMatch={noop} onDeduct={noop} onClassify={noop} onClear={noop} onDropEntry={noop} onDropReceipt={noop}/>);
+    expect(bar([])).toContain("Descontar devolução</button>");
+    expect(bar([refund])).not.toContain("Descontar devolução</button>");
+    expect(bar([refund])).toContain("−R$ 50,00");
+    expect(bar([refund])).toContain(">Conciliar</button>");
+  });
+  it("janela: lista, carregando e nenhuma encontrada", () => {
+    const dialog = (candidates: typeof refund[], loading = false) => renderToStaticMarkup(<RefundDialog candidates={candidates} loading={loading} failed={false} picked={candidates} onToggle={noop} onRetry={noop} onClose={noop}/>);
+    expect(dialog([refund])).toContain("mesma pessoa que pagou");
+    expect(dialog([], true)).toContain("Procurando as devoluções");
+    expect(dialog([])).toContain("Devolução a hóspede");
+  });
+  it("linhas: a entrada diz o que foi descontado; a saída descontada não muda de classificação", () => {
+    const row = (value: BankEntry) => renderToStaticMarkup(<ul><BankEntryRow entry={value} pick={entryPickState(value.amountCents > 0 ? "credit" : "debit", value, [], 0)} selectable readOnly={false} busy={false}
+      onToggle={noop} onUndo={noop} onReclassify={noop} onUnclassify={noop}/></ul>);
+    expect(row(entry({ situation: "matched", refunds: [refund] }))).toContain("já descontada a devolução de");
+    const out = row(entry({ amountCents: -5_000, situation: "classified", categoryCode: "devolucao_hospede", categoryLabel: "Devolução a hóspede", refundOf: { ...refund, amountCents: 20_000 } }));
+    expect(out).toContain("Descontada da entrada de R$ 200,00");
+    expect(out).not.toContain("Tirar classificação");
   });
 });
 

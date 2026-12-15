@@ -27,7 +27,7 @@ export function reservationReceiptState(input: { receivedCents: number; expected
 }
 
 /** Uma entrada do sistema distribuída para a reserva. */
-export type ReservationReceiptLink = { receiptId: string; code: string; cents: number; method: string; accountKind: string | null; matched: boolean };
+export type ReservationReceiptLink = { receiptId: string; code: string; cents: number; method: string; description?: string | null; accountKind: string | null; matched: boolean };
 /**
  * all = todo recebimento que passa pelo banco está no extrato; some = parte está; none = nada está;
  * cash = só dinheiro (nunca terá extrato); no_receipt = a reserva não tem recebimento.
@@ -42,7 +42,7 @@ export const STATEMENT_FILTERS: readonly { value: StatementFilter; label: string
   { value: "sem", label: "Recebido sem extrato", hint: "Há entrada do sistema que ainda não foi ligada ao extrato do banco" },
 ];
 /** Dinheiro não conta como falta de extrato. */
-export function reservationBankCoverage(receipts: readonly Pick<ReservationReceiptLink, "method" | "accountKind" | "matched">[]): ReservationBankCoverage {
+export function reservationBankCoverage(receipts: readonly Pick<ReservationReceiptLink, "method" | "description" | "accountKind" | "matched">[]): ReservationBankCoverage {
   if (!receipts.length) return "no_receipt";
   const states = receipts.map(receipt => receiptBankState(receipt));
   const withBank = states.filter(state => state === "with").length, withoutBank = states.filter(state => state === "without").length;

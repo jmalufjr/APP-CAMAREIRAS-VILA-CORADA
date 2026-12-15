@@ -3,7 +3,7 @@ import { NextRequest } from "next/server";
 
 const mock = vi.hoisted(() => ({
   allowed: true, readOnly: false,
-  match: vi.fn(), categorize: vi.fn(), change: vi.fn(), entries: vi.fn(), candidates: vi.fn(), categories: vi.fn(), summary: vi.fn(),
+  match: vi.fn(), categorize: vi.fn(), change: vi.fn(), entries: vi.fn(), candidates: vi.fn(), categories: vi.fn(), summary: vi.fn(), refunds: vi.fn(),
   movements: vi.fn(), overview: vi.fn(), transactions: vi.fn(),
 }));
 vi.mock("@/gestao/lib/auth/manual-transaction-request-auth.server", () => ({
@@ -12,7 +12,7 @@ vi.mock("@/gestao/lib/auth/manual-transaction-request-auth.server", () => ({
 }));
 vi.mock("@/gestao/lib/finance/bank-statements.server", () => ({
   matchBankGroup: mock.match, categorizeBankEntries: mock.categorize, changeBankMatch: mock.change,
-  listBankEntries: mock.entries, listReceiptCandidates: mock.candidates, listBankCategories: mock.categories, bankSummary: mock.summary,
+  listBankEntries: mock.entries, listReceiptCandidates: mock.candidates, listRefundCandidates: mock.refunds, listBankCategories: mock.categories, bankSummary: mock.summary,
   listBankImports: vi.fn(), previewStatement: vi.fn(), importStatement: vi.fn(),
 }));
 vi.mock("@/gestao/lib/finance/transactions-overview.server", () => ({
@@ -112,6 +112,20 @@ describe("POST /extratos/conciliar", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, differenceCents: -350 });
     expect(mock.match).toHaveBeenCalledWith({ accountId: ACCOUNT, entryIds: [id(1), id(2)], receiptIds: [id(3)], allowDifference: true, actor: "operador-sintetico" });
+  });
+  it("passa as devoluções a descontar; lista inválida é recusada", async () => {
+    mock.match.mockResolvedValue({ differenceCents: 0 });
+    const body = { accountId: ACCOUNT, entryIds: [id(1)], receiptIds: [id(3)] };
+    expect((await conciliar(post("/conciliar", { ...body, refundIds: [id(9)] }))).status).toBe(200);
+    expect(mock.match).toHaveBeenCalledWith(expect.objectContaining({ refundIds: [id(9)] }));
+    for (const refundIds of ["x", ["x"], [id(9), id(9)]]) expect((await conciliar(post("/conciliar", { ...body, refundIds }))).status).toBe(400);
+    expect(mock.match).toHaveBeenCalledTimes(1);
+  });
+  it("lista as devoluções possíveis para as entradas marcadas", async () => {
+    mock.refunds.mockResolvedValue([]);
+    expect((await GET(get(`view=refunds&accountId=${ACCOUNT}&entryIds=${id(1)},${id(2)}`))).status).toBe(200);
+    expect(mock.refunds).toHaveBeenCalledWith({ accountId: ACCOUNT, entryIds: [id(1), id(2)] });
+    expect((await GET(get(`view=refunds&accountId=${ACCOUNT}`))).status).toBe(400);
   });
   it("sem allowDifference, exige soma exata", async () => {
     mock.match.mockResolvedValue({ differenceCents: 0 });

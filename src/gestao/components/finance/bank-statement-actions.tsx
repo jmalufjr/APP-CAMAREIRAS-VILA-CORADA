@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState, type FormEvent, type ReactNode } from "react";
-import type { BankCategory, BankEntry, ReceiptCandidate } from "@/gestao/lib/finance/bank-statements.server";
+import type { BankCategory, BankEntry, ReceiptCandidate, RefundCandidate } from "@/gestao/lib/finance/bank-statements.server";
 import { CATEGORY_NOTE_MAX, isPendingCategory, type BankDirection } from "@/gestao/lib/finance/bank-entry-situation";
 import { FinanceDialog } from "./finance-dialog";
 import { classifyDraftError, money, plural, shortDate, signedMoney, type ClassifyDraft, type ReconciliationPane, type SelectionPlan } from "./bank-reconciliation-view";
@@ -11,17 +11,18 @@ import styles from "./bank-statement-board.module.css";
  * Barra fixa no rodapé: soma dos dois lados, diferença e a ação possível agora.
  * Em tela estreita só um lado fica à vista: pane/onShowPane dão o botão que leva ao outro lado (escondido em tela larga).
  */
-export function SelectionBar({ direction, plan, entries, receipts, busy, pane, onShowPane, onMatch, onClassify, onClear, onDropEntry, onDropReceipt }: {
-  direction: BankDirection; plan: SelectionPlan; entries: readonly BankEntry[]; receipts: readonly ReceiptCandidate[]; busy: boolean;
+export function SelectionBar({ direction, plan, entries, receipts, refunds = [], busy, pane, onShowPane, onMatch, onDeduct, onClassify, onClear, onDropEntry, onDropReceipt, onDropRefund }: {
+  direction: BankDirection; plan: SelectionPlan; entries: readonly BankEntry[]; receipts: readonly ReceiptCandidate[]; refunds?: readonly RefundCandidate[]; busy: boolean;
   pane?: ReconciliationPane; onShowPane?: (pane: ReconciliationPane) => void;
-  onMatch: () => void; onClassify: () => void; onClear: () => void;
-  onDropEntry: (entry: BankEntry) => void; onDropReceipt: (receipt: ReceiptCandidate) => void;
+  onMatch: () => void; onDeduct?: () => void; onClassify: () => void; onClear: () => void;
+  onDropEntry: (entry: BankEntry) => void; onDropReceipt: (receipt: ReceiptCandidate) => void; onDropRefund?: (refund: RefundCandidate) => void;
 }) {
   const credit = direction === "credit";
   const difference = plan.difference;
   return <section className={styles.selectionBar} aria-label="Seleção atual" data-state={plan.kind}>
     <div className={styles.totals} aria-live="polite">
       <span><small>{credit ? "Banco" : "Saídas marcadas"}</small><b>{money(Math.abs(plan.bank.cents))}</b><i>({plan.bank.count})</i></span>
+      {plan.refunds.count ? <span><small>Devolvido</small><b>{signedMoney(-plan.refunds.cents)}</b><i>({plan.refunds.count})</i></span> : null}
       {credit ? <span><small>Sistema</small><b>{money(plan.system.cents)}</b><i>({plan.system.count})</i></span> : null}
       {credit ? <span data-diff={difference ? difference.state : "pending"}><small>Diferença</small>
         <b>{difference ? signedMoney(difference.differenceCents) : "—"}</b></span> : null}
@@ -29,6 +30,7 @@ export function SelectionBar({ direction, plan, entries, receipts, busy, pane, o
     <p className={styles.barHint} role="status">{plan.hint}</p>
     <div className={styles.barActions}>
       {plan.canMatch && plan.matchLabel ? <button type="button" className={styles.primary} disabled={busy} onClick={onMatch}>{busy ? "Gravando…" : plan.matchLabel}</button> : null}
+      {plan.canDeduct && onDeduct ? <button type="button" className={styles.secondary} disabled={busy} onClick={onDeduct}>Descontar devolução</button> : null}
       {plan.canClassify ? <button type="button" className={credit ? styles.secondary : styles.primary} disabled={busy} onClick={onClassify}>
         Classificar {credit ? plural(plan.bank.count, "entrada do banco", "entradas do banco") : plural(plan.bank.count, "saída", "saídas")}</button> : null}
       {credit && pane && onShowPane ? <button type="button" className={`${styles.secondary} ${styles.paneJump}`} disabled={busy}
@@ -40,6 +42,8 @@ export function SelectionBar({ direction, plan, entries, receipts, busy, pane, o
       <ul>
         {entries.map(entry => <li key={entry.id}><span><b>Banco</b> {shortDate(entry.postedOn)} · {entry.payerName ?? entry.description}</span>
           <span>{signedMoney(entry.amountCents)}<button type="button" disabled={busy} onClick={() => onDropEntry(entry)} aria-label={`Desmarcar movimento do banco de ${money(Math.abs(entry.amountCents))}`}>Tirar</button></span></li>)}
+        {refunds.map(refund => <li key={refund.id}><span><b>Devolvido</b> {shortDate(refund.postedOn)} · {refund.payerName ?? refund.description}</span>
+          <span>{signedMoney(refund.amountCents)}<button type="button" disabled={busy} onClick={() => onDropRefund?.(refund)} aria-label={`Não descontar a devolução de ${money(Math.abs(refund.amountCents))}`}>Tirar</button></span></li>)}
         {receipts.map(receipt => <li key={receipt.id}><span><b>Sistema</b> {shortDate(receipt.date)} · {receipt.code}</span>
           <span>{money(receipt.amountCents)}<button type="button" disabled={busy} onClick={() => onDropReceipt(receipt)} aria-label={`Desmarcar entrada ${receipt.code}`}>Tirar</button></span></li>)}
       </ul>
@@ -99,6 +103,26 @@ export function ClassifyDialog({ direction, entries, categories, categoriesFaile
         <button type="submit" className={styles.primary} disabled={busy || !categories.length}>{busy ? "Gravando…" : `Classificar ${noun}`}</button>
       </footer>
     </form>
+  </FinanceDialog>;
+}
+
+/** Escolhe a saída que devolveu parte do dinheiro ao hóspede, para descontar do que entrou. */
+export function RefundDialog({ candidates, loading, failed, picked, onToggle, onRetry, onClose }: {
+  candidates: readonly RefundCandidate[]; loading: boolean; failed: boolean; picked: readonly RefundCandidate[];
+  onToggle: (refund: RefundCandidate) => void; onRetry: () => void; onClose: () => void;
+}) {
+  return <FinanceDialog title="Descontar devolução" busy={false} onClose={onClose} compact>
+    <div className={styles.dialogForm}>
+      <p className={styles.dialogText}>Marque a saída que devolveu parte deste dinheiro ao hóspede. O valor dela é abatido do que entrou no banco.</p>
+      {failed ? <p className={styles.error} role="alert">Não foi possível buscar as saídas. <button type="button" className={styles.linkButton} onClick={onRetry}>Tentar de novo</button></p>
+        : loading ? <p className={styles.helper} role="status">Procurando as devoluções…</p>
+        : candidates.length ? <ul className={styles.refundList}>{candidates.map(refund => <li key={refund.id}><label>
+          <input type="checkbox" checked={picked.some(item => item.id === refund.id)} onChange={() => onToggle(refund)}/>
+          <span><strong>{refund.payerName ?? refund.description}</strong><small>{shortDate(refund.postedOn)}{refund.likely ? " · mesma pessoa que pagou" : ""}</small></span>
+          <b>{signedMoney(refund.amountCents)}</b></label></li>)}</ul>
+        : <p className={styles.helper}>Nenhuma devolução encontrada depois desta entrada. Se ela existe, classifique a saída como “Devolução a hóspede” em Saídas e volte aqui.</p>}
+      <footer className={styles.dialogFooter}><button type="button" className={styles.primary} onClick={onClose}>Pronto</button></footer>
+    </div>
   </FinanceDialog>;
 }
 

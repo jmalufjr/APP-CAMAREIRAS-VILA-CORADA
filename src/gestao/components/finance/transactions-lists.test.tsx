@@ -8,7 +8,7 @@ import { TransactionCategoryBreakdown } from "./transaction-category-breakdown";
 const movement = (over: Partial<StatementMovement>): StatementMovement => ({
   id: "e1", postedOn: "2026-08-10", amountCents: -12345, description: "Pagamento de boleto · ENEL", documentNumber: null, bankType: "Boleto", matchedAt: null,
   situation: "open", payerName: null, categoryCode: null, categoryLabel: null, categoryNote: null, reservationReference: null, differenceCents: 0,
-  groupSize: 0, receipts: [], accountId: "bank", accountName: "Banco do Brasil", ...over,
+  groupSize: 0, receipts: [], refunds: [], refundOf: null, accountId: "bank", accountName: "Banco do Brasil", ...over,
 });
 const pager = { page: 1, pages: 1, previousHref: null, nextHref: null };
 

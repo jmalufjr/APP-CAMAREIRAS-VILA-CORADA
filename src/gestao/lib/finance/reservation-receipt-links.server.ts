@@ -24,8 +24,8 @@ export async function listReservationReceiptLinks(chargeIdsByReservation: Readon
     const receiptIds = [...new Set(distributions.map(row => row.receipt_id))];
     if (!receiptIds.length) return { state: "connected", links };
     const [receipts, matches, accounts] = await Promise.all([
-      readByIds<{ id: string; receipt_code: string; method: string; account_id: string | null }>(receiptIds, (chunk, from, to) => db.from("financial_receipts")
-        .select("id,receipt_code,method,account_id").eq("property_id", property).neq("status", "cancelled").in("id", chunk).order("id").range(from, to)),
+      readByIds<{ id: string; receipt_code: string; method: string; description: string | null; account_id: string | null }>(receiptIds, (chunk, from, to) => db.from("financial_receipts")
+        .select("id,receipt_code,method,description,account_id").eq("property_id", property).neq("status", "cancelled").in("id", chunk).order("id").range(from, to)),
       readByIds<{ receipt_id: string }>(receiptIds, (chunk, from, to) => db.from("bank_statement_matches").select("receipt_id")
         .eq("property_id", property).is("revoked_at", null).in("receipt_id", chunk).order("id").range(from, to)),
       db.from("financial_accounts").select("id,kind").eq("property_id", property).limit(500),
@@ -40,7 +40,7 @@ export async function listReservationReceiptLinks(chargeIdsByReservation: Readon
       const reservation = reservationOfCharge.get(row.charge_id), receipt = receiptById.get(row.receipt_id);
       if (!reservation || !receipt) continue;
       const perReceipt = byReservation.get(reservation) ?? new Map<string, ReservationReceiptLink>();
-      const link = perReceipt.get(receipt.id) ?? { receiptId: receipt.id, code: receipt.receipt_code, cents: 0, method: receipt.method,
+      const link = perReceipt.get(receipt.id) ?? { receiptId: receipt.id, code: receipt.receipt_code, cents: 0, method: receipt.method, description: receipt.description,
         accountKind: receipt.account_id ? accountKind.get(receipt.account_id) ?? null : null, matched: matched.has(receipt.id) };
       link.cents += Number(row.amount_cents);
       perReceipt.set(receipt.id, link);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bankDirection, bankSituation, canSelectMore, cleanSearch, dayDistance, differenceLimitCents, matchDifference, matchShape,
-  payerName, proximity, rankCandidates, receiptBankState, referenceFor, searchAmountCents, searchAmountRange, searchesText, situationFilterLabel, situationFiltersFor, situationLabel,
+  payerName, proximity, rankCandidates, receiptBankState, samePerson, referenceFor, searchAmountCents, searchAmountRange, searchesText, situationFilterLabel, situationFiltersFor, situationLabel,
 } from "./bank-entry-situation";
 
 describe("busca por valor", () => {
@@ -59,6 +59,24 @@ describe("entrada do sistema × extrato", () => {
     expect(receiptBankState({ method: "other", matched: false, accountKind: "cash" })).toBe("cash");
     expect(receiptBankState({ method: "other", matched: false })).toBe("without");
     expect(receiptBankState({ method: "cash", matched: true })).toBe("with");
+  });
+});
+
+describe("dinheiro e devolução", () => {
+  it("dinheiro da Stays e do consumo entra como outro, com a marca na descrição", () => {
+    for (const description of ["Dinheiro (Stays)", "Consumo bar/frigobar pago à camareira Ana em 01/12/2026 às 09:53 · dinheiro · conta 2b03a6af"])
+      expect(receiptBankState({ method: "other", description, matched: false, accountKind: "bank" })).toBe("cash");
+    for (const description of ["Consumo bar/frigobar pago à camareira Ana em 01/12/2026 às 09:53 · cartão de crédito · conta 2b03a6af", "Stays · pagamento 736c7e", "Cliente disse que paga em dinheiro", null])
+      expect(receiptBankState({ method: "other", description, matched: false, accountKind: "bank" })).toBe("without");
+    expect(receiptBankState({ method: "pix", description: "Dinheiro (Stays)", matched: false, accountKind: "bank" })).toBe("without");
+    expect(receiptBankState({ method: "other", description: "Dinheiro (Stays)", matched: true, accountKind: "bank" })).toBe("with");
+  });
+  it("mesma pessoa mesmo com o nome cortado pelo banco", () => {
+    expect(samePerson("GABRIELA NERY REYNAUD SCHAEFER", "Gabriela Nery Reynaud Sch")).toBe(true);
+    expect(samePerson("JOÃO DA SILVA", "Joao Da")).toBe(true);
+    expect(samePerson("MARIA SILVA", "MARIA SOUZA")).toBe(false);
+    expect(samePerson("MARIA", "MARIA")).toBe(false);
+    expect(samePerson(null, "MARIA SILVA")).toBe(false);
   });
 });
 

@@ -10,6 +10,7 @@ export const actionErrors: Record<string, string> = {
   BANK_MATCH_FORBIDDEN: "Esta ação não está liberada para este acesso.",
   BANK_RECEIPT_UNAVAILABLE: "Uma entrada do sistema já está ligada a outro movimento ou foi cancelada. Atualize a página.",
   BANK_ENTRY_UNAVAILABLE: "O movimento do banco mudou de situação. Atualize a página.",
+  BANK_REFUND_UNAVAILABLE: "A devolução marcada não pode ser descontada: já foi usada, é de outra categoria ou é anterior à entrada. Atualize a página.",
   BANK_RECEIPT_CHANGED: "A situação da entrada mudou. Atualize antes de desfazer.",
   BANK_CATEGORY_INVALID: "Esta categoria não vale para este movimento.",
   BANK_ACCOUNT_UNAVAILABLE: "Conta bancária indisponível.",
