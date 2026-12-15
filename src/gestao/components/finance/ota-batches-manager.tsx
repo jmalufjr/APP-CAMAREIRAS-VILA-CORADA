@@ -28,12 +28,16 @@ const blank = (): Draft => ({ title: "", channel: "booking", expectedDate: "", i
 const actionNames = { save: "Composição salva", receive: "Baixa registrada", reverse: "Baixa desfeita", cancel: "Lote excluído" };
 type PaymentsReport = { text: string; items: { referencia: string; motivo: string }[]; gravacaoLigada: boolean | null };
 
-export function OtaBatchesManager({ initialStatus = "open", initialReference = "", initialTab = "all", accounts = [] }: { initialStatus?: string; initialReference?: string; initialTab?: BatchFilters["tab"]; accounts?: readonly FinancialAccountChoice[] }) {
+export function OtaBatchesManager({ initialStatus = "open", initialReference = "", initialTab = "all", initialBatch = null, initialNotice = "", accounts = [] }: {
+  /** Lote que já chega aberto (link "Gerenciar lote" de um repasse). */
+  initialBatch?: OtaBatch | null; initialNotice?: string; initialStatus?: string; initialReference?: string; initialTab?: BatchFilters["tab"]; accounts?: readonly FinancialAccountChoice[] }) {
   const [status, setStatus] = useState(initialStatus), [refresh, setRefresh] = useState(0);
   const [filters, setFilters] = useState<BatchFilters>({ ...DEFAULT_FILTERS, tab: initialTab });
   const [batches, setBatches] = useState<OtaBatch[]>([]), [count, setCount] = useState(0), [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null), [notice, setNotice] = useState("");
-  const [selected, setSelected] = useState<OtaBatch | null>(null), [mode, setMode] = useState<BatchInput["action"] | "details" | null>(null);
+  const [error, setError] = useState<string | null>(null), [notice, setNotice] = useState(initialNotice);
+  const [selected, setSelected] = useState<OtaBatch | null>(initialBatch), [mode, setMode] = useState<BatchInput["action"] | "details" | null>(initialBatch ? "details" : null);
+  // Ação começada de dentro do lote: "Voltar" retorna ao lote, e não à lista.
+  const [insideBatch, setInsideBatch] = useState(false);
   const [draft, setDraft] = useState<Draft>(blank), [options, setOptions] = useState<Option[]>([]), [optionsLoading, setOptionsLoading] = useState(false);
   const [reference, setReference] = useState(""), [reason, setReason] = useState(""), [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null), [dirty, setDirty] = useState(false);
@@ -45,6 +49,7 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
   const [today, setToday] = useState(todayInFortaleza);
   const retry = useRef<{ signature: string; requestId: string } | null>(null);
   const modalSequence = useRef(0);
+  const [batchNotice, setBatchNotice] = useState("");
   const autoSyncStarted = useRef(false);
   useEffect(() => { const timer = window.setInterval(() => setToday(todayInFortaleza()), 60_000); return () => window.clearInterval(timer); }, []);
   const reload = useCallback(() => { setLoading(true); setRefresh(v => v + 1); }, []);
@@ -55,8 +60,11 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
       const response = await fetch(gestaoPath("/api/lotes/sincronizar"), { method: "POST", cache: "no-store" });
       const result = await response.json();
       if (!response.ok || result.state !== "ready") throw new Error("Falha na conferência automática.");
+      // A conferência também tira do lote aberto a reserva cancelada sem pagamento.
+      if (result.removed > 0) reload();
       if (result.added > 0) { setSyncNotice(`${result.added} ${result.added === 1 ? "reserva incluída" : "reservas incluídas"} em lotes automáticos.`); reload(); }
       else setSyncNotice("Lotes atualizados; nenhuma reserva nova para incluir.");
+      if (result.removed > 0) setSyncNotice(current => `${current} ${result.removed} ${result.removed === 1 ? "reserva cancelada retirada" : "reservas canceladas retiradas"} de lotes a receber.`);
       if (result.reviewCount > 0) setSyncNotice(current => `${current} ${result.reviewCount} ${result.reviewCount === 1 ? "reserva exige" : "reservas exigem"} revisão de dados.`);
     } catch { setSyncNotice("Não foi possível conferir novas reservas agora. Os lotes existentes continuam disponíveis; tente novamente."); }
     finally { setSyncing(false); }
@@ -95,11 +103,24 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [status, refresh]);
-  function close() { if (!busy && (!dirty || window.confirm("Descartar as alterações deste lote?"))) { modalSequence.current++; setMode(null); setSelected(null); } }
+  const mayLeave = () => !busy && (!dirty || window.confirm("Descartar as alterações deste lote?"));
+  function close() { if (mayLeave()) { modalSequence.current++; setMode(null); setSelected(null); } }
+  /** Relê o lote aberto: a cópia da tela pode ser antiga (conferência automática, outra pessoa, voltar do navegador). */
+  const refreshBatch = useCallback(async (id: string) => {
+    const sequence = modalSequence.current;
+    const body = await fetch(gestaoPath(`/api/lotes?id=${encodeURIComponent(id)}`), { cache: "no-store" }).then(read).catch(() => null) as { batch: OtaBatch } | null;
+    if (!body || sequence !== modalSequence.current) return;
+    setSelected(body.batch); setStatus(body.batch.status);
+  }, []);
+  const firstBatchId = useRef(initialBatch?.id);
+  useEffect(() => { if (firstBatchId.current) void refreshBatch(firstBatchId.current); }, [refreshBatch]);
+  function back() { if (!insideBatch || !selected) close(); else if (mayLeave()) void open("details", selected); }
   async function open(next: NonNullable<typeof mode>, batch: OtaBatch | null = null, suggestedReference = "") {
     const sequence = ++modalSequence.current;
-    setMode(next); setSelected(batch); setModalError(null); setDirty(false); setReason(""); setReference(""); retry.current = null;
+    setInsideBatch(mode === "details" && next !== "details");
+    setMode(next); setSelected(batch); setModalError(null); setBatchNotice(""); setDirty(false); setReason(""); setReference(""); retry.current = null;
     setDraft(batch ? { title: batchDisplayTitle(batch.title, batch.automation_key), channel: batch.channel, expectedDate: batch.expected_date ?? "", items: batch.items.map(i => ({ reference: i.reference, label: `${i.reference} · ${i.listing}`, source: i.source_cents, commission: i.commission_confirmed === false ? "" : (i.commission_cents / 100).toFixed(2), iss: issText(i.iss_cents) })) } : blank());
+    if (next === "details" && batch) void refreshBatch(batch.id);
     if (next === "save") {
       setOptionsLoading(true); setOptions([]);
       try {
@@ -123,6 +144,10 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
     if (next === "receive") { setEffectiveDate(""); setAccount(""); setReceiveCommissions(Object.fromEntries((batch?.items ?? []).filter(i => i.commission_confirmed === false).map(i => [i.reference, ""])));
       setReceiveIss(batch?.channel === "expedia" ? Object.fromEntries(batch.items.map(i => [i.reference, issText(i.iss_cents)])) : {}); }
   }
+  // Dentro do lote, vale a versão mais nova que a lista trouxe (a conferência automática pode ter incluído uma reserva).
+  const shown = selected ? batches.find(batch => batch.id === selected.id && batch.version > selected.version) ?? selected : null;
+  const shownTotals = batchTotals(shown?.items ?? []), shownPending = shown ? hasPendingCommission(shown) : false;
+  const shownDue = shown ? batchDueState(shown.status, shown.expected_date, today) : null;
   const preview = draft.items.map(i => { try { const iss = draft.channel === "expedia" ? issCents(i.iss) : 0; const a = batchAmounts(i.source, cents(i.commission), draft.channel, iss);
     return { gross_cents: a.grossCents, commission_cents: cents(i.commission), net_cents: a.netCents, iss_cents: iss }; } catch { return null; } });
   const totals = batchTotals(preview.filter(i => i !== null));
@@ -169,12 +194,20 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
           reason: pendingReceive.length ? "Comissão confirmada na baixa do lote" : "ISS da Expedia conferido na baixa do lote", receiptId: null, effectiveDate: "", account: "", requestId: crypto.randomUUID() };
         await fetch(gestaoPath("/api/lotes"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(save) }).then(read);
         expectedVersion += 1;
-        setSelected({ ...selected, version: expectedVersion, items: selected.items.map(i => ({ ...i, commission_confirmed: true, iss_cents: receiveIssValue(i) })) });
+        setSelected({ ...selected, version: expectedVersion, items: selected.items.map((i, index) => {
+          const amounts = batchAmounts(i.source_cents, save.items[index].commissionCents, selected.channel, receiveIssValue(i));
+          return { ...i, commission_confirmed: true, iss_cents: receiveIssValue(i), commission_cents: save.items[index].commissionCents, gross_cents: amounts.grossCents, net_cents: amounts.netCents };
+        }) });
         retry.current = null;
       }
       const requestId = retry.current?.requestId ?? crypto.randomUUID();
       await fetch(gestaoPath("/api/lotes"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, expectedVersion, requestId }) }).then(read);
-      setNotice(actionNames[mode]); setStatus(mode === "receive" ? "received" : mode === "cancel" ? "cancelled" : "open"); setMode(null); setDirty(false); reload();
+      setNotice(actionNames[mode]); setStatus(mode === "receive" ? "received" : mode === "cancel" ? "cancelled" : "open"); setDirty(false); reload();
+      // Começou de dentro do lote: continua nele, já atualizado. Excluir, ou falha ao reler, volta para a lista.
+      const fresh = insideBatch && selected && mode !== "cancel"
+        ? await fetch(gestaoPath(`/api/lotes?id=${encodeURIComponent(selected.id)}`), { cache: "no-store" }).then(read).catch(() => null) as { batch: OtaBatch } | null : null;
+      modalSequence.current++; setInsideBatch(false);
+      if (fresh) { setSelected(fresh.batch); setMode("details"); setBatchNotice(actionNames[mode]); } else { setSelected(null); setMode(null); }
     } catch (caught) { setModalError(caught instanceof Error ? caught.message : "Não foi possível concluir."); }
     finally { setBusy(false); }
   }
@@ -220,10 +253,14 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
           <p className={styles.hint}>{draft.channel === "expedia" ? "Expedia: a Stays informa o líquido da hospedagem. A comissão informada recompõe o bruto, sem novo desconto, e o ISS soma ao líquido: repasse na conta = líquido + ISS." : "A comissão sugerida pela Stays é editável. Confira se corresponde somente à hospedagem; zero precisa ser informado explicitamente."} Somente a hospedagem de cada reserva entra no lote. Extras, consumo e pagamentos Stays não são somados ao repasse.</p>
           <div className={styles.lines}>{draft.items.length ? draft.items.map((i, index) => <div className={styles.line} key={i.reference}><div><b>{i.label}</b><small>{draft.channel === "expedia" ? "Hospedagem · base líquida Stays" : "Hospedagem · base bruta Stays"}: {money(i.source)}</small></div><label>Comissão (R$)<input required aria-label={`Comissão de ${i.reference}`} type="number" inputMode="decimal" min="0" step="0.01" value={i.commission} onChange={e => { setDraft({ ...draft, items: draft.items.map((row, n) => n === index ? { ...row, commission: e.target.value } : row) }); setDirty(true); }}/></label>{draft.channel === "expedia" ? <label>ISS (R$)<input aria-label={`ISS de ${i.reference}`} type="number" inputMode="decimal" min="0" step="0.01" value={i.iss} onChange={e => { setDraft({ ...draft, items: draft.items.map((row, n) => n === index ? { ...row, iss: e.target.value } : row) }); setDirty(true); }}/></label> : null}<div><small>{draft.channel === "expedia" ? "Líquido · repasse" : "Líquido"}</small><b>{preview[index] ? draft.channel === "expedia" ? `${money(preview[index]!.net_cents)} · ${money(preview[index]!.net_cents + preview[index]!.iss_cents)}` : money(preview[index]!.net_cents) : "Revisar valores"}</b></div><button type="button" onClick={() => { setDraft({ ...draft, items: draft.items.filter((_, n) => n !== index) }); setDirty(true); }}>Retirar</button></div>) : <p className={styles.hint}>Selecione as reservas acima. Até 50 por lote.</p>}</div>
           <div className={styles.equation}><span>Bruto <b>{invalid ? "—" : money(totals.gross)}</b></span><span>Comissão <b>{invalid ? "—" : money(totals.commission)}</b></span><span>Líquido <b>{invalid ? "Revisar valores" : money(totals.net)}</b></span>{draft.channel === "expedia" ? <><span>ISS <b>{invalid ? "—" : money(totals.iss)}</b></span><span>Repasse na conta <b>{invalid ? "—" : money(totals.transfer)}</b></span></> : null}</div>
-        </> : mode === "details" ? <>
-          <div className={styles.lines}>{selected?.items.map(i => <div className={styles.line} key={i.charge_id}><div><Link href={gestaoPath(`/reservas/${encodeURIComponent(i.reference)}`)}><b>{i.reference} · {i.listing}</b></Link><small>Bruto {i.commission_confirmed === false && selected.channel === "expedia" ? "a conferir" : money(i.gross_cents)}</small></div><span>Comissão<br/><b>{i.commission_confirmed === false ? "A conferir" : money(i.commission_cents)}</b></span><span>Líquido<br/><b>{i.commission_confirmed === false && selected.channel !== "expedia" ? "A conferir" : money(i.net_cents)}</b></span>{selected.channel === "expedia" ? <span>ISS · repasse<br/><b>{money(i.iss_cents ?? 0)} · {money(i.net_cents + (i.iss_cents ?? 0))}</b></span> : null}</div>)}</div>
-          {selected?.receipt_id ? <p className={styles.notice}>Baixa registrada em uma única entrada. <Link href={gestaoPath(`/financeiro/transacoes?receiptId=${selected.receipt_id}`)}>Ver entrada financeira</Link>. A conciliação bancária continua independente.</p> : null}
-          <h4>Histórico do lote</h4><ol className={styles.history}>{selected?.history.map((h, index) => <li key={index}><b>{actionNames[h.action as keyof typeof actionNames] ?? h.action}</b><small>{new Date(h.created_at).toLocaleString("pt-BR", { timeZone: "America/Fortaleza" })}</small><span>{h.reason}</span></li>)}</ol>
+        </> : mode === "details" && shown ? <>
+          {batchNotice ? <p role="status" className={styles.notice}>{batchNotice}.</p> : null}
+          <div className={styles.cardTopline}><OtaBrand channel={shown.channel}/><span className={styles.batchStatus} data-status={shownDue === "overdue" ? "overdue" : shown.status}>{shownDue === "overdue" ? "Atrasado" : shown.status === "received" ? "Recebido" : shown.status === "cancelled" ? "Excluído" : "A receber"}</span></div>
+          <p className={styles.batchMeta}>{shown.items.length} {shown.items.length === 1 ? "reserva" : "reservas"} · Vencimento: {shown.expected_date ? date(shown.expected_date) : "a definir"}{shown.status === "received" && shown.receipt ? ` · Recebido em ${date(shown.receipt.effective_date)}` : ""}</p>
+          <div className={styles.equation}><span>Bruto <b>{shownPending ? "A conferir" : money(shownTotals.gross)}</b></span><span>Comissão <b>{shownPending ? "A conferir" : money(shownTotals.commission)}</b></span>{shown.channel === "expedia" ? <><span>Líquido <b>{money(shownTotals.net)}</b></span><span>ISS <b>{money(shownTotals.iss)}</b></span></> : null}<span>{shown.status === "received" ? "Repasse recebido" : "Repasse"} <b>{shownPending && shown.channel !== "expedia" ? "A conferir" : money(shownTotals.transfer)}</b></span></div>
+          <div className={styles.lines}>{shown?.items.map(i => <div className={styles.line} key={i.charge_id}><div><Link href={gestaoPath(`/reservas/${encodeURIComponent(i.reference)}`)}><b>{i.reference} · {i.listing}</b></Link><small>Bruto {i.commission_confirmed === false && shown.channel === "expedia" ? "a conferir" : money(i.gross_cents)}</small></div><span>Comissão<br/><b>{i.commission_confirmed === false ? "A conferir" : money(i.commission_cents)}</b></span><span>Líquido<br/><b>{i.commission_confirmed === false && shown.channel !== "expedia" ? "A conferir" : money(i.net_cents)}</b></span>{shown.channel === "expedia" ? <span>ISS · repasse<br/><b>{money(i.iss_cents ?? 0)} · {money(i.net_cents + (i.iss_cents ?? 0))}</b></span> : null}</div>)}</div>
+          {shown?.receipt_id ? <p className={styles.notice}>Baixa registrada em uma única entrada. <Link href={gestaoPath(`/financeiro/transacoes?receiptId=${shown.receipt_id}`)}>Ver entrada financeira</Link>. A conciliação bancária continua independente.</p> : null}
+          <h4>Histórico do lote</h4><ol className={styles.history}>{shown?.history.map((h, index) => <li key={index}><b>{actionNames[h.action as keyof typeof actionNames] ?? h.action}</b><small>{new Date(h.created_at).toLocaleString("pt-BR", { timeZone: "America/Fortaleza" })}</small><span>{h.reason}</span></li>)}</ol>
         </> : mode === "receive" ? <>
           <div className={styles.equation}><span>{selected?.items.length} reservas</span><span>Líquido <b>{money(receiveTotals.net)}</b></span>{receiveExpedia ? <span>ISS <b>{receiveIssInvalid ? "Revisar ISS" : money(receiveTotals.iss)}</b></span> : null}<span>Repasse a receber <b>{receiveIssInvalid ? "—" : money(receiveTotals.transfer)}</b></span></div>
           <p className={styles.hint}>Uma entrada em Transações, pelo repasse do lote{receiveExpedia ? " (líquido + ISS)" : ""}. Ao confirmar, o sistema atribui automaticamente cada parcela à hospedagem da reserva correspondente. A comissão já está descontada; extras e consumo ficam fora deste repasse.</p>
@@ -233,9 +270,11 @@ export function OtaBatchesManager({ initialStatus = "open", initialReference = "
           <p className={styles.notice}>Ao confirmar, será criada uma única entrada financeira por este lote, no valor do repasse calculado acima. Não registre o mesmo depósito separadamente.</p><div className={styles.fields}><label>Data efetiva do recebimento<input required type="date" value={effectiveDate} onChange={e => { setEffectiveDate(e.target.value); setDirty(true); }}/></label><label>Conta financeira<select required value={account} onChange={e => { setAccount(e.target.value); setDirty(true); }}><option value="">Selecione uma conta</option>{accounts.filter(row => row.active && row.kind === "bank" && (!effectiveDate || effectiveDate >= row.openingDate)).map(row => <option key={row.id} value={row.name}>{row.name}</option>)}</select></label></div>{!accounts.some(row => row.active && row.kind === "bank") ? <p className={styles.hint}>Cadastre uma <Link href={gestaoPath("/financeiro/contas")}>conta bancária</Link> antes de baixar o lote.</p> : null}
           <p className={styles.hint}>Valores diferentes não serão ajustados automaticamente. Revise a comissão ou o recebimento antes da baixa.</p>
         </> : <><p className={styles.notice}>{mode === "reverse" ? selected?.receipt_created ? "As distribuições serão estornadas, a entrada criada pelo lote será cancelada e o lote voltará a ficar aberto. Isso corrige o registro; não faz devolução bancária." : "As distribuições serão estornadas e o lote ficará aberto. A entrada que já existia será preservada, sem destinos, em Transações." : "O lote sairá da lista ativa e suas reservas ficarão disponíveis novamente. O histórico será preservado."}</p><label>Motivo<input autoFocus required minLength={3} maxLength={300} value={reason} onChange={e => { setReason(e.target.value); setDirty(true); }}/></label></>}
-      </fieldset><footer className={styles.modalFooter}><div aria-live="polite">{modalError ? <p role="alert">{modalError}</p> : invalid && mode === "save" ? <p>Informe uma comissão válida para cada reserva.</p> : <small>Totais calculados pelas reservas. Operações com histórico.</small>}</div><div className={styles.actions}>
-        {selected?.status === "open" && ["save", "details"].includes(mode) ? <button type="button" className={styles.danger} disabled={busy} onClick={() => { if (!dirty || window.confirm("Descartar alterações e excluir o lote salvo?")) { setMode("cancel"); setDirty(false); setModalError(null); } }}>Excluir lote</button> : null}
-        <button type="button" disabled={busy} onClick={close}>{mode === "details" ? "Fechar" : "Voltar"}</button>
+      </fieldset><footer className={styles.modalFooter}><div aria-live="polite">{modalError ? <p role="alert">{modalError}</p> : invalid && mode === "save" ? <p>Informe uma comissão válida para cada reserva.</p> : <small>{mode === "details" && shown?.status === "received" ? "Para mudar a composição ou a comissão, desfaça a baixa primeiro." : "Totais calculados pelas reservas. Operações com histórico."}</small>}</div><div className={styles.actions}>
+        {selected?.status === "open" && ["save", "details"].includes(mode) ? <button type="button" className={styles.danger} disabled={busy} onClick={() => { if (!dirty || window.confirm("Descartar alterações e excluir o lote salvo?")) { if (mode === "details") void open("cancel", shown); else { setMode("cancel"); setDirty(false); setModalError(null); } } }}>Excluir lote</button> : null}
+        <button type="button" disabled={busy} onClick={back}>{mode === "details" ? "Fechar" : insideBatch ? "Voltar ao lote" : "Voltar"}</button>
+        {mode === "details" && shown?.status === "open" ? <><button type="button" onClick={() => open("save", shown)}>Editar lote</button><button type="button" className={styles.primary} disabled={!shown.items.length || !batchNetKnown(shown)} title={shown.items.length && !batchNetKnown(shown) ? "Confirme todas as comissões antes da baixa" : undefined} onClick={() => open("receive", shown)}>Registrar recebimento</button></> : null}
+        {mode === "details" && shown?.status === "received" ? <button type="button" onClick={() => open("reverse", shown)}>Desfazer baixa</button> : null}
         {mode !== "details" ? <button className={styles.primary} type="submit" disabled={busy || (mode === "save" && (invalid || optionsLoading || draft.items.length === 0)) || (mode === "receive" && (!effectiveDate || !account || receiveCommissionsInvalid || receiveIssInvalid))}>{busy ? "Salvando…" : mode === "save" ? "Salvar lote" : mode === "receive" ? "Confirmar recebimento" : mode === "reverse" ? "Desfazer baixa" : "Excluir lote"}</button> : null}
       </div></footer></form>
     </FinanceDialog> : null}

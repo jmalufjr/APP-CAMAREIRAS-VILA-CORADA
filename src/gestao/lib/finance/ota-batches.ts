@@ -2,6 +2,8 @@ import { isUuid } from "./receipt-distributions";
 
 export const otaChannels = { booking: "Booking", airbnb: "Airbnb", decolar: "Decolar", expedia: "Expedia" } as const;
 export type OtaChannel = keyof typeof otaChannels;
+/** Tela de Lotes já com este lote aberto, em qualquer situação (a receber, recebido ou excluído). */
+export const batchHref = (batchId: string) => `/lotes?lote=${encodeURIComponent(batchId)}`;
 export type BatchLine = { charge_id: string; reference: string; listing: string; source_cents: number; gross_cents: number; commission_cents: number; net_cents: number; iss_cents?: number; commission_confirmed?: boolean };
 export type OtaBatch = { id: string; title: string; channel: OtaChannel; automation_key?: string | null; expected_date: string | null; status: "open" | "received" | "cancelled"; version: number; receipt_id: string | null; receipt_created: boolean; receipt: { receipt_code: string; effective_date: string; amount_cents: number; distributed_cents: number } | null; items: BatchLine[]; history: { action: string; reason: string; created_at: string }[] };
 export type BatchInput = {

@@ -6,7 +6,7 @@ vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server", () => ({ get
 vi.mock("./manual-reservation-transactions.server", () => ({ listKnownGuestNamesByReservation: vi.fn(async () => new Map()) }));
 vi.mock("./reservation-pricing.server", () => ({ listPriceBooks: vi.fn(async () => ({ state: "connected", books: new Map() })) }));
 vi.mock("./reservation-commission.server", () => ({ listReservationCommissions: mock.commissions }));
-import { mutateOtaBatch, listOtaBatches, batchOptions } from "./ota-batches.server";
+import { getOtaBatch, mutateOtaBatch, listOtaBatches, batchOptions } from "./ota-batches.server";
 import { parseBatchInput } from "./ota-batches";
 import { parseStaysReservations } from "@/gestao/lib/integrations/stays/stays-contract";
 const id = "98000000-0000-4000-8000-000000000001";
@@ -25,6 +25,15 @@ describe("batch source and retry boundaries", () => {
   it.each(["changed", "cancelled", "wrong-channel", "partial"])("refuses %s source before committing a batch", async mode => { mock.results.push({ data: { id: "property" } }, { data: null }); mock.source.mockResolvedValue({ state: "connected", complete: mode !== "partial", reservations: [{ ...reservation, grossCents: mode === "changed" ? 11000 : 10000, status: mode === "cancelled" ? "canceled" : "booked", originName: mode === "wrong-channel" ? "Airbnb" : "Booking.com" }], listings: [{ externalId: "room", internalName: "Synthetic room" }], syncedAt: "2026-09-23T12:00:00Z" }); await expect(mutateOtaBatch(input, "qa")).rejects.toThrow(); expect(mock.rpc).not.toHaveBeenCalled(); });
   it("prepares only one charge per reservation from server values", async () => { mock.results.push({ data: { id: "property" } }, { data: null }); mock.source.mockResolvedValue({ state: "connected", complete: true, reservations: [{ ...reservation, originName: "Booking.com" }], listings: [{ externalId: "room", internalName: "Synthetic room" }], syncedAt: "2026-09-23T12:00:00Z" }); await mutateOtaBatch(input, "qa"); expect(mock.rpc.mock.calls.map(([name]) => name)).toEqual(["prepare_stays_charge", "mutate_ota_batch_reviewed"]); expect(mock.rpc.mock.calls[1][1].payload.items).toEqual([{ charge_id: id, source_cents: 10000, commission_cents: 1000, commission_confirmed: false }]); });
   it("retains last composition for excluded lots without returning audit payloads", async () => { mock.results.push({ data: { id: "property" } }, { data: [{ id, status: "cancelled", items: [{ id: "old", active: false, charge_id: id, source_cents: 10000, gross_cents: 10000, commission_cents: 1000, net_cents: 9000, charge: { reservation_reference: "QA", listing_name: "Synthetic" } }], history: [{ action: "cancel", reason: "Synthetic", created_at: "2026-09-23", before_state: { items: [{ id: "old" }] } }] }], count: 1 }); const result = await listOtaBatches(); expect(result.batches[0].items).toHaveLength(1); expect(result.batches[0].history[0]).not.toHaveProperty("before_state"); });
+  it("reads one lot by id, whatever its situation", async () => {
+    mock.results.push({ data: { id: "property" } }, { data: [{ id, status: "received", receipt_id: "r1", items: [], history: [] }], count: 1 },
+      { data: [{ id: "r1", receipt_code: "REC-1", effective_date: "2026-09-23", amount_cents: 9000, distributed_cents: 9000 }] });
+    expect(await getOtaBatch(id)).toMatchObject({ id, status: "received", receipt: { receipt_code: "REC-1" } });
+    const filters = (mock.from.mock.results[1].value.eq as ReturnType<typeof vi.fn>).mock.calls;
+    expect(filters).toEqual([["property_id", "property"], ["id", id]]);
+    mock.results.push({ data: { id: "property" } }, { data: [], count: 0 });
+    expect(await getOtaBatch(id)).toBeNull();
+  });
   it("suggests the saved manual commission only while the lodging base matches", async () => {
     mock.source.mockResolvedValue({ state: "connected", complete: true, reservations: [reservation], listings: [{ externalId: "room", internalName: "Synthetic room" }], syncedAt: "2026-09-23T12:00:00Z" });
     mock.results.push({ data: { id: "property" } }, { data: [] });

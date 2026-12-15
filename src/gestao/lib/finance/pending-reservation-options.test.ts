@@ -50,6 +50,12 @@ describe("reservation choices for distribution", () => {
     const extra = { ...charge("extra", 5000, 5000, "direct"), reservationExternalId: "ota", reservationReference: "QA-O" };
     expect(pendingReservationOptions([rows[1]], new Map([["ota", [received, extra]]]), new Map(), new Map())).toEqual([]);
   });
+  it("points to the open lot that already holds the lodging", () => {
+    const inLot = { ...charge("lodging", 25000, 0, "ota"), reservationExternalId: "ota", reservationReference: "QA-O",
+      settlement: { batchId: "lot-1", title: "Lote sintético", status: "open" as const, sourceCents: 25000, grossCents: 25000, commissionCents: 3000, netCents: 22000 } };
+    expect(pendingReservationOptions([rows[1]], new Map([["ota", [inLot]]]), new Map(), new Map())[0]).toMatchObject({ otaLodgingPending: true, batchId: "lot-1" });
+    expect(pendingReservationOptions([rows[1]], new Map(), new Map(), new Map())[0]).not.toHaveProperty("batchId");
+  });
   it("uses the reservation channel when an older OTA lodging charge has a legacy collection mode", () => {
     const legacy = { ...charge("lodging", 25000, 0, "direct"), reservationExternalId: "ota", reservationReference: "QA-O" };
     expect(pendingReservationOptions([rows[1]], new Map([["ota", [legacy]]]), new Map(), new Map())).toEqual([

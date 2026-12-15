@@ -37,6 +37,8 @@ export type FinancialReceipt = {
   updatedAt: string;
   distributedCents?: number;
   distributionVersion?: number;
+  /** Lote de repasse que gerou esta entrada. */
+  batchId?: string;
   batchTitle?: string;
   reservationDistributedCents?: number;
 };

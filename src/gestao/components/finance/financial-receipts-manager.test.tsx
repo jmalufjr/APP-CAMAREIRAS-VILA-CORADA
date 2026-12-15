@@ -108,3 +108,13 @@ it("labels each entry with its bank statement situation, guest and reservation",
   expect(html).toContain("Cancelada");
   expect(html.match(/data-bank="without"/g)).toHaveLength(1);
 });
+
+it("manages the settlement inside its own lot", () => {
+  const receipt = { id: "r1", receiptCode: "REC-1", effectiveDate: "2026-11-21", amountCents: 9500, method: "bank_transfer", financialAccount: "Conta", externalReference: null, description: null,
+    source: "manual", status: "received", reconciliationNote: null, reconciledAt: null, reopenedAt: null, cancelledAt: null, createdAt: "2026-11-21T12:00:00Z", updatedAt: "2026-11-21T12:00:00Z",
+    batchId: "98000000-0000-4000-8000-000000000001", batchTitle: "Expedia novembro" } as unknown as FinancialReceipt;
+  for (const statementView of [true, false]) {
+    const html = renderToStaticMarkup(createElement(FinancialReceiptsManager, { receipts: [receipt], accounts: [], statementView, openReceiptId: "r1" }));
+    expect(html).toContain('/lotes?lote=98000000-0000-4000-8000-000000000001">Gerenciar lote');
+  }
+});

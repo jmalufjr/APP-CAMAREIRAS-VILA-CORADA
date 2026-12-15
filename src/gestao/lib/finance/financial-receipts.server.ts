@@ -68,9 +68,9 @@ export async function listReservationFinancialReceipts(reservationExternalId: st
       receipts.set(receipt.id, receipt);
     }
     if (receipts.size) {
-      const batches = await client.from("ota_settlement_batches").select("receipt_id,title,automation_key").eq("property_id", property).in("receipt_id", [...receipts.keys()]);
+      const batches = await client.from("ota_settlement_batches").select("id,receipt_id,title,automation_key").eq("property_id", property).in("receipt_id", [...receipts.keys()]);
       if (batches.error) throw batches.error;
-      for (const batch of batches.data ?? []) receipts.get(batch.receipt_id)!.batchTitle = batchDisplayTitle(batch.title, batch.automation_key);
+      for (const batch of batches.data ?? []) Object.assign(receipts.get(batch.receipt_id)!, { batchId: batch.id, batchTitle: batchDisplayTitle(batch.title, batch.automation_key) });
     }
     return { state: "connected" as const, receipts: [...receipts.values()].sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate)) };
   } catch { return { state: "unavailable" as const, receipts: [] as FinancialReceipt[] }; }
@@ -94,10 +94,11 @@ export async function listFinancialReceipts(input: { page?: number; pageSize?: n
     if (error) throw error;
     const receipts = (data as ReceiptRow[]).map(mapReceipt);
     if (receipts.length) {
-      const { data: batches, error: batchError } = await client.from("ota_settlement_batches").select("receipt_id,title,automation_key").eq("property_id", property).in("receipt_id", receipts.map(r => r.id));
+      const { data: batches, error: batchError } = await client.from("ota_settlement_batches").select("id,receipt_id,title,automation_key").eq("property_id", property).in("receipt_id", receipts.map(r => r.id));
       if (batchError) throw batchError;
       for (const receipt of receipts) {
         const batch = batches?.find(b => b.receipt_id === receipt.id);
+        receipt.batchId = batch?.id;
         receipt.batchTitle = batch ? batchDisplayTitle(batch.title, batch.automation_key) : undefined;
       }
     }

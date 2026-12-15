@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { batchHref } from "@/gestao/lib/finance/ota-batches";
 import { FinanceDialog } from "./finance-dialog";
 import { distributionBalance, type DistributionState, type StayCharge } from "@/gestao/lib/finance/receipt-distributions";
 import styles from "./receipt-distribution.module.css";
@@ -8,7 +9,7 @@ import { gestaoPath } from "@/gestao/lib/base-path";
 
 const money = (cents: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
 type Line = { charge: StayCharge; amount: string; originalCents: number };
-type ReservationOption = { reference: string; guestName: string; checkInDate: string | null; checkOutDate: string | null; pendingCents: number; otaLodgingPending: boolean; channelUnknown: boolean };
+type ReservationOption = { reference: string; guestName: string; checkInDate: string | null; checkOutDate: string | null; pendingCents: number; otaLodgingPending: boolean; batchId?: string; channelUnknown: boolean };
 const RESULTS_PAGE_SIZE = 24;
 const cents = (value: string) => Math.round(Number(value.replace(",", ".")) * 100);
 const date = (value: string) => new Intl.DateTimeFormat("pt-BR", { timeZone: "UTC" }).format(new Date(`${value}T12:00:00Z`));
@@ -89,6 +90,7 @@ export function ReceiptDistributionEditor({ receiptId, onClose, onSaved, initial
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Não foi possível salvar."); }
     finally { setBusy(false); }
   }
+  const chosenBatchId = choices.find(charge => charge.kind === "lodging" && charge.collectionMode === "ota")?.settlement?.batchId;
   return <FinanceDialog title="Distribuir recebimento" busy={busy} onClose={close}><form onSubmit={save} className={styles.editor}>
     {store ? <>
       <div className={styles.summary}><div><span>{store.receiptCode} · recebido</span><strong>{money(store.amountCents)}</strong></div><div><span>Distribuído</span><strong>{money(balance.distributedCents)}</strong></div><div className={styles.remaining}><span>{balance.remainingCents < 0 ? "Excedente" : "Sem destino"}</span><strong>{money(Math.abs(balance.remainingCents))}</strong></div></div>
@@ -112,7 +114,7 @@ export function ReceiptDistributionEditor({ receiptId, onClose, onSaved, initial
                     </div>
                     <div className={styles.resultActions}>
                       {option.pendingCents > 0 ? <button type="button" onClick={() => chooseReservation(option.reference, option)}>Distribuir</button> : null}
-                      {option.otaLodgingPending ? <Link href={gestaoPath(`/lotes?reservation=${encodeURIComponent(option.reference)}`)}>Abrir lote</Link> : null}
+                      {option.otaLodgingPending ? <Link href={gestaoPath(option.batchId ? batchHref(option.batchId) : `/lotes?reservation=${encodeURIComponent(option.reference)}`)}>{option.batchId ? "Abrir lote" : "Incluir em lote"}</Link> : null}
                       {option.channelUnknown ? <Link href={gestaoPath(`/reservas/${encodeURIComponent(option.reference)}`)}>Conferir reserva</Link> : null}
                     </div>
                   </div>
@@ -133,7 +135,7 @@ export function ReceiptDistributionEditor({ receiptId, onClose, onSaved, initial
           }}><span><b>{charge.kind === "lodging" ? "Hospedagem" : charge.kind === "extra" ? "Extras da reserva · direto" : charge.description}</b><small>{charge.reservationReference} · {charge.listingName}</small></span><span>{money(available)}<small>{otaLodging ? "Gerenciar no lote OTA" : unknownLodging ? "Conferir origem da reserva" : "Adicionar destino"}</small></span></button>;
         })}</div> : null}
         <div className={styles.lines}><h4>Distribuição desta entrada <small>{lines.length} {lines.length === 1 ? "destino" : "destinos"}</small></h4>{lines.length === 0 ? <p className={styles.empty}>Nenhum destino adicionado a esta entrada.</p> : lines.map((line, index) => <div className={styles.line} key={line.charge.id}><div><b>{line.charge.reservationReference} · {line.charge.listingName}</b><span>{line.charge.kind === "lodging" ? "Hospedagem" : line.charge.kind === "extra" ? "Extras da reserva · direto" : line.charge.description}</span><small>{line.charge.kind === "lodging" && line.charge.collectionMode === "ota" ? "Vínculo antigo · somente reduzir ou retirar" : `Disponível: ${money(line.charge.amountCents - line.charge.distributedCents + line.originalCents)}`}</small></div><label>Valor (R$)<input aria-label={`Valor para ${line.charge.reservationReference} · ${line.charge.description}`} required type="number" min="0.01" max={(line.charge.kind === "lodging" && line.charge.collectionMode === "ota" ? line.originalCents : line.charge.amountCents - line.charge.distributedCents + line.originalCents) / 100} step="0.01" inputMode="decimal" value={line.amount} onChange={event => { setLines(lines.map((item, position) => position === index ? { ...item, amount: event.target.value } : item)); setDirty(true); }}/></label><button type="button" aria-label={`Retirar ${line.charge.description} de ${line.charge.reservationReference}`} onClick={() => { setLines(lines.filter((_, position) => position !== index)); setDirty(true); }}>Retirar</button></div>)}</div>
-        {choices.some(charge => charge.kind === "lodging" && charge.collectionMode === "ota") ? <p className={styles.notice}>Somente a hospedagem vai para o <Link href={gestaoPath(`/lotes?reservation=${encodeURIComponent(reference.trim())}`)}>lote de repasse</Link>. Extras e consumo são distribuídos como recebimentos diretos da pousada.</p> : null}
+        {choices.some(charge => charge.kind === "lodging" && charge.collectionMode === "ota") ? <p className={styles.notice}>Somente a hospedagem vai para o <Link href={gestaoPath(chosenBatchId ? batchHref(chosenBatchId) : `/lotes?reservation=${encodeURIComponent(reference.trim())}`)}>lote de repasse</Link>. Extras e consumo são distribuídos como recebimentos diretos da pousada.</p> : null}
         {choices.some(charge => charge.kind === "lodging" && (charge.collectionMode === "unknown" || selectedOption?.channelUnknown)) ? <p className={styles.notice}>A Stays não informou a origem da hospedagem desta reserva. Confira o canal antes de receber como pagamento direto ou repasse de OTA; extras e consumo diretos continuam disponíveis.</p> : null}
         {lines.some(line => line.charge.kind === "lodging" && line.charge.collectionMode === "ota") ? <p className={styles.notice}>Distribuição antiga de hospedagem OTA: é possível reduzir ou retirar este vínculo. Não é possível aumentar; revise o lote antes de novos recebimentos.</p> : null}
       </fieldset>

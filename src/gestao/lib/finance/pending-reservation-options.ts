@@ -10,6 +10,8 @@ export type PendingReservationOption = {
   pendingCents: number;
   otaLodgingPending: boolean;
   channelUnknown: boolean;
+  /** Lote a receber em que a hospedagem já está. Ausente = ainda fora de lote. */
+  batchId?: string;
 };
 
 /** Search both direct balances and OTA lodging, but expose OTA lodging as batch-only. */
@@ -34,6 +36,7 @@ export function pendingReservationOptions(
     const book = books.get(reservation.externalId) ?? source;
     let otaLodgingPending = mode === "ota" && charges.some(charge => charge.kind === "lodging"
       && charge.amountCents > 0 && charge.settlement?.status !== "received");
+    const batchId = otaLodgingPending ? charges.find(charge => charge.kind === "lodging" && charge.settlement?.status === "open")?.settlement?.batchId : undefined;
     let channelUnknown = mode === "unknown" && charges.some(charge => charge.kind === "lodging" && charge.amountCents > 0);
     if (active && book.sourceKey === pricingSourceKey(reservation)) {
       const split = priceBookSplit(book);
@@ -47,7 +50,7 @@ export function pendingReservationOptions(
     if (pendingCents <= 0 && !otaLodgingPending && !channelUnknown) return [];
     return [{ reference: reservation.reference,
       guestName: reservation.primaryGuestName ?? guests.get(reservation.externalId) ?? "Hóspede a conferir",
-      checkInDate: reservation.checkInDate, checkOutDate: reservation.checkOutDate, pendingCents, otaLodgingPending, channelUnknown }];
+      checkInDate: reservation.checkInDate, checkOutDate: reservation.checkOutDate, pendingCents, otaLodgingPending, channelUnknown, ...(batchId ? { batchId } : {}) }];
   }).sort((left, right) => (right.checkOutDate ?? "").localeCompare(left.checkOutDate ?? "") || left.guestName.localeCompare(right.guestName, "pt-BR"));
 }
 

@@ -12,6 +12,11 @@ describe("cash distribution visibility", () => {
     expect(html).toContain("400,00"); expect(html).not.toContain("1.400,00");
     expect(html).toContain("600,00"); expect(html).toContain("parcialmente");
   });
+  it("opens the reservation's own lot", () => {
+    const settlement = { batchId: "lot-1", title: "Expedia novembro", status: "received", channel: "expedia", sourceCents: 100000, grossCents: 100000, commissionCents: 0, netCents: 100000 };
+    const html = renderToStaticMarkup(createElement(ReservationCashBalances, { reservation, charges: [{ ...charge, settlement } as StayCharge], available: true }));
+    expect(html).toContain("/lotes?lote=lot-1");
+  });
   it("keeps missing data unavailable, not zero", () => {
     const html = renderToStaticMarkup(createElement(ReservationCashBalances, { reservation, charges: [], available: false }));
     expect(html).toContain("indisponíveis"); expect(html).not.toContain("0,00");

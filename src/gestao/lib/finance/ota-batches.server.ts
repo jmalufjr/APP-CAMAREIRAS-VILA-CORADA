@@ -19,11 +19,19 @@ async function context() {
 }
 const fail = (error: { message: string } | null) => { throw new Error(error?.message ?? "BATCH_UNAVAILABLE"); };
 export async function listOtaBatches(page = 1, status = "open") {
+  return readOtaBatches({ status, from: (page - 1) * 50, to: page * 50 - 1 });
+}
+/** Um lote pelo id, em qualquer situação. null = não existe nesta propriedade. */
+export async function getOtaBatch(id: string): Promise<OtaBatch | null> {
+  return (await readOtaBatches({ id, from: 0, to: 0 })).batches[0] ?? null;
+}
+async function readOtaBatches({ from, to, ...filter }: ({ status: string } | { id: string }) & { from: number; to: number }) {
   const { client, property } = await context();
+  const [column, value] = "id" in filter ? ["id", filter.id] : ["status", filter.status];
   const { data, error, count } = await client.from("ota_settlement_batches")
     .select("*,items:ota_settlement_items(*,charge:stay_charges(reservation_reference,listing_name)),history:ota_settlement_history(action,reason,created_at,before_state)", { count: "exact" })
-    .eq("property_id", property).eq("status", status).order("updated_at", { ascending: false }).order("id")
-    .range((page - 1) * 50, page * 50 - 1);
+    .eq("property_id", property).eq(column, value).order("updated_at", { ascending: false }).order("id")
+    .range(from, to);
   if (error) fail(error);
   const receiptIds = (data ?? []).map(row => row.receipt_id).filter((id): id is string => Boolean(id));
   const receipts = new Map<string, { receipt_code: string; effective_date: string; amount_cents: number; distributed_cents: number }>();

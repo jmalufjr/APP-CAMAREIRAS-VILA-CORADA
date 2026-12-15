@@ -1,5 +1,7 @@
 import type { ReservationSettlementFlow as Flow } from "@/gestao/lib/finance/reservation-settlement-flow";
-import { otaChannels, type OtaChannel } from "@/gestao/lib/finance/ota-batches";
+import Link from "next/link";
+import { gestaoPath } from "@/gestao/lib/base-path";
+import { batchHref, otaChannels, type OtaChannel } from "@/gestao/lib/finance/ota-batches";
 import { ReservationBatchAction } from "./reservation-batch-action";
 import { ReservationCommissionEditor } from "./reservation-commission-editor";
 import type { ReservationCommission } from "@/gestao/lib/finance/reservation-commission";
@@ -38,7 +40,7 @@ export function ReservationSettlementFlow({ flow, reference, channel, batchId, b
     {ota && !commissionAvailable && !batchId ? <p role="status" className={styles.notice}>A comissão manual está indisponível. Não use uma sugestão desatualizada para criar lote.</p> : null}
     {flow.staleCommission ? <p role="status" className={styles.notice}>A hospedagem mudou após a última comissão manual. Confira e salve o valor novamente antes de criar o lote.</p> : null}
     {ota && !flow.otaEligible ? <p className={styles.notice}>Separe hospedagem e extras na composição acima antes de criar ou alterar o lote.</p> : null}
-    {ota && flow.batchStatus === "received" ? <p className={styles.subtle}>Este lote já foi recebido. Para rever a comissão, desfaça primeiro a baixa em Lotes.</p> : null}
+    {ota && flow.batchStatus === "received" ? <p className={styles.subtle}>Este lote já foi recebido. Para rever a comissão, desfaça primeiro a baixa {batchId && canManageBatch ? <Link href={gestaoPath(batchHref(batchId))}>no lote</Link> : "em Lotes"}.</p> : null}
     {flow.staleBatch ? <p role="status" className={styles.notice}>O valor da reserva mudou após a composição do lote. Revise o lote antes de registrar o repasse.</p> : ota && !batchId ? <p className={styles.subtle}>Esta conta é uma prévia. A comissão e o líquido só ficam definidos para o financeiro quando a hospedagem entra em um lote. Pagamentos informados pela Stays não viram entradas em conta.</p> : null}
   </section>;
 }
