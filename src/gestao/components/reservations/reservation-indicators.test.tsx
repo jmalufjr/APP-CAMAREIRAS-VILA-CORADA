@@ -124,3 +124,35 @@ describe("unified reservation indicators",()=>{
     expect(noteIndicatorTitle("consumption","unavailable")).toBe("Não foi possível consultar a nota de consumo agora");
   });
 });
+
+describe("selos de recebimento e extrato",()=>{
+  it("sem as props novas nada muda",()=>{
+    const html=renderToStaticMarkup(<ReservationIndicators {...base} notes={notes("pending","pending")}/>);
+    expect(html).not.toContain("Recebimento:");
+    expect(html).not.toContain("Extrato:");
+  });
+  it("mostra completo, parcial e sem recebimento com o tom de cada um",()=>{
+    const full=renderToStaticMarkup(<ReservationIndicators {...base} receipt="full" statement={{coverage:"all"}}/>);
+    expect(full).toMatch(/data-tone="success"[^>]*aria-label="Recebimento: Completo"/);
+    expect(full).toMatch(/data-tone="success"[^>]*aria-label="Extrato: Com extrato"/);
+    const partial=renderToStaticMarkup(<ReservationIndicators {...base} receipt="partial" statement={{coverage:"some",missingCodes:["REC-7"]}}/>);
+    expect(partial).toMatch(/data-tone="pending"[^>]*aria-label="Recebimento: Parcial"/);
+    expect(partial).toMatch(/data-tone="pending"[^>]*title="[^"]*REC-7[^"]*"[^>]*aria-label="Extrato: Parte sem extrato \(1\)\. [^"]*REC-7[^"]*"/);
+    expect(partial).toContain("Parte sem extrato (1)<");
+    const none=renderToStaticMarkup(<ReservationIndicators {...base} receipt="none" statement={{coverage:"no_receipt"}}/>);
+    expect(none).toMatch(/data-tone="pending"[^>]*aria-label="Recebimento: Sem recebimento"/);
+    expect(none).not.toContain("Extrato:");
+  });
+  it("reserva cancelada sem recebimento não fica como pendência",()=>{
+    const html=renderToStaticMarkup(<ReservationIndicators {...base} stage="canceled" receipt="none" statement={{coverage:"no_receipt"}}/>);
+    expect(html).toMatch(/data-tone="neutral"[^>]*aria-label="Recebimento: Sem recebimento"/);
+  });
+  it("dinheiro e leitura indisponível nunca aparecem como sem extrato",()=>{
+    const cash=renderToStaticMarkup(<ReservationIndicators {...base} receipt="full" statement={{coverage:"cash"}}/>);
+    expect(cash).toMatch(/data-tone="neutral"[^>]*aria-label="Extrato: Dinheiro \(sem extrato\)"/);
+    const failed=renderToStaticMarkup(<ReservationIndicators {...base} receipt="partial" statement={{coverage:null}}/>);
+    expect(failed).toMatch(/data-tone="neutral"[^>]*aria-label="Extrato: Indisponível"/);
+    const unknown=renderToStaticMarkup(<ReservationIndicators {...base} receipt="unknown"/>);
+    expect(unknown).toMatch(/data-tone="neutral"[^>]*aria-label="Recebimento: Indisponível"/);
+  });
+});

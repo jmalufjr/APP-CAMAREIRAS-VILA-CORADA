@@ -1,0 +1,116 @@
+"use client";
+
+import { useId, useState, type FormEvent, type ReactNode } from "react";
+import type { BankCategory, BankEntry, ReceiptCandidate } from "@/gestao/lib/finance/bank-statements.server";
+import { CATEGORY_NOTE_MAX, type BankDirection } from "@/gestao/lib/finance/bank-entry-situation";
+import { FinanceDialog } from "./finance-dialog";
+import { classifyDraftError, money, plural, shortDate, signedMoney, type ClassifyDraft, type ReconciliationPane, type SelectionPlan } from "./bank-reconciliation-view";
+import styles from "./bank-statement-board.module.css";
+
+/**
+ * Barra fixa no rodapé: soma dos dois lados, diferença e a ação possível agora.
+ * Em tela estreita só um lado fica à vista: pane/onShowPane dão o botão que leva ao outro lado (escondido em tela larga).
+ */
+export function SelectionBar({ direction, plan, entries, receipts, busy, pane, onShowPane, onMatch, onClassify, onClear, onDropEntry, onDropReceipt }: {
+  direction: BankDirection; plan: SelectionPlan; entries: readonly BankEntry[]; receipts: readonly ReceiptCandidate[]; busy: boolean;
+  pane?: ReconciliationPane; onShowPane?: (pane: ReconciliationPane) => void;
+  onMatch: () => void; onClassify: () => void; onClear: () => void;
+  onDropEntry: (entry: BankEntry) => void; onDropReceipt: (receipt: ReceiptCandidate) => void;
+}) {
+  const credit = direction === "credit";
+  const difference = plan.difference;
+  return <section className={styles.selectionBar} aria-label="Seleção atual" data-state={plan.kind}>
+    <div className={styles.totals} aria-live="polite">
+      <span><small>{credit ? "Banco" : "Saídas marcadas"}</small><b>{money(Math.abs(plan.bank.cents))}</b><i>({plan.bank.count})</i></span>
+      {credit ? <span><small>Sistema</small><b>{money(plan.system.cents)}</b><i>({plan.system.count})</i></span> : null}
+      {credit ? <span data-diff={difference ? difference.state : "pending"}><small>Diferença</small>
+        <b>{difference ? signedMoney(difference.differenceCents) : "—"}</b></span> : null}
+    </div>
+    <p className={styles.barHint} role="status">{plan.hint}</p>
+    <div className={styles.barActions}>
+      {plan.canMatch && plan.matchLabel ? <button type="button" className={styles.primary} disabled={busy} onClick={onMatch}>{busy ? "Gravando…" : plan.matchLabel}</button> : null}
+      {plan.canClassify ? <button type="button" className={credit ? styles.secondary : styles.primary} disabled={busy} onClick={onClassify}>
+        Classificar {credit ? plural(plan.bank.count, "entrada do banco", "entradas do banco") : plural(plan.bank.count, "saída", "saídas")}</button> : null}
+      {credit && pane && onShowPane ? <button type="button" className={`${styles.secondary} ${styles.paneJump}`} disabled={busy}
+        onClick={() => onShowPane(pane === "bank" ? "system" : "bank")}>{pane === "bank" ? "Ver entradas do sistema" : "Voltar ao banco"}</button> : null}
+      <button type="button" className={styles.ghost} disabled={busy} onClick={onClear}>Limpar seleção</button>
+    </div>
+    <details className={styles.barList}>
+      <summary>Ver o que está marcado</summary>
+      <ul>
+        {entries.map(entry => <li key={entry.id}><span><b>Banco</b> {shortDate(entry.postedOn)} · {entry.payerName ?? entry.description}</span>
+          <span>{signedMoney(entry.amountCents)}<button type="button" disabled={busy} onClick={() => onDropEntry(entry)} aria-label={`Desmarcar movimento do banco de ${money(Math.abs(entry.amountCents))}`}>Tirar</button></span></li>)}
+        {receipts.map(receipt => <li key={receipt.id}><span><b>Sistema</b> {shortDate(receipt.date)} · {receipt.code}</span>
+          <span>{money(receipt.amountCents)}<button type="button" disabled={busy} onClick={() => onDropReceipt(receipt)} aria-label={`Desmarcar entrada ${receipt.code}`}>Tirar</button></span></li>)}
+      </ul>
+    </details>
+  </section>;
+}
+
+/** Categoria + reserva (opcional) + observação (opcional) para um ou vários movimentos. */
+export function ClassifyDialog({ direction, entries, categories, categoriesFailed, categoriesLoading = false, busy, error, onSubmit, onClose }: {
+  direction: BankDirection; entries: readonly BankEntry[]; categories: readonly BankCategory[]; categoriesFailed: boolean;
+  /** A lista de categorias ainda não chegou: não é o mesmo que "nenhuma cadastrada". */
+  categoriesLoading?: boolean;
+  busy: boolean; error: string; onSubmit: (draft: ClassifyDraft) => void; onClose: () => void;
+}) {
+  const single = entries.length === 1 ? entries[0] : null;
+  // null = ainda não escolheu: vale a categoria atual do movimento, mesmo que a lista chegue depois de o diálogo abrir.
+  const [pickedCategory, setPickedCategory] = useState<string | null>(null);
+  const [fields, setFields] = useState({ note: single?.categoryNote ?? "", reservationReference: single?.reservationReference ?? "" });
+  const currentCategory = single?.categoryCode && categories.some(category => category.code === single.categoryCode) ? single.categoryCode : "";
+  const draft: ClassifyDraft = { categoryCode: pickedCategory ?? currentCategory, ...fields };
+  const [touched, setTouched] = useState(false);
+  const id = useId();
+  const problem = classifyDraftError(draft);
+  const total = entries.reduce((sum, entry) => sum + entry.amountCents, 0);
+  const noun = direction === "credit" ? plural(entries.length, "entrada do banco", "entradas do banco") : plural(entries.length, "saída", "saídas");
+  function submit(event: FormEvent) {
+    event.preventDefault(); setTouched(true);
+    if (!problem) onSubmit(draft);
+  }
+  return <FinanceDialog title={direction === "credit" ? "Classificar entrada do banco" : "Classificar saída"} busy={busy} onClose={onClose} compact>
+    <form className={styles.dialogForm} onSubmit={submit} noValidate>
+      <p className={styles.dialogLead}><b>{noun}</b> · {money(Math.abs(total))}
+        {single ? <span>{shortDate(single.postedOn)} · {single.payerName ?? single.description}</span> : null}</p>
+      {direction === "credit" ? <p className={styles.helper}>Use quando o dinheiro que entrou não é recebimento de hóspede (rendimento, devolução, transferência entre contas) ou quando não há entrada no sistema para ligar.</p> : null}
+      <fieldset disabled={busy}>
+        <label htmlFor={`${id}-category`}>Categoria</label>
+        {categories.length ? <select id={`${id}-category`} autoFocus required value={draft.categoryCode}
+          onChange={event => setPickedCategory(event.target.value)}>
+          <option value="">Escolha…</option>
+          {categories.map(category => <option key={category.code} value={category.code}>{category.label}</option>)}
+        </select> : categoriesLoading && !categoriesFailed ? <p className={styles.helper} role="status">Carregando categorias…</p>
+          : <p className={styles.inlineError} role="alert">{categoriesFailed ? "Não foi possível carregar as categorias. Feche e tente de novo." : "Nenhuma categoria cadastrada para este tipo de movimento."}</p>}
+        <label htmlFor={`${id}-reservation`}>Reserva <small>opcional</small></label>
+        <input id={`${id}-reservation`} type="text" maxLength={80} value={draft.reservationReference} placeholder="Código da reserva"
+          aria-describedby={`${id}-reservation-help`} onChange={event => setFields({ ...fields, reservationReference: event.target.value })}/>
+        <small id={`${id}-reservation-help`}>Se este movimento tem a ver com uma reserva, anote o código dela.</small>
+        <label htmlFor={`${id}-note`}>Observação <small>opcional</small></label>
+        <textarea id={`${id}-note`} rows={2} maxLength={CATEGORY_NOTE_MAX} value={draft.note}
+          onChange={event => setFields({ ...fields, note: event.target.value })}/>
+      </fieldset>
+      {error ? <p className={styles.error} role="alert">{error}</p> : touched && problem ? <p className={styles.error} role="alert">{problem}</p> : null}
+      <footer className={styles.dialogFooter}>
+        <button type="button" className={styles.secondary} disabled={busy} onClick={onClose}>Voltar</button>
+        <button type="submit" className={styles.primary} disabled={busy || !categories.length}>{busy ? "Gravando…" : `Classificar ${noun}`}</button>
+      </footer>
+    </form>
+  </FinanceDialog>;
+}
+
+/** Confirmação simples: diz o que vai acontecer e pede um sim explícito. */
+export function ConfirmDialog({ title, confirmLabel, busy, error, onConfirm, onClose, children }: {
+  title: string; confirmLabel: string; busy: boolean; error: string; onConfirm: () => void; onClose: () => void; children: ReactNode;
+}) {
+  return <FinanceDialog title={title} busy={busy} onClose={onClose} compact>
+    <div className={styles.dialogForm}>
+      {children}
+      {error ? <p className={styles.error} role="alert">{error}</p> : null}
+      <footer className={styles.dialogFooter}>
+        <button type="button" className={styles.secondary} disabled={busy} onClick={onClose}>Voltar</button>
+        <button type="button" className={styles.primary} autoFocus disabled={busy} onClick={onConfirm}>{busy ? "Gravando…" : confirmLabel}</button>
+      </footer>
+    </div>
+  </FinanceDialog>;
+}

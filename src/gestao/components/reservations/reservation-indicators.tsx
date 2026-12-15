@@ -6,13 +6,16 @@ import {
   type LodgingExpectedAmounts, type ShownNoteState,
 } from "@/gestao/components/fiscal/note-state-display";
 import { reservationOriginDisplayLabel, reservationStayStageLabels, type ReservationStayStage } from "@/gestao/lib/reservations/reservation-display";
+import { RESERVATION_BANK_LABELS, RESERVATION_RECEIPT_LABELS, type ReservationBankCoverage, type ReservationReceiptState } from "@/gestao/lib/finance/reservation-receipt-state";
 import styles from "./reservation-indicators.module.css";
 import { gestaoPath } from "@/gestao/lib/base-path";
 
-type Kind="stay"|"finance"|"channel"|"fiscal"|"lodging"|"consumption";
+type Kind="stay"|"finance"|"receipt"|"statement"|"channel"|"fiscal"|"lodging"|"consumption";
 const icons:Record<Kind,ReactNode>={
   stay:<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></>,
   finance:<><rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 9h18M15 14h3"/></>,
+  receipt:<><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/></>,
+  statement:<><path d="M4 10h16M6 10v8M10 10v8M14 10v8M18 10v8M3 20h18M12 4l9 4H3z"/></>,
   channel:<><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18"/></>,
   fiscal:<><path d="M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6"/></>,
   lodging:<><path d="M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6"/></>,
@@ -46,8 +49,9 @@ export function noteIndicatorTitle(kind:NoteKind,state:ShownNoteState,notes?:Res
   return parts.join(" · ");
 }
 
-export function ReservationIndicator({kind,label,value,tone="neutral",title,children}:{kind:Kind;label:string;value:string;tone?:"neutral"|"pending"|"success"|"danger";title?:string;children?:ReactNode}) {
-  return <div className={styles.indicator} data-tone={tone} title={title??`${label}: ${value}`} aria-label={`${label}: ${value}`}>
+/** detail: explicação lida junto com o rótulo por leitor de tela (o `title` só aparece com mouse parado em cima). */
+export function ReservationIndicator({kind,label,value,tone="neutral",title,detail,children}:{kind:Kind;label:string;value:string;tone?:"neutral"|"pending"|"success"|"danger";title?:string;detail?:string;children?:ReactNode}) {
+  return <div className={styles.indicator} data-tone={tone} title={title??`${label}: ${value}`} aria-label={detail?`${label}: ${value}. ${detail}`:`${label}: ${value}`}>
     <svg viewBox="0 0 24 24" aria-hidden="true">{icons[kind]}</svg>
     <span className={styles.label}>{label}</span>
     <span className={styles.value}>{children??value}</span>
@@ -72,13 +76,40 @@ export function ReservationNoteIndicators({notes,stage,checkoutPassed,environmen
     </ReservationIndicator>;
   })}</>;
 }
-export function ReservationIndicators({stage,completed,financialReason,originName,notes,checkoutPassed,environment,expected}:{stage:ReservationStayStage;completed:boolean;financialReason:string;originName:string|null;notes?:ReservationNotesSummary|null;
-  checkoutPassed?:boolean;environment?:string|null;expected?:LodgingExpectedAmounts|null}) {
+/** Situação do recebimento no extrato do banco. coverage null = leitura indisponível (nunca "sem extrato"). */
+export type ReservationStatementBadge={coverage:ReservationBankCoverage|null;missingCodes?:readonly string[]};
+/**
+ * Selos "Recebimento" (completo, parcial ou sem recebimento) e "Extrato" (se o que foi recebido já está no extrato do banco).
+ * O selo de extrato só aparece quando a reserva tem recebimento. Os dois são opcionais: sem as props nada muda.
+ */
+export function ReservationReceiptIndicators({receipt,statement,inactive}:{receipt?:ReservationReceiptState;statement?:ReservationStatementBadge;inactive?:boolean}) {
+  const coverage=statement?.coverage;
+  const missing=statement?.missingCodes??[];
+  const receiptTitle=receipt==="full"?"O valor esperado da reserva já foi recebido."
+    :receipt==="partial"?"Entrou só uma parte do valor esperado, ou o valor esperado ainda não está definido."
+    :receipt==="none"?"Nenhuma entrada foi distribuída para esta reserva."
+    :"Não foi possível ler as cobranças desta reserva agora.";
+  const statementTitle=coverage===undefined||coverage===null?"Não foi possível conferir o extrato do banco agora."
+    :coverage==="all"?"Todo recebimento pelo banco desta reserva já está ligado ao extrato."
+    :coverage==="cash"?"Recebido em dinheiro: não aparece no extrato do banco."
+    :`${coverage==="some"?"Parte do recebimento":"O recebimento"} ainda não foi ligado ao extrato do banco${missing.length?`: ${missing.slice(0,6).join(", ")}${missing.length>6?` e mais ${missing.length-6}`:""}`:""}. Resolva em Financeiro › Conciliação.`;
+  return <>
+    {receipt?<ReservationIndicator kind="receipt" label="Recebimento" value={RESERVATION_RECEIPT_LABELS[receipt]} title={receiptTitle}
+      tone={receipt==="full"?"success":receipt==="unknown"||(receipt==="none"&&inactive)?"neutral":"pending"}/>:null}
+    {statement&&coverage!=="no_receipt"&&receipt!=="none"?<ReservationIndicator kind="statement" label="Extrato" title={statementTitle}
+      value={`${coverage?RESERVATION_BANK_LABELS[coverage]:"Indisponível"}${(coverage==="some"||coverage==="none")&&missing.length?` (${missing.length})`:""}`}
+      detail={coverage==="some"||coverage==="none"?statementTitle:undefined}
+      tone={coverage==="all"?"success":coverage==="some"||coverage==="none"?"pending":"neutral"}/>:null}
+  </>;
+}
+export function ReservationIndicators({stage,completed,financialReason,originName,notes,checkoutPassed,environment,expected,receipt,statement}:{stage:ReservationStayStage;completed:boolean;financialReason:string;originName:string|null;notes?:ReservationNotesSummary|null;
+  checkoutPassed?:boolean;environment?:string|null;expected?:LodgingExpectedAmounts|null;receipt?:ReservationReceiptState;statement?:ReservationStatementBadge}) {
   const origin=reservationOriginDisplayLabel(originName);
   const logo=/decolar|despegar/i.test(origin)?"decolar":origin==="Airbnb"?"airbnb":origin==="Expedia"?"expedia":null;
   return <div className={styles.group}>
     <ReservationIndicator kind="stay" label="Estadia" value={reservationStayStageLabels[stage]} tone={stage==="canceled"?"danger":stage==="hosted"?"success":"neutral"} title={["canceled","blocked","maintenance"].includes(stage)?"Situação informada pela Stays":"Estágio calculado pelas datas previstas; não confirma check-in ou check-out operacional"}/>
     <ReservationIndicator kind="finance" label="Financeiro" value={completed?"Quitada":"Pendente"} tone={completed?"success":"pending"} title={financialReason}/>
+    <ReservationReceiptIndicators receipt={receipt} statement={statement} inactive={["canceled","blocked","maintenance"].includes(stage)}/>
     <ReservationIndicator kind="channel" label="Canal" value={origin}>
       {logo&&<Image src={gestaoPath(`/ota/${logo}.${logo==="airbnb"?"ico":"svg"}`)} alt="" aria-hidden="true" width={logo==="decolar"?54:16} height={16} unoptimized/>}
       {logo!=="decolar"&&<span>{origin}</span>}

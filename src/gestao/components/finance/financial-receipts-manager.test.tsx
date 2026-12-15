@@ -68,3 +68,43 @@ it("shows a compact reservation receipt with its assigned amount and expandable 
   expect(html).toContain("Abrir detalhes da entrada");
   expect(html).not.toContain("Conciliação bancária da entrada");
 });
+
+const statementReceipt = (over: Partial<FinancialReceipt>): FinancialReceipt => ({
+  id: "r1", receiptCode: "REC-000001", effectiveDate: "2026-08-10", amountCents: 45000, method: "pix", financialAccount: "Banco do Brasil",
+  externalReference: null, description: "Sinal da reserva", source: "manual", status: "unmatched", reconciliationNote: null, reconciledAt: null,
+  reopenedAt: null, cancelledAt: null, createdAt: "2026-08-10T12:00:00Z", updatedAt: "2026-08-10T12:00:00Z", distributedCents: 45000, distributionVersion: 1, ...over,
+});
+
+it("keeps the statement row as it was when no statement info is given", () => {
+  const html = renderToStaticMarkup(createElement(FinancialReceiptsManager, { receipts: [statementReceipt({})], statementView: true }));
+  expect(html).toContain("A conciliar");
+  expect(html).not.toContain("Sem extrato");
+  expect(html).not.toContain("data-bank");
+});
+
+it("labels each entry with its bank statement situation, guest and reservation", () => {
+  const html = renderToStaticMarkup(createElement(FinancialReceiptsManager, {
+    statementView: true,
+    receipts: [statementReceipt({}), statementReceipt({ id: "r2", receiptCode: "REC-000002", method: "cash", financialAccount: "Caixa" }),
+      statementReceipt({ id: "r3", receiptCode: "REC-000003", status: "reconciled" }), statementReceipt({ id: "r4", receiptCode: "REC-000004", status: "cancelled" })],
+    statementInfo: {
+      r1: { bankState: "without", kindLabel: "Hospedagem direta", guestName: "Maria Souza", reservations: [{ reference: "AB12C" }, { reference: "CD34E" }, { reference: "EF56G" }], reservationCount: 3 },
+      r2: { bankState: "cash", kindLabel: "Consumo", guestName: null, reservations: [], reservationCount: 0 },
+      r3: { bankState: "with", kindLabel: "Hospedagem direta", guestName: null, reservations: [], reservationCount: 0 },
+      r4: { bankState: "without", kindLabel: "Ainda sem reserva", guestName: null, reservations: [], reservationCount: 0 },
+    },
+  }));
+  expect(html).toMatch(/data-bank="without"[^>]*>Sem extrato</);
+  expect(html).toContain("Entradas do sistema");
+  expect(html).not.toContain("Extrato de transações");
+  expect(html).toMatch(/data-bank="cash" title="Dinheiro \(sem extrato\)">Dinheiro</);
+  expect(html).toMatch(/data-bank="with"[^>]*>Com extrato</);
+  expect(html).toContain("Hospedagem direta · Maria Souza");
+  expect(html).toContain("/reservas/AB12C");
+  expect(html).toContain("Reserva CD34E");
+  expect(html).not.toContain("EF56G");
+  expect(html).toContain("mais 1");
+  // Cancelada continua "Cancelada", sem etiqueta de extrato.
+  expect(html).toContain("Cancelada");
+  expect(html.match(/data-bank="without"/g)).toHaveLength(1);
+});

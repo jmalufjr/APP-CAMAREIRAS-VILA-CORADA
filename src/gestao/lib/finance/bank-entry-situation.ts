@@ -1,23 +1,178 @@
 /**
- * Situação de um movimento do extrato na conciliação. "internal" = crédito que não é recebimento de hóspede:
- * resgate de aplicação (BB Rende Fácil), Pix enviado que voltou, Pix rejeitado e estorno de débito. Esses nunca
- * casam com uma entrada do sistema e ficam fora de "Entradas a conciliar".
+ * Regras puras da conciliação bancária (sem banco de dados, sem tela).
+ *
+ * Movimento do extrato = sentido (entrada ou saída) × situação:
+ *   - Entrada: "Conciliada" (ligada a entradas do sistema) · "Classificada" (tem categoria) · "Em aberto".
+ *   - Saída:   "Classificada" · "Em aberto". Saída nunca é conciliada com entrada do sistema.
+ * Entrada do sistema (recebimento): "Com extrato" · "Sem extrato" · "Dinheiro (sem extrato)".
+ * Os limites abaixo espelham gestao.match_bank_statement_group e gestao.categorize_bank_statement_entry.
  */
-export const INTERNAL_CREDIT_PREFIXES = ["BB Rende F", "Pix-Envio devolvido", "Pix - Rejeitado", "Estorno de D"] as const;
-export type BankFilter = "credits" | "internal" | "matched" | "debits" | "all";
-export const BANK_FILTERS: readonly BankFilter[] = ["credits", "internal", "matched", "debits", "all"];
-export const BANK_FILTER_LABELS: Record<BankFilter, string> = {
-  credits: "Entradas a conciliar", internal: "Não é recebimento", matched: "Conciliadas", debits: "Saídas", all: "Todos",
-};
-export function isInternalCredit(description: string): boolean {
-  return INTERNAL_CREDIT_PREFIXES.some(prefix => description.startsWith(prefix));
-}
-export type BankSituation = "matched" | "credit" | "internal" | "debit";
-export function bankSituation(entry: { amountCents: number; description: string; matchedAt: string | null }): BankSituation {
-  if (entry.matchedAt) return "matched";
-  if (entry.amountCents < 0) return "debit";
-  return isInternalCredit(entry.description) ? "internal" : "credit";
-}
+
+export type BankDirection = "credit" | "debit";
+export const BANK_DIRECTIONS: readonly BankDirection[] = ["credit", "debit"];
+export const BANK_DIRECTION_LABELS: Record<BankDirection, string> = { credit: "Entradas", debit: "Saídas" };
+
+export type BankSituation = "open" | "matched" | "classified";
+export type BankSituationFilter = BankSituation | "all";
+export const BANK_SITUATION_FILTERS: readonly BankSituationFilter[] = ["open", "matched", "classified", "all"];
 export const BANK_SITUATION_LABELS: Record<BankSituation, string> = {
-  matched: "Conciliado", credit: "A conciliar", internal: "Não é recebimento (aplicação, devolução ou estorno)", debit: "Saída",
+  open: "Em aberto", matched: "Conciliada", classified: "Classificada",
 };
+export const BANK_SITUATION_FILTER_LABELS: Record<BankSituationFilter, string> = {
+  open: "Em aberto", matched: "Conciliadas", classified: "Classificadas", all: "Todas",
+};
+
+export function bankDirection(amountCents: number): BankDirection {
+  return amountCents > 0 ? "credit" : "debit";
+}
+export function bankSituation(entry: { amountCents: number; matchedAt: string | null; categoryCode: string | null }): BankSituation {
+  if (entry.matchedAt && entry.amountCents > 0) return "matched";
+  return entry.categoryCode ? "classified" : "open";
+}
+/** Situações que existem em cada sentido: saída não tem "Conciliada". */
+export function situationFiltersFor(direction: BankDirection | null): readonly BankSituationFilter[] {
+  return direction === "debit" ? ["open", "classified", "all"] : BANK_SITUATION_FILTERS;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Entrada do sistema × extrato
+// ---------------------------------------------------------------------------------------------------------------------
+export type ReceiptBankState = "with" | "without" | "cash";
+export const RECEIPT_BANK_LABELS: Record<ReceiptBankState, string> = {
+  with: "Com extrato", without: "Sem extrato", cash: "Dinheiro (sem extrato)",
+};
+/**
+ * Dinheiro nunca aparece no extrato: forma "cash" ou entrada lançada em conta que não é bancária (caixa).
+ * Uma entrada já ligada a um crédito é sempre "Com extrato", qualquer que seja a forma.
+ */
+export function receiptBankState(receipt: { method: string; matched: boolean; accountKind?: string | null }): ReceiptBankState {
+  if (receipt.matched) return "with";
+  if (receipt.method === "cash" || (receipt.accountKind != null && receipt.accountKind !== "bank")) return "cash";
+  return "without";
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Nome do pagador
+// ---------------------------------------------------------------------------------------------------------------------
+const NAME_TOKEN = /^[\p{L}][\p{L}.'&-]*$/u;
+/**
+ * Extrai o nome de quem pagou do fim da descrição do banco.
+ * "Pix - Recebido · 02/08 10:15 12345678901 MARIA DA SILVA" -> "MARIA DA SILVA".
+ * Só olha o detalhe (depois do último " · "); sem detalhe, ou detalhe terminando em número, devolve null.
+ */
+export function payerName(description: string): string | null {
+  const cut = description.lastIndexOf("·");
+  if (cut < 0) return null;
+  const tokens = description.slice(cut + 1).trim().split(/\s+/).filter(Boolean);
+  const name: string[] = [];
+  for (let index = tokens.length - 1; index >= 0 && NAME_TOKEN.test(tokens[index]); index -= 1) name.unshift(tokens[index]);
+  const text = name.join(" ");
+  return text.replace(/[^\p{L}]/gu, "").length >= 3 ? text : null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Grupo de conciliação e diferença aceita
+// ---------------------------------------------------------------------------------------------------------------------
+export const MATCH_MAX_ENTRIES = 20;
+export const MATCH_MAX_RECEIPTS = 50;
+export const CLASSIFY_MAX_ENTRIES = 100;
+export const CATEGORY_CODE_PATTERN = /^[a-z][a-z0-9_]{1,39}$/;
+export const RESERVATION_REFERENCE_PATTERN = /^[A-Za-z0-9/ ,.-]{1,80}$/;
+export const CATEGORY_NOTE_MAX = 300;
+
+export type MatchShape = "ok" | "empty" | "many_to_many" | "too_many";
+/** N créditos ↔ 1 entrada, ou 1 crédito ↔ N entradas. Nunca vários dos dois lados. */
+export function matchShape(entryCount: number, receiptCount: number): MatchShape {
+  if (entryCount < 1 || receiptCount < 1) return "empty";
+  if (entryCount > MATCH_MAX_ENTRIES || receiptCount > MATCH_MAX_RECEIPTS) return "too_many";
+  if (entryCount > 1 && receiptCount > 1) return "many_to_many";
+  return "ok";
+}
+/** Com o que já está marcado, ainda dá para marcar mais um item deste lado? */
+export function canSelectMore(side: "entry" | "receipt", entryCount: number, receiptCount: number): boolean {
+  return side === "entry"
+    ? entryCount < MATCH_MAX_ENTRIES && (entryCount === 0 || receiptCount <= 1)
+    : receiptCount < MATCH_MAX_RECEIPTS && (receiptCount === 0 || entryCount <= 1);
+}
+
+/** Maior diferença aceita: 20% do total do banco ou R$ 100,00, o que for maior (divisão inteira, como no banco). */
+export function differenceLimitCents(bankTotalCents: number): number {
+  return Math.max(10_000, Math.floor((bankTotalCents * 20) / 100));
+}
+export type MatchDifference = {
+  bankCents: number; systemCents: number;
+  /** banco − sistema. Positivo: o banco recebeu a mais. */
+  differenceCents: number; limitCents: number;
+  state: "exact" | "within_limit" | "over_limit";
+};
+export function matchDifference(bankAmounts: readonly number[], receiptAmounts: readonly number[]): MatchDifference {
+  const bankCents = bankAmounts.reduce((sum, value) => sum + value, 0);
+  const systemCents = receiptAmounts.reduce((sum, value) => sum + value, 0);
+  const differenceCents = bankCents - systemCents;
+  const limitCents = differenceLimitCents(bankCents);
+  return { bankCents, systemCents, differenceCents, limitCents,
+    state: differenceCents === 0 ? "exact" : Math.abs(differenceCents) <= limitCents ? "within_limit" : "over_limit" };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Sugestões: entradas do sistema ordenadas pela proximidade com o que está marcado no banco
+// ---------------------------------------------------------------------------------------------------------------------
+export type MatchReference = { amountCents: number; postedOn: string };
+export const SUGGESTION_MAX_DAYS = 10;
+
+const dayNumber = (value: string) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  return match ? Math.round(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) / 86_400_000) : Number.NaN;
+};
+/** Dias entre duas datas AAAA-MM-DD (sempre positivo). NaN se alguma for inválida. */
+export function dayDistance(a: string, b: string): number {
+  return Math.abs(dayNumber(a) - dayNumber(b));
+}
+/** Vários créditos marcados: a referência é a soma dos valores e a data mais recente. */
+export function referenceFor(entries: readonly { amountCents: number; postedOn: string }[]): MatchReference | null {
+  if (!entries.length) return null;
+  return { amountCents: entries.reduce((sum, entry) => sum + entry.amountCents, 0),
+    postedOn: entries.reduce((latest, entry) => entry.postedOn > latest ? entry.postedOn : latest, entries[0].postedOn) };
+}
+export type Proximity = { amountDeltaCents: number; dayDistance: number; suggestion: boolean };
+export function proximity(candidate: { amountCents: number; date: string }, reference: MatchReference): Proximity {
+  const amountDeltaCents = Math.abs(candidate.amountCents - reference.amountCents);
+  const days = dayDistance(candidate.date, reference.postedOn);
+  return { amountDeltaCents, dayDistance: days, suggestion: amountDeltaCents === 0 && days <= SUGGESTION_MAX_DAYS };
+}
+/**
+ * Ordena sem alterar a lista recebida. Com referência: mesmo valor primeiro, depois valor mais próximo, depois data mais
+ * próxima. Sem referência (nada marcado no banco): mais recentes primeiro. O desempate final é sempre data e id.
+ */
+export function rankCandidates<T extends { id: string; amountCents: number; date: string }>(
+  candidates: readonly T[], reference: MatchReference | null): T[] {
+  const recent = (a: T, b: T) => a.date === b.date ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.date < b.date ? 1 : -1;
+  if (!reference) return [...candidates].sort(recent);
+  const scored = candidates.map(candidate => ({ candidate, score: proximity(candidate, reference) }));
+  scored.sort((a, b) => {
+    if (a.score.amountDeltaCents !== b.score.amountDeltaCents) return a.score.amountDeltaCents - b.score.amountDeltaCents;
+    const days = (Number.isFinite(a.score.dayDistance) ? a.score.dayDistance : Infinity) - (Number.isFinite(b.score.dayDistance) ? b.score.dayDistance : Infinity);
+    if (days !== 0 && !Number.isNaN(days)) return days;
+    return recent(a.candidate, b.candidate);
+  });
+  return scored.map(item => item.candidate);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Busca
+// ---------------------------------------------------------------------------------------------------------------------
+/** Texto de busca sem os caracteres que quebram o filtro do banco (vírgula, parênteses, %, *, aspas, barra invertida). */
+export function cleanSearch(value: string): string {
+  return value.replace(/[^\p{L}\p{N}\s./-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80).trim();
+}
+/**
+ * Se o texto parece um valor em reais ("150", "150,00", "1.234,56", "R$ 89,9", "-45,00"), devolve os centavos (sem sinal).
+ * Datas, códigos e textos devolvem null.
+ */
+export function searchAmountCents(value: string): number | null {
+  const text = value.trim().replace(/^[-+]\s*/, "").replace(/^R\$\s*/i, "").trim();
+  const match = /^(\d{1,3}(?:\.\d{3})+|\d{1,9})(?:,(\d{1,2}))?$/.exec(text);
+  if (!match) return null;
+  const cents = Number(match[1].replace(/\./g, "")) * 100 + Number((match[2] ?? "").padEnd(2, "0") || "0");
+  return Number.isSafeInteger(cents) && cents > 0 ? cents : null;
+}
