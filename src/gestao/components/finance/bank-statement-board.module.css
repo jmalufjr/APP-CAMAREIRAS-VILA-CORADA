@@ -93,10 +93,10 @@
 .paneSwitch{display:none}
 
 /* Duas colunas */
-/* A lista tem altura fixa para 7 transações inteiras, mesmo com a descrição quebrada em duas linhas na tela de notebook
+/* A lista tem altura fixa para 5 transações inteiras, mesmo com a descrição quebrada em duas linhas na tela de notebook
    (9 a 10rem cada). As linhas da grade são divididas pelas duas colunas: topo, filtros, aviso, lista e rodapé ficam
    alinhados, e só a lista rola por dentro. */
-.workbench{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto auto 66rem auto;gap:0 1rem}
+.workbench{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto auto 47rem auto;gap:0 1rem}
 .workbench[data-columns="1"]{grid-template-columns:minmax(0,1fr)}
 .pane{display:grid;grid-row:1/-1;grid-template-rows:subgrid;grid-template-columns:minmax(0,1fr);min-width:0;overflow:hidden;background:var(--paper);border:1px solid var(--line);border-radius:1rem;box-shadow:0 8px 25px #482a380b;scroll-margin-top:1rem}
 .paneHeader{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:.5rem .8rem;padding:.9rem 1.1rem .8rem;border-bottom:1px solid var(--line)}
