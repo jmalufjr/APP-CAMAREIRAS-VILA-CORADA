@@ -93,9 +93,10 @@
 .paneSwitch{display:none}
 
 /* Duas colunas */
-/* Altura fixa (a da janela, com folga para a barra de seleção) e linhas divididas pelas duas colunas: topo, filtros, aviso,
-   lista e rodapé ficam alinhados, e só a lista rola por dentro. */
-.workbench{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr) auto;gap:0 1rem;height:clamp(38rem,calc(100dvh - 7rem),62rem)}
+/* A lista tem altura fixa para 10 transações inteiras, mesmo com a descrição quebrada em duas linhas na tela de notebook
+   (até 10rem cada). As linhas da grade são divididas pelas duas colunas: topo, filtros, aviso, lista e rodapé ficam
+   alinhados, e só a lista rola por dentro. */
+.workbench{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto auto 101rem auto;gap:0 1rem}
 .workbench[data-columns="1"]{grid-template-columns:minmax(0,1fr)}
 .pane{display:grid;grid-row:1/-1;grid-template-rows:subgrid;grid-template-columns:minmax(0,1fr);min-width:0;overflow:hidden;background:var(--paper);border:1px solid var(--line);border-radius:1rem;box-shadow:0 8px 25px #482a380b;scroll-margin-top:1rem}
 .paneHeader{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:.5rem .8rem;padding:.9rem 1.1rem .8rem;border-bottom:1px solid var(--line)}
@@ -220,7 +221,7 @@ label.rowMain[data-blocked=true]>:not(input){opacity:.55}
   .amount{grid-column:3;grid-row:1}
   .rowBody{grid-column:2/-1}
   .rowFoot{padding:0 .85rem .25rem 2.7rem}
-  .workbench{grid-template-rows:auto;height:auto}
+  .workbench{grid-template-rows:auto}
   .pane{grid-row:auto;grid-template-rows:auto}
   .scroller{height:65dvh}
   .paneFilters{padding:.75rem .85rem}
