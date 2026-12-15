@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { AppSidebar } from "@/components/shared/app-sidebar";
+import { menuRecolhido } from "@/lib/menu-recolhido";
 import { AppShell } from "@/gestao/components/layout/app-shell";
 import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { gestaoEnabled } from "@/gestao/lib/flag";
@@ -32,7 +33,7 @@ export default async function GestaoLayout({ children }: Readonly<{ children: Re
   // sistema principal ali dentro; so o conteudo das telas da area fica dentro (ver AppShell).
   return (
     <div className="flex flex-col lg:flex-row min-h-screen bg-background">
-      <AppSidebar role="admin" userName={profile.name} />
+      <AppSidebar role="admin" userName={profile.name} recolhido={await menuRecolhido()} />
       <div className="flex-1 min-w-0 flex flex-col">
         <AppShell readOnly={identity?.readOnly === true}>{children}</AppShell>
       </div>

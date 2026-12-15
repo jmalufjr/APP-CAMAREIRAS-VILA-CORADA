@@ -2,13 +2,13 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState, type PointerEvent } from "react";
 import { cn } from "@/lib/utils";
 import { signOutAction } from "@/lib/actions/auth";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
-import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/shared/theme-toggle";
 import { BrandLogo } from "@/components/shared/brand-logo";
+import { MENU_COOKIE, MENU_RECOLHIDO } from "@/lib/menu-cookie";
 import {
   LayoutDashboard,
   Coffee,
@@ -164,13 +164,10 @@ function NavGroup({
         aria-expanded={expanded}
         aria-controls={listId}
         onClick={() => setManual(!expanded)}
+        data-ativo={groupActive && !expanded ? "true" : undefined}
         className={cn(
-          "w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-left transition-colors",
-          groupActive && !expanded
-            ? "bg-sidebar-primary text-sidebar-primary-foreground"
-            : groupActive
-            ? "text-sidebar-foreground font-medium hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-            : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+          "menu-vidro-item w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-left",
+          groupActive && "font-medium"
         )}
       >
         <item.icon size={18} strokeWidth={1.75} />
@@ -182,7 +179,7 @@ function NavGroup({
         />
       </button>
       {expanded && (
-        <div id={listId} className="mt-1 ml-5 border-l border-sidebar-border pl-2 space-y-0.5">
+        <div id={listId} className="mt-1 ml-5 border-l border-sidebar-foreground/15 pl-2 space-y-0.5 animate-in fade-in slide-in-from-top-1 duration-200">
           {children.map((child, index) => {
             const active = child.href === activeHref;
             const startsSection = child.section && child.section !== children[index - 1]?.section;
@@ -200,12 +197,8 @@ function NavGroup({
                   ref={active ? showActiveSubitem : undefined}
                   onClick={onNavigate}
                   aria-current={active ? "page" : undefined}
-                  className={cn(
-                    "block rounded-md px-3 py-1.5 text-[13px] transition-colors",
-                    active
-                      ? "bg-sidebar-primary text-sidebar-primary-foreground"
-                      : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-                  )}
+                  data-ativo={active ? "true" : undefined}
+                  className="menu-vidro-item block rounded-lg px-3 py-1.5 text-[13px]"
                 >
                   {child.label}
                 </Link>
@@ -218,87 +211,134 @@ function NavGroup({
   );
 }
 
+// Última escolha feita nesta visita. Ao trocar de área o menu é desenhado de novo, às vezes com um layout guardado
+// pelo navegador de antes do clique; esta variável evita que ele volte ao estado antigo. No servidor fica sempre null.
+let ultimaEscolha: boolean | null = null;
+
+function guardarEscolha(recolhido: boolean) {
+  ultimaEscolha = recolhido;
+  document.cookie = `${MENU_COOKIE}=${recolhido ? MENU_RECOLHIDO : "aberto"}; path=/; max-age=31536000; samesite=lax`;
+}
+
+// Posição do ponteiro para a luz do vidro; direto no estilo, sem redesenhar o menu a cada movimento.
+function seguirPonteiro(event: PointerEvent<HTMLDivElement>) {
+  const painel = event.currentTarget;
+  const caixa = painel.getBoundingClientRect();
+  painel.style.setProperty("--mx", `${event.clientX - caixa.left}px`);
+  painel.style.setProperty("--my", `${event.clientY - caixa.top}px`);
+}
+
+// Painel de vidro com a logo e o menu. Recolhido, sobra só a logo, que é o próprio botão de abrir.
 function SidebarContent({
   role,
   userName,
+  recolhido = false,
+  onToggle,
   onNavigate,
 }: {
   role: "admin" | "camareira" | "manutencao" | "gerente";
   userName: string;
+  recolhido?: boolean;
+  onToggle: () => void;
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
+  const logoRef = useRef<HTMLButtonElement>(null);
   const items =
     role === "admin" ? adminNav : role === "gerente" ? gerenteNav : role === "manutencao" ? manutencaoNav : camareiraNav;
+  const rotulo = recolhido ? "Abrir menu" : "Recolher menu";
 
   return (
-    <div className="flex flex-col h-full bg-sidebar text-sidebar-foreground">
-      <div className="flex items-center gap-2 px-5 py-6">
-        <BrandLogo size={32} />
-        <div>
-          <p className="font-heading text-base leading-none text-primary">Vila Corada</p>
-          <p className="text-[11px] text-muted-foreground tracking-wide mt-1">CAMAREIRAS</p>
-        </div>
-      </div>
+    <div className="menu-vidro" data-recolhido={recolhido} onPointerMove={seguirPonteiro}>
+      <button ref={logoRef} type="button" className="menu-vidro-logo" aria-label={rotulo} title={rotulo} onClick={onToggle}>
+        <BrandLogo size={74} className="shrink-0" />
+      </button>
 
-      <nav className="flex-1 min-h-0 overflow-y-auto px-3 space-y-1">
-        {items.map((item) => {
-          const matches = (href: string) => pathname === href || pathname.startsWith(href + "/");
-          // Se outro item do mesmo menu tem um caminho mais específico que
-          // também bate (ex.: "/compras/nova" dentro de "/compras"), esse
-          // outro item "ganha" o realce — sem isso, "Estoque" (/compras)
-          // ficaria marcado como ativo também ao visitar "Lançar Compra"
-          // (/compras/nova), que é uma rota promovida ao menu principal
-          // mas que continua vivendo sob o mesmo prefixo de URL.
-          const moreSpecificItemMatches = items.some(
-            (other) => other.href !== item.href && other.href.startsWith(item.href + "/") && matches(other.href)
-          );
-          const active = item.exact
-            ? pathname === item.href
-            : item.matchPrefixes
-            ? item.matchPrefixes.some(matches)
-            : matches(item.href) && !moreSpecificItemMatches;
-          if (item.children && item.children.length > 0) {
-            return (
-              <NavGroup key={item.href} item={item} pathname={pathname} groupActive={active} onNavigate={onNavigate} />
-            );
-          }
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              onClick={onNavigate}
-              className={cn(
-                "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors",
-                active
-                  ? "bg-sidebar-primary text-sidebar-primary-foreground"
-                  : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-              )}
-            >
-              <item.icon size={18} strokeWidth={1.75} />
-              <span className="flex-1">{item.label}</span>
-              {item.frequent && !active && (
-                <span className="size-1.5 shrink-0 rounded-full bg-sidebar-primary/55" />
-              )}
-            </Link>
-          );
-        })}
-      </nav>
-
-      <div className="px-3 pb-5 pt-3 border-t border-sidebar-border">
-        <div className="flex items-center justify-between px-3 mb-2">
-          <p className="text-xs text-muted-foreground truncate">{userName}</p>
-          <ThemeToggle className="size-7 -mr-1" />
-        </div>
-        <form action={signOutAction}>
+      <div className="menu-vidro-conteudo" inert={recolhido}>
+        <div className="flex h-16 shrink-0 items-center gap-2 pl-[60px] pr-2.5">
+          <div className="min-w-0 flex-1">
+            <p className="font-heading text-[17px] leading-none text-primary whitespace-nowrap">Vila Corada</p>
+            <p className="text-[10px] text-muted-foreground tracking-[0.18em] mt-1.5">CAMAREIRAS</p>
+          </div>
           <button
-            type="submit"
-            className="w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-colors"
+            type="button"
+            aria-label="Recolher menu"
+            title="Recolher menu"
+            className="menu-vidro-item grid size-10 shrink-0 place-items-center rounded-xl"
+            onClick={() => {
+              // O botão some ao recolher: o foco do teclado passa para a logo, que é quem abre de novo.
+              logoRef.current?.focus();
+              onToggle();
+            }}
           >
-            <LogOut size={18} strokeWidth={1.75} />
-            Sair
+            <Menu size={20} strokeWidth={1.75} />
           </button>
-        </form>
+        </div>
+        <div className="menu-vidro-divisor mx-4 shrink-0" />
+
+        <nav aria-label="Menu principal" className="menu-vidro-lista flex-1 min-h-0 overflow-y-auto px-2.5 py-3 space-y-1">
+          {items.map((item) => {
+            const matches = (href: string) => pathname === href || pathname.startsWith(href + "/");
+            // Se outro item do mesmo menu tem um caminho mais específico que
+            // também bate (ex.: "/compras/nova" dentro de "/compras"), esse
+            // outro item "ganha" o realce — sem isso, "Estoque" (/compras)
+            // ficaria marcado como ativo também ao visitar "Lançar Compra"
+            // (/compras/nova), que é uma rota promovida ao menu principal
+            // mas que continua vivendo sob o mesmo prefixo de URL.
+            const moreSpecificItemMatches = items.some(
+              (other) => other.href !== item.href && other.href.startsWith(item.href + "/") && matches(other.href)
+            );
+            const active = item.exact
+              ? pathname === item.href
+              : item.matchPrefixes
+              ? item.matchPrefixes.some(matches)
+              : matches(item.href) && !moreSpecificItemMatches;
+            if (item.children && item.children.length > 0) {
+              return (
+                <NavGroup key={item.href} item={item} pathname={pathname} groupActive={active} onNavigate={onNavigate} />
+              );
+            }
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                onClick={onNavigate}
+                aria-current={active ? "page" : undefined}
+                data-ativo={active ? "true" : undefined}
+                className="menu-vidro-item flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm"
+              >
+                <item.icon size={18} strokeWidth={1.75} />
+                <span className="flex-1">{item.label}</span>
+                {item.frequent && !active && (
+                  <span className="size-1.5 shrink-0 rounded-full bg-sidebar-primary/55" />
+                )}
+              </Link>
+            );
+          })}
+        </nav>
+
+        <div className="menu-vidro-divisor mx-4 shrink-0" />
+        <div className="shrink-0 px-2.5 pb-2.5 pt-2.5">
+          <div className="mb-1 flex items-center gap-2.5 px-2">
+            <span
+              aria-hidden
+              className="grid size-8 shrink-0 place-items-center rounded-full border border-sidebar-foreground/15 bg-sidebar-foreground/5 font-heading text-sm"
+            >
+              {userName.trim().charAt(0).toUpperCase()}
+            </span>
+            <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{userName}</p>
+            <ThemeToggle className="size-8" />
+          </div>
+          <form action={signOutAction}>
+            <button
+              type="submit"
+              className="menu-vidro-item w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm"
+            >
+              <LogOut size={18} strokeWidth={1.75} />
+              Sair
+            </button>
+          </form>
+        </div>
       </div>
     </div>
   );
@@ -307,34 +347,57 @@ function SidebarContent({
 export function AppSidebar({
   role,
   userName,
+  recolhido: recolhidoInicial = false,
 }: {
   role: "admin" | "camareira" | "manutencao" | "gerente";
   userName: string;
+  // Como a pessoa deixou o menu da última vez (cookie lido pelo layout).
+  recolhido?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [recolhido, setRecolhido] = useState(() => ultimaEscolha ?? recolhidoInicial);
+
+  const alternar = () => {
+    guardarEscolha(!recolhido);
+    setRecolhido(!recolhido);
+  };
 
   return (
     <>
-      {/* Mobile top bar */}
-      <div className="lg:hidden sticky top-0 z-40 flex items-center justify-between border-b border-sidebar-border bg-sidebar px-4 py-3">
-        <div className="flex items-center gap-2">
-          <BrandLogo size={26} />
-          <span className="font-heading text-base text-primary">Vila Corada</span>
-        </div>
-        <div className="flex items-center gap-1">
-          <ThemeToggle />
-          <Sheet open={open} onOpenChange={setOpen}>
-            <SheetTrigger render={<Button variant="ghost" size="icon"><Menu size={20} /></Button>} />
-            <SheetContent side="left" className="p-0 w-64">
-              <SidebarContent role={role} userName={userName} onNavigate={() => setOpen(false)} />
-            </SheetContent>
-          </Sheet>
+      {/* Celular e tablet: barra fina de vidro com o hambúrguer na lateral e a logo */}
+      <div className="menu-vidro-barra lg:hidden sticky top-0 z-40 grid h-14 grid-cols-[1fr_auto_1fr] items-center px-2">
+        <Sheet open={open} onOpenChange={setOpen}>
+          <SheetTrigger
+            render={
+              <button
+                type="button"
+                aria-label="Abrir menu"
+                className="menu-vidro-item grid size-11 place-items-center rounded-xl"
+              >
+                <Menu size={22} strokeWidth={1.75} />
+              </button>
+            }
+          />
+          <SheetContent
+            side="left"
+            showCloseButton={false}
+            aria-label="Menu"
+            className="border-0 bg-transparent shadow-none data-[side=left]:w-[272px] data-[side=left]:border-r-0"
+          >
+            <SidebarContent role={role} userName={userName} onToggle={() => setOpen(false)} onNavigate={() => setOpen(false)} />
+          </SheetContent>
+        </Sheet>
+        <span className="grid size-14 grid-cols-[100%] grid-rows-[100%] place-items-center overflow-hidden">
+          <BrandLogo size={66} className="max-w-none" />
+        </span>
+        <div className="justify-self-end">
+          <ThemeToggle className="size-11" />
         </div>
       </div>
 
-      {/* Desktop sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 border-r border-sidebar-border h-screen sticky top-0">
-        <SidebarContent role={role} userName={userName} />
+      {/* Tela grande: painel de vidro que recolhe até sobrar só a logo */}
+      <aside className="menu-vidro-lateral hidden lg:block shrink-0 h-dvh sticky top-0" data-recolhido={recolhido}>
+        <SidebarContent role={role} userName={userName} recolhido={recolhido} onToggle={alternar} />
       </aside>
     </>
   );
