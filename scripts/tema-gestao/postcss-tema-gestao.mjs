@@ -134,11 +134,21 @@ const FAIXAS = {
 };
 const PAPEL_DA_FAIXA = { bg: "fb", fg: "ff", bd: "fd" };
 
+// Barras coloridas (as reservas no mapa): como a faixa, ficam escuras com texto claro nos temas escuros, mas cada uma
+// guarda o seu matiz (vinho, verde hospedado, marrom finalizada...), para a legenda continuar valendo.
+const BARRAS = {
+  "reservation-map.module.css": /\.(bar|noteDot)\b|\.legend i\b/,
+};
+const PAPEL_DA_BARRA = { bg: "fc", fg: "ff", bd: "fd" };
+
 /** A regra é de uma faixa? Todos os seletores da lista precisam ser da faixa. */
 export function ehFaixa(arquivo, seletor) {
-  const re = FAIXAS[(arquivo ?? "").split(/[\\/]/).pop()];
-  if (!re || !seletor) return false;
-  return seletor.split(",").every((parte) => re.test(parte));
+  const nome = (arquivo ?? "").split(/[\\/]/).pop();
+  if (!seletor) return false;
+  const todas = (re) => re && seletor.split(",").every((parte) => re.test(parte));
+  if (todas(FAIXAS[nome])) return true;
+  if (todas(BARRAS[nome])) return "barra";
+  return false;
 }
 
 function papelDaVariavel(nome) {
@@ -157,7 +167,8 @@ const COR_NO_VALOR = /#[0-9a-fA-F]{3,8}\b|rgba?\([^()]*\)|\b(?:white|black)\b/g;
  */
 export function temaDeclaracao(prop, valor, faixa = false) {
   let papel = papelDaPropriedade(prop);
-  if (faixa && PAPEL_DA_FAIXA[papel]) papel = PAPEL_DA_FAIXA[papel];
+  const papeis = faixa === "barra" ? PAPEL_DA_BARRA : faixa ? PAPEL_DA_FAIXA : null;
+  if (papeis && papeis[papel]) papel = papeis[papel];
   if (!papel || !valor || valor.includes("--gt-")) return null;
   if (/url\(/i.test(valor)) return null;
   let mudou = false;
@@ -179,7 +190,7 @@ export function temaDeclaracao(prop, valor, faixa = false) {
 export function coresDaDeclaracao(prop, valor, faixa = false) {
   const novo = temaDeclaracao(prop, valor, faixa);
   if (!novo) return [];
-  return [...novo.matchAll(/var\(--gt-(bg|fg|bd|sh|tk|fb|ff|fd)-([0-9a-f]{6,8}),/g)].map((m) => ({ papel: m[1], chave: m[2] }));
+  return [...novo.matchAll(/var\(--gt-(bg|fg|bd|sh|tk|fb|fc|ff|fd)-([0-9a-f]{6,8}),/g)].map((m) => ({ papel: m[1], chave: m[2] }));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -344,12 +355,21 @@ function traduzirFaixa(cor, chave, papel, tema) {
   return cor;
 }
 
+// Barra colorida: o escuro vira um tom fundo, perto da barra lateral do site, mas com o matiz da própria cor.
+function traduzirBarra(cor, chave, tema) {
+  const o = paraOklch(cor);
+  if (o.L >= 0.6) return traduzirFaixa(cor, chave, "fb", tema); // detalhe claro sobre a barra continua claro
+  const f = paraOklch(lerCor(TEMAS[tema].faixa));
+  return deOklch(f.L + clamp((o.L - 0.44) * 0.3, -0.03, 0.04), clamp(o.C, 0.02, 0.085), o.H, cor.a);
+}
+
 /** Valor de --gt-papel-chave em cada tema. */
 export function traduzir(papel, chave, tema) {
   const cor = lerCor("#" + chave);
-  const daFaixa = { fb: "bg", ff: "fg", fd: "bd" }[papel];
+  const daFaixa = { fb: "bg", fc: "bg", ff: "fg", fd: "bd" }[papel];
   const nova =
     tema === "claro" ? traduzirClaro(cor, chave, daFaixa ?? papel)
+    : papel === "fc" ? traduzirBarra(cor, chave, tema)
     : daFaixa ? traduzirFaixa(cor, chave, papel, tema)
     : traduzirEscuro(cor, chave, papel, tema);
   return paraHex(nova);
