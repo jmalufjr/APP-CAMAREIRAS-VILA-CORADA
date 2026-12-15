@@ -55,11 +55,18 @@ describe("listBankEntries", () => {
     const steps = stepsOf("bank_statement_entries");
     expect(steps).toContainEqual(["gt", "amount_cents", 0]);
     expect(steps).toContainEqual(["is", "matched_at", null]);
-    expect(steps).toContainEqual(["is", "category_code", null]);
+    expect(steps).toContainEqual(["or", "category_code.is.null,category_code.in.(consumo_hospede,hospedagem_sem_lancamento,repasse_ota_pendente,entrada_a_identificar)"]);
     expect(steps).toContainEqual(["eq", "category_code", "outra_entrada"]);
     expect(steps).toContainEqual(["gte", "posted_on", "2026-02-01"]);
     expect(steps).toContainEqual(["lte", "posted_on", "2026-02-28"]);
     expect(steps.some(step => step[0] === "or" && String(step[1]).includes("%ana%"))).toBe(true);
+  });
+  it("as que não precisam conciliar deixam de fora as categorias pendentes", async () => {
+    queue("bank_statement_entries", { data: [], count: 0 });
+    await listBankEntries({ accountId: ACCOUNT, page: 1, direction: "credit", situation: "classified" });
+    const steps = stepsOf("bank_statement_entries");
+    expect(steps).toContainEqual(["not", "category_code", "is", null]);
+    expect(steps).toContainEqual(["not", "category_code", "in", "(consumo_hospede,hospedagem_sem_lancamento,repasse_ota_pendente,entrada_a_identificar)"]);
   });
   it("saída conciliada não existe: nem consulta", async () => {
     expect(await listBankEntries({ accountId: ACCOUNT, page: 1, direction: "debit", situation: "matched" })).toEqual({ entries: [], count: 0, page: 1 });

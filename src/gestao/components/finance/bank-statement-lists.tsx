@@ -3,7 +3,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { BankEntry, ReceiptCandidate } from "@/gestao/lib/finance/bank-statements.server";
-import { BANK_SITUATION_LABELS, RECEIPT_BANK_LABELS } from "@/gestao/lib/finance/bank-entry-situation";
+import { RECEIPT_BANK_LABELS, bankDirection, situationLabel } from "@/gestao/lib/finance/bank-entry-situation";
 import { financialReceiptMethods } from "@/gestao/lib/finance/financial-receipts";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import { money, plural, shortDate, signedMoney, type PickState } from "./bank-reconciliation-view";
@@ -37,6 +37,7 @@ export function BankEntryRow({ entry, pick, selectable, readOnly, busy, describe
   onToggle: () => void; onUndo: () => void; onReclassify: () => void; onUnclassify: () => void;
 }) {
   const credit = entry.amountCents > 0;
+  const categorized = entry.situation !== "matched" && entry.categoryCode !== null;
   const title = entry.payerName ?? entry.description;
   const body = <>
     <span className={styles.rowDate}>{shortDate(entry.postedOn)}</span>
@@ -44,10 +45,11 @@ export function BankEntryRow({ entry, pick, selectable, readOnly, busy, describe
       <strong className={entry.payerName ? styles.payer : undefined}>{title}</strong>
       {entry.payerName ? <small>{entry.description}</small> : null}
       <span className={styles.tags}>
-        <span className={styles.tag} data-tone={entry.situation}>{entry.situation === "classified" ? entry.categoryLabel ?? "Classificada" : BANK_SITUATION_LABELS[entry.situation]}</span>
+        {entry.situation !== "classified" ? <span className={styles.tag} data-tone={entry.situation}>{situationLabel(bankDirection(entry.amountCents), entry.situation)}</span> : null}
+        {categorized ? <span className={styles.tag} data-tone="classified">{entry.categoryLabel ?? "Classificada"}</span> : null}
         {entry.documentNumber ? <small>Doc. {entry.documentNumber}</small> : null}
       </span>
-      {entry.situation === "classified" && (entry.reservationReference || entry.categoryNote) ? <small>
+      {categorized && (entry.reservationReference || entry.categoryNote) ? <small>
         {entry.reservationReference ? `Reserva ${entry.reservationReference}` : ""}{entry.reservationReference && entry.categoryNote ? " · " : ""}{entry.categoryNote ?? ""}</small> : null}
     </span>
     <b className={styles.amount} data-sign={credit ? "credit" : "debit"}>{signedMoney(entry.amountCents)}</b>
@@ -66,7 +68,7 @@ export function BankEntryRow({ entry, pick, selectable, readOnly, busy, describe
         {entry.differenceCents !== 0 ? <em> · diferença aceita de {signedMoney(entry.differenceCents)}</em> : null}</span>
       {!readOnly ? <button type="button" className={styles.rowAction} disabled={busy} onClick={onUndo}>Desfazer</button> : null}
     </div> : null}
-    {entry.situation === "classified" && !readOnly ? <div className={styles.rowFoot} data-align="end">
+    {categorized && !readOnly ? <div className={styles.rowFoot} data-align="end">
       <button type="button" className={styles.rowAction} disabled={busy} onClick={onReclassify}>Mudar</button>
       <button type="button" className={styles.rowAction} disabled={busy} onClick={onUnclassify}>Tirar classificação</button>
     </div> : null}

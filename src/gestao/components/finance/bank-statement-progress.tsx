@@ -1,7 +1,7 @@
 "use client";
 
 import type { BankSummary } from "@/gestao/lib/finance/bank-statements.server";
-import type { BankDirection, BankSituationFilter } from "@/gestao/lib/finance/bank-entry-situation";
+import { situationFilterLabel, type BankDirection, type BankSituationFilter } from "@/gestao/lib/finance/bank-entry-situation";
 import { creditProgress, debitProgress, money, monthName, plural, progressHeadline, type ProgressBar } from "./bank-reconciliation-view";
 import styles from "./bank-statement-board.module.css";
 
@@ -45,9 +45,9 @@ export function BankStatementProgress({ summary, loading, failed, direction, sit
       </header>
       <Meter bar={credits} label="Entradas do banco resolvidas"/>
       <div className={styles.stats}>
-        <Stat label="Em aberto" line={summary.credits.open} tone="todo" active={active("credit", "open")} onClick={() => onPick("credit", "open")}/>
+        <Stat label={situationFilterLabel("credit", "open")} line={summary.credits.open} tone="todo" active={active("credit", "open")} onClick={() => onPick("credit", "open")}/>
         <Stat label="Conciliadas" line={summary.credits.matched} tone="ok" active={active("credit", "matched")} onClick={() => onPick("credit", "matched")}/>
-        <Stat label="Classificadas" line={summary.credits.classified} tone="info" active={active("credit", "classified")} onClick={() => onPick("credit", "classified")}/>
+        <Stat label={situationFilterLabel("credit", "classified")} line={summary.credits.classified} tone="info" active={active("credit", "classified")} onClick={() => onPick("credit", "classified")}/>
       </div>
     </div>
     <div className={styles.progressBlock}>

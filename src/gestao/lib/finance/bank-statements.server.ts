@@ -2,7 +2,7 @@ import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { accountHintMatches, parseBankStatement } from "./bank-statement-import";
 import {
-  bankSituation, cleanSearch, payerName, proximity, rankCandidates, receiptBankState, searchAmountCents,
+  PENDING_CREDIT_CATEGORIES, bankSituation, cleanSearch, payerName, proximity, rankCandidates, receiptBankState, searchAmountCents,
   type BankDirection, type BankSituation, type BankSituationFilter, type MatchReference, type ReceiptBankState,
 } from "./bank-entry-situation";
 import { batchDisplayTitle } from "./ota-batch-policy";
@@ -178,8 +178,10 @@ export async function listBankEntries(input: {
     if (input.direction === "credit") query = query.gt("amount_cents", 0);
     if (input.direction === "debit") query = query.lt("amount_cents", 0);
     if (situation === "matched") query = query.not("matched_at", "is", null).gt("amount_cents", 0);
-    if (situation === "classified") query = query.not("category_code", "is", null);
-    if (situation === "open") query = query.is("matched_at", null).is("category_code", null);
+    // Categoria pendente (consumo, hospedagem sem lançamento…) ainda espera a entrada do sistema: conta como "A conciliar".
+    const pending = `(${PENDING_CREDIT_CATEGORIES.join(",")})`;
+    if (situation === "classified") query = query.not("category_code", "is", null).not("category_code", "in", pending);
+    if (situation === "open") query = query.is("matched_at", null).or(`category_code.is.null,category_code.in.${pending}`);
     if (input.category) query = query.eq("category_code", input.category);
     if (range) query = query.gte("posted_on", range.from).lte("posted_on", range.to);
     if (searchFilter) query = query.or(searchFilter);

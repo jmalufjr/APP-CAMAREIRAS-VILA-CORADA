@@ -4,12 +4,12 @@ import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import type { BankAccountChoice, BankCategory, BankEntry, BankSummary, ReceiptCandidate } from "@/gestao/lib/finance/bank-statements.server";
 import {
-  BANK_DIRECTIONS, BANK_DIRECTION_LABELS, BANK_SITUATION_FILTER_LABELS, referenceFor, situationFiltersFor,
+  BANK_DIRECTIONS, BANK_DIRECTION_LABELS, isPendingCategory, referenceFor, situationFilterLabel, situationFiltersFor,
   type BankDirection, type BankSituationFilter,
 } from "@/gestao/lib/finance/bank-entry-situation";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import {
-  candidatesQuery, categoryFilterApplies, classifyBody, classifyInterruption, classifyNotice, differenceExplanation, entriesQuery, entryPickState,
+  candidatesQuery, categoryFilterApplies, categoryFits, classifyBody, classifyInterruption, classifyNotice, differenceExplanation, entriesQuery, entryPickState,
   isPicked, money, monthName, plural, receiptPickState, selectionPlan, sideRule, signedMoney, toggled,
   type ClassifyDraft, type ReconciliationInitial, type ReconciliationPane,
 } from "./bank-reconciliation-view";
@@ -106,7 +106,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     if (nextDirection !== direction) { clearSelection(); setSearch(""); setPane("bank"); }
     setDirection(nextDirection);
     setSituation(situationFiltersFor(nextDirection).includes(nextSituation) ? nextSituation : "open");
-    if (nextDirection !== direction || !categoryFilterApplies(nextSituation)) setCategory("");
+    if (nextDirection !== direction || !categoryFits(category, nextDirection, nextSituation)) setCategory("");
     setPage(1);
   }
   function showSystem() {
@@ -170,18 +170,18 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     const label = categories.find(item => item.code === draft.categoryCode)?.label ?? "categoria escolhida";
     const outcome = { done: Number(result.data?.done ?? 0), total: Number(result.data?.total ?? 0),
       failed: Array.isArray(result.data?.failed) ? result.data.failed as { error: string }[] : [], interrupted: result.data?.interrupted === true };
-    succeed(classifyNotice(outcome, label), classifyInterruption(outcome) ?? "");
+    succeed(classifyNotice(outcome, label, isPendingCategory(draft.categoryCode)), classifyInterruption(outcome) ?? "");
   });
   const unclassify = (entry: BankEntry) => run(async () => {
     const result = await post(`${EXTRATOS}/classificar`, { accountId, entryIds: [entry.id], categoryCode: null });
     if (!result.ok) return fail(result, "Não foi possível tirar a classificação.", false, true);
-    succeed("Classificação retirada. O movimento voltou para Em aberto.");
+    succeed(`Classificação retirada. O movimento está em ${situationFilterLabel(direction, "open")}.`);
   });
   const undo = (entry: BankEntry) => run(async () => {
     const result = await post(`${EXTRATOS}/${entry.id}/match`, { accountId, action: "unmatch" });
     // Dois "Desfazer" do mesmo grupo ao mesmo tempo: um deles falha sem código conhecido. A lista refeita mostra se já foi desfeito.
     if (!result.ok) return fail(result, "Não foi possível desfazer a conciliação. A lista foi atualizada: se o grupo continua conciliado, tente de novo.", true, true);
-    succeed("Conciliação desfeita. Os movimentos voltaram para Em aberto.");
+    succeed("Conciliação desfeita. Os movimentos voltaram para A conciliar.");
   });
   const closeDialog = () => { if (!busy) { setDialog(null); setDialogError(""); } };
 
@@ -199,7 +199,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
   const bankEmpty = statementEmpty && !month
     ? <>Esta conta ainda não tem extrato. {readOnly ? null : <button type="button" className={styles.linkButton} onClick={openImport}>Importar extrato</button>}</>
     : searching ? <>Nada encontrado para “{debouncedSearch.trim()}” neste filtro. Tente outro nome, valor ou escolha Todas.</>
-      : situation === "open" ? <>Nada em aberto {month ? `em ${monthName(month)}` : "nesta conta"}. {credit ? "Toda entrada do banco já foi conciliada ou classificada." : "Toda saída já foi classificada."}</>
+      : situation === "open" ? <>{credit ? category ? "Nada a conciliar nesta categoria" : "Nada a conciliar" : "Nada em aberto"} {month ? `em ${monthName(month)}, nesta conta` : "nesta conta"}. {credit ? category ? "Escolha Todas as categorias para ver o resto." : "O que entrou no banco já está ligado ao sistema ou não precisa." : "Toda saída já foi classificada."}</>
         : <>Nenhum movimento neste filtro.</>;
   const pickableOnPage = !readOnly && !credit && rows.some(entry => !isPicked(entries, entry.id) && entry.situation !== "matched");
 
@@ -235,13 +235,13 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
       </div>
       <div className={styles.chips} role="group" aria-label="Situação">
         {situationFiltersFor(direction).map(value => { const count = situationCount(value); return <button key={value} type="button" aria-pressed={situation === value}
-          onClick={() => pickView(direction, value)}>{BANK_SITUATION_FILTER_LABELS[value]}{count !== null ? <i>{count}</i> : null}</button>; })}
+          onClick={() => pickView(direction, value)}>{situationFilterLabel(direction, value)}{count !== null ? <i>{count}</i> : null}</button>; })}
       </div>
       <div className={styles.filters}>
-        {categoryFilterApplies(situation) && categories.length ? <label><span className={styles.srOnly}>Categoria</span>
+        {categoryFilterApplies(direction, situation) && categories.length ? <label><span className={styles.srOnly}>Categoria</span>
           <select value={category} onChange={event => { setCategory(event.target.value); setPage(1); }}>
             <option value="">Todas as categorias</option>
-            {categories.map(item => <option key={item.code} value={item.code}>{item.label}</option>)}
+            {categories.filter(item => categoryFits(item.code, direction, situation)).map(item => <option key={item.code} value={item.code}>{item.label}</option>)}
           </select></label> : null}
         <label className={styles.search}><span className={styles.srOnly}>Buscar no banco por nome, descrição ou valor</span>
           <input type="search" value={search} maxLength={80} placeholder="Buscar nome, descrição ou valor"
@@ -322,8 +322,8 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     {dialog?.kind === "undo" ? <ConfirmDialog title="Desfazer conciliação" confirmLabel="Desfazer" busy={busy} error={dialogError}
       onConfirm={() => void undo(dialog.entry)} onClose={closeDialog}>
       <p className={styles.dialogText}>{dialog.entry.groupSize > 1
-        ? `Esta entrada do banco foi conciliada junto com ${dialog.entry.groupSize === 2 ? "outra entrada do banco" : `outras ${dialog.entry.groupSize - 1} entradas do banco`}. Desfazer solta o grupo inteiro: as ${dialog.entry.groupSize} entradas do banco e ${linkedText(dialog.entry.receipts.length)} voltam para Em aberto.`
-        : `A entrada do banco de ${money(dialog.entry.amountCents)} e ${linkedText(dialog.entry.receipts.length)} voltam para Em aberto.`}</p>
+        ? `Esta entrada do banco foi conciliada junto com ${dialog.entry.groupSize === 2 ? "outra entrada do banco" : `outras ${dialog.entry.groupSize - 1} entradas do banco`}. Desfazer solta o grupo inteiro: as ${dialog.entry.groupSize} entradas do banco e ${linkedText(dialog.entry.receipts.length)} voltam para A conciliar.`
+        : `A entrada do banco de ${money(dialog.entry.amountCents)} e ${linkedText(dialog.entry.receipts.length)} voltam para A conciliar.`}</p>
       <p className={styles.helper}>Nenhum lançamento é apagado: só a ligação entre banco e sistema é desfeita.</p>
     </ConfirmDialog> : null}
   </div>;

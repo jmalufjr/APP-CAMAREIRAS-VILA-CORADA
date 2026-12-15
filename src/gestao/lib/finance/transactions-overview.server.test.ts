@@ -58,7 +58,7 @@ describe("transactionsSummary", () => {
     expect(summary.out).toEqual({ count: 3, cents: -10000 });
     expect(summary.resultCents).toBe(90000);
     expect(summary.receipts).toEqual({ total: { count: 4, cents: 90000 }, withBank: { count: 1, cents: 50000 }, withoutBank: { count: 2, cents: 32000 }, cash: { count: 1, cents: 8000 } });
-    expect(summary.statement).toEqual({ creditsOnlyInStatement: { count: 1, cents: 10000 }, creditsOpen: { count: 1, cents: 700 },
+    expect(summary.statement).toEqual({ creditsOnlyInStatement: { count: 1, cents: 10000 }, creditsPending: { count: 0, cents: 0 }, creditsOpen: { count: 1, cents: 700 },
       debitsClassified: { count: 2, cents: -5000 }, debitsOpen: { count: 1, cents: -5000 } });
     // Resolvido: r1 (com extrato) + r3 (dinheiro) + resgate + 2 saídas classificadas = 5 de 9; R$ 730,00 de R$ 1.107,00.
     expect(summary.resolved).toEqual({ resolvedCount: 5, totalCount: 9, resolvedCents: 73000, totalCents: 110700, percentByCount: 55, percentByCents: 65 });
@@ -72,6 +72,18 @@ describe("transactionsSummary", () => {
     expect(stepsOf("bank_statement_entries")).toContainEqual(["lte", "posted_on", "2026-08-31"]);
     // Só consulta a distribuição de quem tem valor distribuído e não é repasse de OTA.
     expect(stepsOf("receipt_distributions")).toContainEqual(["in", "receipt_id", ["r1", "r3"]]);
+  });
+});
+
+describe("transactionsSummary: categoria pendente", () => {
+  it("entra no total de entradas, mas não conta como resolvida", async () => {
+    queue("bank_statement_entries", { data: [
+      { amount_cents: 3000, matched_at: null, category_code: "consumo_hospede" }, { amount_cents: 1000, matched_at: null, category_code: "estorno" }] });
+    queue("financial_accounts", accounts);
+    const summary = await transactionsSummary();
+    expect(summary.in).toEqual({ count: 2, cents: 4000 });
+    expect(summary.statement.creditsPending).toEqual({ count: 1, cents: 3000 });
+    expect(summary.resolved).toMatchObject({ resolvedCount: 1, totalCount: 2, resolvedCents: 1000, totalCents: 4000 });
   });
 });
 

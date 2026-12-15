@@ -4,7 +4,7 @@
  */
 import {
   BANK_DIRECTIONS, CLASSIFY_MAX_ENTRIES, MATCH_MAX_ENTRIES, MATCH_MAX_RECEIPTS, RESERVATION_REFERENCE_PATTERN, CATEGORY_NOTE_MAX,
-  canSelectMore, matchDifference, situationFiltersFor,
+  canSelectMore, isPendingCategory, matchDifference, situationFiltersFor,
   type BankDirection, type BankSituation, type BankSituationFilter, type MatchDifference, type ReceiptBankState,
 } from "@/gestao/lib/finance/bank-entry-situation";
 
@@ -37,7 +37,7 @@ export type ProgressBar = {
 const floorPercent = (part: number, whole: number) => whole !== 0 ? Math.max(0, Math.min(100, Math.floor((Math.abs(part) * 100) / Math.abs(whole)))) : null;
 const width = (part: number, whole: number) => whole > 0 ? Math.max(0, Math.min(100, Math.round((part * 1000) / whole) / 10)) : 0;
 
-/** Entradas do banco: resolvido = conciliadas + classificadas. */
+/** Entradas do banco: resolvido = conciliadas + as que não precisam conciliar. */
 export function creditProgress(credits: { open: Line; matched: Line; classified: Line; total: Line }): ProgressBar {
   const resolvedCount = credits.matched.count + credits.classified.count;
   const resolvedCents = credits.matched.cents + credits.classified.cents;
@@ -66,15 +66,19 @@ export function progressHeadline(bar: ProgressBar, noun: { one: string; many: st
 // ---------------------------------------------------------------------------------------------------------------------
 // Filtros
 // ---------------------------------------------------------------------------------------------------------------------
-/** O filtro de categoria só faz sentido onde há movimento classificado. */
-export const categoryFilterApplies = (situation: BankSituationFilter) => situation === "classified" || situation === "all";
+/** O filtro de categoria só faz sentido onde pode haver categoria: saída em aberto e entrada conciliada nunca têm. */
+export const categoryFilterApplies = (direction: BankDirection, situation: BankSituationFilter) =>
+  situation === "classified" || situation === "all" || (direction === "credit" && situation === "open");
+/** Esta categoria pode aparecer nesta situação? Evita oferecer uma combinação que sempre daria lista vazia. */
+export const categoryFits = (code: string, direction: BankDirection, situation: BankSituationFilter) =>
+  categoryFilterApplies(direction, situation) && (situation === "all" || isPendingCategory(code) === (situation === "open"));
 
 export function entriesQuery(input: { accountId: string; page: number; month: string; direction: BankDirection;
   situation: BankSituationFilter; category: string; search: string }): string {
   const params = new URLSearchParams({ accountId: input.accountId, page: String(input.page), direction: input.direction,
     situation: input.direction === "debit" && input.situation === "matched" ? "all" : input.situation });
   if (input.month) params.set("month", input.month);
-  if (input.category && categoryFilterApplies(input.situation)) params.set("category", input.category);
+  if (input.category && categoryFits(input.category, input.direction, input.situation)) params.set("category", input.category);
   const search = input.search.trim().slice(0, 80);
   if (search) params.set("search", search);
   return params.toString();
@@ -253,9 +257,10 @@ export function classifyBody(accountId: string, entryIds: readonly string[], dra
   return { accountId, entryIds: [...entryIds], categoryCode: draft.categoryCode,
     note: draft.note.trim() || null, reservationReference: draft.reservationReference.trim() || null };
 }
-/** Aviso depois de classificar: quantos passaram e, se algum foi recusado, por quê. */
-export function classifyNotice(result: { done: number; total: number; failed: { error: string }[] }, label: string): string {
-  const done = `${plural(result.done, "movimento classificado", "movimentos classificados")} como “${label}”.`;
+/** Aviso depois de classificar: quantos passaram, se ainda falta conciliar (pending) e, se algum foi recusado, por quê. */
+export function classifyNotice(result: { done: number; total: number; failed: { error: string }[] }, label: string, pending = false): string {
+  const done = `${plural(result.done, "movimento classificado", "movimentos classificados")} como “${label}”.${pending && result.done > 0
+    ? result.done === 1 ? " Continua em A conciliar até ser ligado a uma entrada do sistema." : " Continuam em A conciliar até serem ligados a uma entrada do sistema." : ""}`;
   if (!result.failed.length) return done;
   return `${done} ${plural(result.failed.length, "ficou de fora", "ficaram de fora")}: ${result.failed[0].error}`;
 }
@@ -263,5 +268,5 @@ export function classifyNotice(result: { done: number; total: number; failed: { 
 export function classifyInterruption(result: { done: number; total: number; failed: { error: string }[]; interrupted?: boolean }): string | null {
   if (!result.interrupted) return null;
   const missing = Math.max(0, result.total - result.done - result.failed.length);
-  return `A gravação parou no meio por uma falha de comunicação: ${plural(missing, "movimento não foi gravado", "movimentos não foram gravados")} e ${missing === 1 ? "continua" : "continuam"} em aberto. A lista já mostra o que ficou gravado; marque ${missing === 1 ? "o que faltou" : "os que faltaram"} e classifique de novo.`;
+  return `A gravação parou no meio por uma falha de comunicação: ${plural(missing, "movimento não foi gravado", "movimentos não foram gravados")} e ${missing === 1 ? "continua como estava" : "continuam como estavam"}. A lista já mostra o que ficou gravado; marque ${missing === 1 ? "o que faltou" : "os que faltaram"} e classifique de novo.`;
 }

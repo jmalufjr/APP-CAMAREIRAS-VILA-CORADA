@@ -32,7 +32,7 @@ export function StatementMovementList({ direction, eyebrow, title, description, 
   const hasOpen = Boolean(firstOpen);
   return <section className={`financialReceiptLedger ${styles.ledger}`} data-direction={direction}>
     <header><div><p>{eyebrow}</p><h2>{title}</h2><span>{description}</span></div>
-      <Link className={styles.ledgerLink} href={reconciliation}>{hasOpen ? "Classificar na conciliação" : "Abrir a conciliação"}</Link></header>
+      <Link className={styles.ledgerLink} href={reconciliation}>{hasOpen ? direction === "in" ? "Conciliar" : "Classificar na conciliação" : "Abrir a conciliação"}</Link></header>
     <div className={styles.statement}>
       <div className={styles.toolbar}><strong>{plural(count, "movimento", "movimentos")}<small>{count > movements.length ? ` · ${movements.length} nesta página` : ""}</small></strong></div>
       {movements.length ? <div className={styles.groups}>{[...days].map(([day, items]) => <section className={styles.day} key={day} aria-label={longDate(day)}>
@@ -50,7 +50,10 @@ export function StatementMovementList({ direction, eyebrow, title, description, 
               <span className={styles.account}>{movement.accountName}<small>{movement.bankType ?? "Extrato do banco"}</small></span>
               <strong className={styles.amount}>{direction === "in" ? "+" : ""}{money(movement.amountCents)}</strong>
               <span className={styles.movementState}>
-                {open ? <><span className={styles.tag} data-tone="todo">Em aberto</span><Link href={movementHref(movement)} aria-label={`Classificar a saída de ${money(Math.abs(movement.amountCents))} na conciliação`}>Classificar</Link></>
+                {open && direction === "in" ? <><span className={styles.tag} data-tone="todo">A conciliar</span>
+                  {movement.categoryLabel ? <span className={styles.tag} title={movement.categoryLabel}>{movement.categoryLabel}</span> : null}
+                  <Link href={movementHref(movement)} aria-label={`Conciliar a entrada de ${money(movement.amountCents)}`}>Conciliar</Link></>
+                  : open ? <><span className={styles.tag} data-tone="todo">Em aberto</span><Link href={movementHref(movement)} aria-label={`Classificar a saída de ${money(Math.abs(movement.amountCents))} na conciliação`}>Classificar</Link></>
                   : <><span className={styles.tag} title={movement.categoryLabel ?? undefined}>{movement.categoryLabel ?? "Classificada"}</span>
                     {direction === "in" ? <span className={styles.tag} data-tone="statement">Só no extrato</span> : null}</>}
               </span>

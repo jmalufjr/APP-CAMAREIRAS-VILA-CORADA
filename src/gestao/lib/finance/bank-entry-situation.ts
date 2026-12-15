@@ -2,7 +2,8 @@
  * Regras puras da conciliação bancária (sem banco de dados, sem tela).
  *
  * Movimento do extrato = sentido (entrada ou saída) × situação:
- *   - Entrada: "Conciliada" (ligada a entradas do sistema) · "Classificada" (tem categoria) · "Em aberto".
+ *   - Entrada: "Conciliada" (ligada a entradas do sistema) · "Não precisa conciliar" (categoria que não é recebimento de
+ *     hóspede) · "A conciliar" (sem categoria, ou com categoria que só diz o que parece ser e ainda espera a entrada do sistema).
  *   - Saída:   "Classificada" · "Em aberto". Saída nunca é conciliada com entrada do sistema.
  * Entrada do sistema (recebimento): "Com extrato" · "Sem extrato" · "Dinheiro (sem extrato)".
  * Os limites abaixo espelham gestao.match_bank_statement_group e gestao.categorize_bank_statement_entry.
@@ -22,12 +23,31 @@ export const BANK_SITUATION_FILTER_LABELS: Record<BankSituationFilter, string> =
   open: "Em aberto", matched: "Conciliadas", classified: "Classificadas", all: "Todas",
 };
 
+/**
+ * Categorias de entrada que NÃO resolvem o movimento: dizem o que o dinheiro parece ser, mas ele ainda precisa ser ligado a
+ * uma entrada do sistema. Continuam em "A conciliar". Códigos de gestao.bank_entry_categories (migração 14).
+ */
+export const PENDING_CREDIT_CATEGORIES: readonly string[] = ["consumo_hospede", "hospedagem_sem_lancamento", "repasse_ota_pendente", "entrada_a_identificar"];
+export const isPendingCategory = (code: string | null | undefined): boolean => !!code && PENDING_CREDIT_CATEGORIES.includes(code);
+
+/** Nome da situação no sentido dado: entrada se concilia, saída se classifica. */
+export function situationLabel(direction: BankDirection, situation: BankSituation): string {
+  if (direction === "credit" && situation === "open") return "A conciliar";
+  if (direction === "credit" && situation === "classified") return "Não precisa conciliar";
+  return BANK_SITUATION_LABELS[situation];
+}
+export function situationFilterLabel(direction: BankDirection, situation: BankSituationFilter): string {
+  if (direction === "credit" && situation === "open") return "A conciliar";
+  if (direction === "credit" && situation === "classified") return "Não precisam conciliar";
+  return BANK_SITUATION_FILTER_LABELS[situation];
+}
+
 export function bankDirection(amountCents: number): BankDirection {
   return amountCents > 0 ? "credit" : "debit";
 }
 export function bankSituation(entry: { amountCents: number; matchedAt: string | null; categoryCode: string | null }): BankSituation {
   if (entry.matchedAt && entry.amountCents > 0) return "matched";
-  return entry.categoryCode ? "classified" : "open";
+  return entry.categoryCode && !isPendingCategory(entry.categoryCode) ? "classified" : "open";
 }
 /** Situações que existem em cada sentido: saída não tem "Conciliada". */
 export function situationFiltersFor(direction: BankDirection | null): readonly BankSituationFilter[] {

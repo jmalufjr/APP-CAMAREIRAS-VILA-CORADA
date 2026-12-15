@@ -2,7 +2,7 @@
 
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import type { BankCategory, BankEntry, ReceiptCandidate } from "@/gestao/lib/finance/bank-statements.server";
-import { CATEGORY_NOTE_MAX, type BankDirection } from "@/gestao/lib/finance/bank-entry-situation";
+import { CATEGORY_NOTE_MAX, isPendingCategory, type BankDirection } from "@/gestao/lib/finance/bank-entry-situation";
 import { FinanceDialog } from "./finance-dialog";
 import { classifyDraftError, money, plural, shortDate, signedMoney, type ClassifyDraft, type ReconciliationPane, type SelectionPlan } from "./bank-reconciliation-view";
 import styles from "./bank-statement-board.module.css";
@@ -65,6 +65,7 @@ export function ClassifyDialog({ direction, entries, categories, categoriesFaile
   const problem = classifyDraftError(draft);
   const total = entries.reduce((sum, entry) => sum + entry.amountCents, 0);
   const noun = direction === "credit" ? plural(entries.length, "entrada do banco", "entradas do banco") : plural(entries.length, "saída", "saídas");
+  const option = (category: BankCategory) => <option key={category.code} value={category.code}>{category.label}</option>;
   function submit(event: FormEvent) {
     event.preventDefault(); setTouched(true);
     if (!problem) onSubmit(draft);
@@ -73,13 +74,15 @@ export function ClassifyDialog({ direction, entries, categories, categoriesFaile
     <form className={styles.dialogForm} onSubmit={submit} noValidate>
       <p className={styles.dialogLead}><b>{noun}</b> · {money(Math.abs(total))}
         {single ? <span>{shortDate(single.postedOn)} · {single.payerName ?? single.description}</span> : null}</p>
-      {direction === "credit" ? <p className={styles.helper}>Use quando o dinheiro que entrou não é recebimento de hóspede (rendimento, devolução, transferência entre contas) ou quando não há entrada no sistema para ligar.</p> : null}
+      {direction === "credit" ? <p className={styles.helper}>Use quando o dinheiro que entrou não é recebimento de hóspede (rendimento, devolução, transferência entre contas). Se é de hóspede e falta a entrada no sistema, a classificação só anota o que é: o movimento continua em A conciliar.</p> : null}
       <fieldset disabled={busy}>
         <label htmlFor={`${id}-category`}>Categoria</label>
         {categories.length ? <select id={`${id}-category`} autoFocus required value={draft.categoryCode}
           onChange={event => setPickedCategory(event.target.value)}>
           <option value="">Escolha…</option>
-          {categories.map(category => <option key={category.code} value={category.code}>{category.label}</option>)}
+          {direction === "debit" ? categories.map(option) : <>
+            <optgroup label="Não precisa conciliar (sai da lista)">{categories.filter(category => !isPendingCategory(category.code)).map(option)}</optgroup>
+            <optgroup label="Continua em A conciliar">{categories.filter(category => isPendingCategory(category.code)).map(option)}</optgroup></>}
         </select> : categoriesLoading && !categoriesFailed ? <p className={styles.helper} role="status">Carregando categorias…</p>
           : <p className={styles.inlineError} role="alert">{categoriesFailed ? "Não foi possível carregar as categorias. Feche e tente de novo." : "Nenhuma categoria cadastrada para este tipo de movimento."}</p>}
         <label htmlFor={`${id}-reservation`}>Reserva <small>opcional</small></label>

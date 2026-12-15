@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bankDirection, bankSituation, canSelectMore, cleanSearch, dayDistance, differenceLimitCents, matchDifference, matchShape,
-  payerName, proximity, rankCandidates, receiptBankState, referenceFor, searchAmountCents, situationFiltersFor,
+  payerName, proximity, rankCandidates, receiptBankState, referenceFor, searchAmountCents, situationFilterLabel, situationFiltersFor, situationLabel,
 } from "./bank-entry-situation";
 
 describe("situação do movimento do extrato", () => {
@@ -9,6 +9,20 @@ describe("situação do movimento do extrato", () => {
     expect(bankSituation({ amountCents: 100, matchedAt: "2026-08-02T10:00:00Z", categoryCode: null })).toBe("matched");
     expect(bankSituation({ amountCents: 100, matchedAt: null, categoryCode: "resgate_aplicacao" })).toBe("classified");
     expect(bankSituation({ amountCents: 100, matchedAt: null, categoryCode: null })).toBe("open");
+  });
+  it("categoria que ainda espera a entrada do sistema continua a conciliar", () => {
+    for (const categoryCode of ["consumo_hospede", "hospedagem_sem_lancamento", "repasse_ota_pendente", "entrada_a_identificar"]) {
+      expect(bankSituation({ amountCents: 100, matchedAt: null, categoryCode })).toBe("open");
+      expect(bankSituation({ amountCents: 100, matchedAt: "2026-08-02T10:00:00Z", categoryCode })).toBe("matched");
+    }
+    for (const categoryCode of ["pix_devolvido", "estorno", "repasse_ota_anterior", "outra_entrada", "aporte_socios"])
+      expect(bankSituation({ amountCents: 100, matchedAt: null, categoryCode })).toBe("classified");
+  });
+  it("nomes: entrada se concilia, saída se classifica", () => {
+    expect([situationLabel("credit", "open"), situationLabel("credit", "classified"), situationLabel("credit", "matched")]).toEqual(["A conciliar", "Não precisa conciliar", "Conciliada"]);
+    expect([situationLabel("debit", "open"), situationLabel("debit", "classified")]).toEqual(["Em aberto", "Classificada"]);
+    expect(situationFilterLabel("credit", "open")).toBe("A conciliar");
+    expect(situationFilterLabel("debit", "open")).toBe("Em aberto");
   });
   it("saída: só classificada ou em aberto", () => {
     expect(bankSituation({ amountCents: -100, matchedAt: null, categoryCode: "energia" })).toBe("classified");

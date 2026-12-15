@@ -92,8 +92,9 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
     const pendingItems = summary ? [
       summary.receipts.withoutBank.count ? { key: "without", href: href({ view: "in", situation: "without", category: null }),
         text: plural(summary.receipts.withoutBank.count, "entrada sem extrato", "entradas sem extrato"), cents: summary.receipts.withoutBank.cents } : null,
-      summary.statement.creditsOpen.count ? { key: "credits", href: gestaoPath(reconciliationHref({ direction: "credit", situation: "open", month: query.month })),
-        text: plural(summary.statement.creditsOpen.count, "entrada do banco em aberto", "entradas do banco em aberto"), cents: summary.statement.creditsOpen.cents } : null,
+      summary.statement.creditsOpen.count + summary.statement.creditsPending.count ? { key: "credits", href: gestaoPath(reconciliationHref({ direction: "credit", situation: "open", month: query.month })),
+        text: plural(summary.statement.creditsOpen.count + summary.statement.creditsPending.count, "entrada do banco a conciliar", "entradas do banco a conciliar"),
+        cents: summary.statement.creditsOpen.cents + summary.statement.creditsPending.cents } : null,
       summary.statement.debitsOpen.count ? { key: "debits", href: href({ view: "out", situation: "open", category: null, method: null, status: null }),
         text: plural(summary.statement.debitsOpen.count, "saída sem classificação", "saídas sem classificação"), cents: summary.statement.debitsOpen.cents } : null,
     ].filter(item => item !== null) : [];
@@ -115,12 +116,12 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
         <p className={styles.summaryTitle}>Resumo de <b>{periodText(query)}</b>{filterCount ? " · os filtros abaixo mudam só as listas" : ""}</p>
         <section className={styles.summary} aria-label="Resumo do período">
           <article data-tone="in"><span>Entradas</span><strong>{summary ? money(summary.in.cents) : "Indisponível"}</strong>
-            <small>{summary ? <>{plural(summary.in.count, "lançamento", "lançamentos")}{summary.statement.creditsOnlyInStatement.count ? ` · ${summary.statement.creditsOnlyInStatement.count} só no extrato` : ""}</> : "Atualize a página para tentar de novo"}</small></article>
+            <small>{summary ? <>{plural(summary.in.count, "lançamento", "lançamentos")}{summary.statement.creditsOnlyInStatement.count ? ` · ${summary.statement.creditsOnlyInStatement.count} só no extrato` : ""}{summary.statement.creditsPending.count ? ` (${summary.statement.creditsPending.count} a conciliar, que podem repetir uma entrada do sistema)` : ""}</> : "Atualize a página para tentar de novo"}</small></article>
           <article data-tone="out"><span>Saídas</span><strong>{summary ? money(summary.out.cents) : "Indisponível"}</strong>
             <small>{summary ? plural(summary.out.count, "saída do banco", "saídas do banco") : "—"}</small></article>
           <article data-tone={summary ? summary.resultCents < 0 ? "negative" : "positive" : undefined}><span>Resultado</span><strong>{summary ? money(summary.resultCents) : "Indisponível"}</strong>
             <small>Entradas menos saídas</small></article>
-          <article><span>Conciliado ou classificado</span>
+          <article><span>Resolvido</span>
             <strong>{summary ? summary.resolved.percentByCount === null ? "—" : `${summary.resolved.percentByCount}%` : "Indisponível"}</strong>
             {summary && summary.resolved.percentByCount !== null ? <>
               <span className={styles.meter} role="img" aria-label={`${summary.resolved.percentByCount}% dos lançamentos resolvidos`}><i style={{ inlineSize: `${summary.resolved.percentByCount}%` }}/></span>
@@ -131,7 +132,7 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
         {summary && pendingItems.length ? <div className={styles.pending} role="status"><strong>Falta resolver</strong>
           <ul>{pendingItems.map(item => <li key={item.key}><Link href={item.href}><b>{item.text}</b><span>{money(item.cents)}</span></Link></li>)}</ul>
           <Link href={reconciliation}>Resolver na conciliação</Link></div>
-          : summary && summary.resolved.totalCount ? <div className={styles.pending} data-done="true" role="status"><strong>Tudo conciliado ou classificado neste período.</strong></div> : null}
+          : summary && summary.resolved.totalCount ? <div className={styles.pending} data-done="true" role="status"><strong>Tudo resolvido neste período.</strong></div> : null}
 
         {summary ? <div className={styles.breakdowns} data-columns={query.view === "all" ? 2 : 1}>
           {query.view !== "out" ? <TransactionCategoryBreakdown tone="in" title="Entradas por tipo" hint="Entradas do sistema pelo que pagaram, mais as entradas do banco classificadas direto na conciliação."
@@ -183,7 +184,7 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
         </> : null}
 
         {showStatementOnly ? statementOnly ? <StatementMovementList direction="in" eyebrow="Extrato do banco" title="Entradas só no extrato"
-          description="Entradas do banco que foram classificadas na conciliação e não têm entrada do sistema (resgate de aplicação, transferência entre contas e outros)."
+          description="Entradas do banco que foram classificadas na conciliação e não têm entrada do sistema. As marcadas “A conciliar” ainda esperam essa entrada; as outras não precisam (resgate de aplicação, Pix devolvido e outros)."
           movements={statementOnly.movements} count={statementOnly.count} pagerLabel="Paginação das entradas só no extrato"
           pager={pager(statementOnly.count, statementOnly.page, STATEMENT_ONLY_PAGE, "statementPage")}
           emptyText={statementOnly.count ? <>Esta página não existe mais. <Link href={href({ statementPage: 1 })}>Voltar para a primeira</Link>.</> : "Nenhuma entrada só no extrato com estes filtros neste período."}/>

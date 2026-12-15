@@ -27,7 +27,7 @@ describe("linhas da conciliação", () => {
     const html = renderToStaticMarkup(<ul><BankEntryRow entry={entry()} pick={entryPickState("credit", entry(), [], 0)} selectable readOnly={false} busy={false}
       onToggle={noop} onUndo={noop} onReclassify={noop} onUnclassify={noop}/></ul>);
     expect(html).toContain("MARIA DA SILVA</strong>");
-    expect(html).toContain("Em aberto");
+    expect(html).toContain("A conciliar");
     expect(html).toContain("+R$ 150,00");
     expect(html).toContain('type="checkbox"');
     expect(html).not.toContain("Desfazer");
@@ -53,6 +53,12 @@ describe("linhas da conciliação", () => {
     expect(render(false)).toContain("CDB");
     expect(render(true)).not.toContain("<button");
     expect(render(true)).not.toContain('type="checkbox"');
+  });
+  it("a conciliar com categoria: mostra as duas etiquetas, a observação e pode ser marcada", () => {
+    const pending = entry({ situation: "open", categoryCode: "consumo_hospede", categoryLabel: "Consumo de hóspede", categoryNote: "Pago na saída", reservationReference: "AB12C" });
+    const html = renderToStaticMarkup(<ul><BankEntryRow entry={pending} pick={entryPickState("credit", pending, [], 0)}
+      selectable readOnly={false} busy={false} onToggle={noop} onUndo={noop} onReclassify={noop} onUnclassify={noop}/></ul>);
+    for (const text of ["A conciliar", "Consumo de hóspede", "Reserva AB12C", "Pago na saída", 'type="checkbox"', "Mudar"]) expect(html).toContain(text);
   });
   it("entrada do sistema: código, forma, hóspede, reserva e Sugestão; travada explica o motivo", () => {
     const html = renderToStaticMarkup(<ul><ReceiptRow candidate={candidate()} pick={receiptPickState(candidate(), 1, [])} readOnly={false} busy={false} onToggle={noop}/></ul>);
@@ -125,7 +131,7 @@ describe("topo e tela", () => {
   it("andamento: percentual, três números das entradas, saídas e entradas sem extrato", () => {
     const html = renderToStaticMarkup(<BankStatementProgress summary={summary} loading={false} failed={false} direction="credit" situation="open"
       onPick={noop} onShowSystem={noop} onRetry={noop}/>);
-    for (const text of ["75% resolvido", "15 de 20 entradas", "Em aberto", "Conciliadas", "Classificadas", "1 de 4 saídas classificadas",
+    for (const text of ["75% resolvido", "15 de 20 entradas", "A conciliar", "Em aberto", "Conciliadas", "Não precisam conciliar", "Classificadas", "1 de 4 saídas classificadas",
       "7 entradas sem extrato", "em dinheiro", 'role="progressbar"', 'aria-valuenow="75"']) expect(html).toContain(text);
   });
   it("andamento: carregando e erro", () => {

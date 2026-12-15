@@ -1,5 +1,5 @@
 import "server-only";
-import { cleanSearch, receiptBankState, type BankSituation, type ReceiptBankState } from "./bank-entry-situation";
+import { cleanSearch, isPendingCategory, receiptBankState, type BankSituation, type ReceiptBankState } from "./bank-entry-situation";
 import {
   BANK_ENTRY_COLUMNS, bankCategoryLabels, bankEntrySearchFilter, bankReadError, bankScope, mapBankEntry, matchedReceiptIds,
   readAllRows, readByIds, receiptContexts, receiptIdsByReservationSearch, type BankDb, type BankEntry, type BankEntryRow, type ReceiptContext,
@@ -22,12 +22,13 @@ export type TransactionsSummary = {
   out: MoneyLine;
   /** Entradas + saídas (saídas são negativas). */
   resultCents: number;
-  /** Quanto já está conciliado ou classificado, em quantidade e em valor (valor absoluto). */
+  /** Quanto já está resolvido (conciliado, em dinheiro, saída classificada ou entrada que não precisa conciliar), em quantidade e em valor (valor absoluto). */
   resolved: ResolvedShare;
   inByCategory: BreakdownLine[];
   outByCategory: BreakdownLine[];
   receipts: { total: MoneyLine; withBank: MoneyLine; withoutBank: MoneyLine; cash: MoneyLine };
-  statement: { creditsOnlyInStatement: MoneyLine; creditsOpen: MoneyLine; debitsClassified: MoneyLine; debitsOpen: MoneyLine };
+  /** creditsPending: parte de creditsOnlyInStatement cuja categoria ainda espera a entrada do sistema ("A conciliar"). */
+  statement: { creditsOnlyInStatement: MoneyLine; creditsPending: MoneyLine; creditsOpen: MoneyLine; debitsClassified: MoneyLine; debitsOpen: MoneyLine };
 };
 
 async function accountKinds(db: BankDb, property: string) {
@@ -77,7 +78,7 @@ export async function transactionsSummary(period: TransactionPeriod = {}): Promi
   }
 
   const receiptTotals = { total: line(), withBank: line(), withoutBank: line(), cash: line() };
-  const statement = { creditsOnlyInStatement: line(), creditsOpen: line(), debitsClassified: line(), debitsOpen: line() };
+  const statement = { creditsOnlyInStatement: line(), creditsPending: line(), creditsOpen: line(), debitsClassified: line(), debitsOpen: line() };
   const inItems: { key: string; label: string; source: "system" | "statement"; cents: number }[] = [];
   const outItems: typeof inItems = [];
   for (const row of receipts) {
@@ -96,6 +97,7 @@ export async function transactionsSummary(period: TransactionPeriod = {}): Promi
       if (row.matched_at) continue;
       if (row.category_code) {
         add(statement.creditsOnlyInStatement, cents);
+        if (isPendingCategory(row.category_code)) add(statement.creditsPending, cents);
         inItems.push({ key: row.category_code, label: labels.get(row.category_code) ?? row.category_code, source: "statement", cents });
       } else add(statement.creditsOpen, cents);
     } else if (cents < 0) {
@@ -109,8 +111,8 @@ export async function transactionsSummary(period: TransactionPeriod = {}): Promi
   const inTotal: MoneyLine = { count: receiptTotals.total.count + statement.creditsOnlyInStatement.count,
     cents: receiptTotals.total.cents + statement.creditsOnlyInStatement.cents };
   const resolvedLine: MoneyLine = {
-    count: receiptTotals.withBank.count + receiptTotals.cash.count + statement.creditsOnlyInStatement.count + statement.debitsClassified.count,
-    cents: receiptTotals.withBank.cents + receiptTotals.cash.cents + statement.creditsOnlyInStatement.cents + Math.abs(statement.debitsClassified.cents),
+    count: receiptTotals.withBank.count + receiptTotals.cash.count + statement.creditsOnlyInStatement.count - statement.creditsPending.count + statement.debitsClassified.count,
+    cents: receiptTotals.withBank.cents + receiptTotals.cash.cents + statement.creditsOnlyInStatement.cents - statement.creditsPending.cents + Math.abs(statement.debitsClassified.cents),
   };
   const everything: MoneyLine = {
     count: inTotal.count + statement.creditsOpen.count + out.count,

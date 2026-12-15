@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  amountSearch, candidatesQuery, categoryFilterApplies, classifyBody, classifyDraftError, classifyInterruption, classifyNotice, creditProgress, debitProgress,
+  amountSearch, candidatesQuery, categoryFilterApplies, categoryFits, classifyBody, classifyDraftError, classifyInterruption, classifyNotice, creditProgress, debitProgress,
   differenceExplanation, entriesQuery, entryPickState, money, parseReconciliationQuery, plural, progressHeadline, receiptPickState, reconciliationHref, selectionPlan,
   sideRule, signedMoney, toggled,
 } from "./bank-reconciliation-view";
@@ -52,17 +52,36 @@ describe("andamento", () => {
   });
 });
 
+describe("aviso de classificação pendente", () => {
+  it("diz que continua a conciliar, antes do motivo dos recusados", () => {
+    expect(classifyNotice({ done: 1, total: 1, failed: [] }, "Consumo", true)).toBe("1 movimento classificado como “Consumo”. Continua em A conciliar até ser ligado a uma entrada do sistema.");
+    expect(classifyNotice({ done: 2, total: 3, failed: [{ error: "Mudou." }] }, "Consumo", true)).toMatch(/Continuam em A conciliar .* 1 ficou de fora: Mudou\.$/);
+    expect(classifyNotice({ done: 0, total: 1, failed: [{ error: "Mudou." }] }, "Consumo", true)).not.toContain("A conciliar");
+  });
+});
+
 describe("filtros", () => {
-  it("categoria só vale em Classificadas e Todas", () => {
-    expect(categoryFilterApplies("classified")).toBe(true);
-    expect(categoryFilterApplies("all")).toBe(true);
-    expect(categoryFilterApplies("open")).toBe(false);
-    expect(categoryFilterApplies("matched")).toBe(false);
+  it("filtro de categoria aparece onde pode haver categoria", () => {
+    expect(categoryFilterApplies("credit", "classified")).toBe(true);
+    expect(categoryFilterApplies("credit", "all")).toBe(true);
+    expect(categoryFilterApplies("credit", "open")).toBe(true);
+    expect(categoryFilterApplies("debit", "open")).toBe(false);
+    expect(categoryFilterApplies("credit", "matched")).toBe(false);
+  });
+  it("só oferece categoria que pode aparecer na situação escolhida", () => {
+    expect(categoryFits("entrada_a_identificar", "credit", "open")).toBe(true);
+    expect(categoryFits("entrada_a_identificar", "credit", "classified")).toBe(false);
+    expect(categoryFits("resgate_aplicacao", "credit", "open")).toBe(false);
+    expect(categoryFits("resgate_aplicacao", "credit", "classified")).toBe(true);
+    expect(categoryFits("energia", "debit", "classified")).toBe(true);
+    expect(categoryFits("entrada_a_identificar", "credit", "all")).toBe(true);
+    expect(categoryFits("entrada_a_identificar", "credit", "matched")).toBe(false);
   });
   it("consulta do extrato", () => {
     const base = { accountId: "a", page: 2, month: "2026-08", direction: "credit" as const, situation: "classified" as const, category: "rendimento", search: "  maria  " };
     expect(entriesQuery(base)).toBe("accountId=a&page=2&direction=credit&situation=classified&month=2026-08&category=rendimento&search=maria");
     expect(entriesQuery({ ...base, situation: "open", month: "", search: "" })).toBe("accountId=a&page=2&direction=credit&situation=open");
+    expect(entriesQuery({ ...base, situation: "open", category: "consumo_hospede", month: "", search: "" })).toContain("situation=open&category=consumo_hospede");
     // saída não tem "conciliada": a rota recusaria
     expect(entriesQuery({ ...base, direction: "debit", situation: "matched", month: "", search: "", category: "" })).toContain("situation=all");
   });
