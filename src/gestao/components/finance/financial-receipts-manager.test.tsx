@@ -94,11 +94,11 @@ it("labels each entry with its bank statement situation, guest and reservation",
       r4: { bankState: "without", kindLabel: "Ainda sem reserva", guestName: null, reservations: [], reservationCount: 0 },
     },
   }));
-  expect(html).toMatch(/data-bank="without"[^>]*>Sem extrato</);
+  expect(html).toMatch(/data-bank="without"[^>]*>Pendente</);
   expect(html).toContain("Entradas do sistema");
   expect(html).not.toContain("Extrato de transações");
-  expect(html).toMatch(/data-bank="cash" title="Dinheiro \(sem extrato\)">Dinheiro</);
-  expect(html).toMatch(/data-bank="with"[^>]*>Com extrato</);
+  expect(html).toMatch(/data-bank="cash" title="Dinheiro \(não passa no banco\)">Dinheiro</);
+  expect(html).toMatch(/data-bank="with"[^>]*>Conciliada</);
   expect(html).toContain("Hospedagem direta · Maria Souza");
   expect(html).toContain("/reservas/AB12C");
   expect(html).toContain("Reserva CD34E");

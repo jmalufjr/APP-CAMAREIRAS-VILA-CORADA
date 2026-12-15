@@ -14,8 +14,8 @@ import { listBankCategories } from "@/gestao/lib/finance/bank-statements.server"
 import { recentMonths, type BreakdownLine } from "@/gestao/lib/finance/transaction-classification";
 import { listReceiptIdsByFilter, listReceiptOverview, listStatementMovements, transactionsSummary } from "@/gestao/lib/finance/transactions-overview.server";
 import {
-  IN_SITUATION_LABELS, OUT_SITUATION_LABELS, TRANSACTIONS_VIEWS, TRANSACTIONS_VIEW_LABELS, UNCLASSIFIED_CATEGORY, activeFilterCount, clampPage,
-  parseTransactionsQuery, transactionsHref, transactionsSections, viewChange, type RawSearch, type TransactionsQuery,
+  DONE_LABELS, IN_SITUATION_LABELS, OUT_SITUATION_LABELS, TRANSACTIONS_VIEWS, TRANSACTIONS_VIEW_LABELS, UNCLASSIFIED_CATEGORY, activeFilterCount, clampPage,
+  parseTransactionsQuery, situationTotals, transactionsHref, transactionsSections, viewChange, type RawSearch, type TransactionsQuery,
 } from "@/gestao/lib/finance/transactions-view";
 import { measureServerPage } from "@/gestao/lib/observability/performance-observability.server";
 import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
@@ -47,6 +47,9 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
     // A Conciliação abre no mesmo mês que está sendo visto aqui.
     const reconciliation = gestaoPath(reconciliationHref({ month: query.month }));
 
+    const movementSituation = query.situation === "pending" || query.situation === "open" ? "open" as const
+      : query.situation === "done" || query.situation === "classified" ? "classified" as const : "all" as const;
+
     async function readReceipts() {
       if (!sections.receipts) return null;
       if (!sections.receiptsNeedScan) {
@@ -56,7 +59,8 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
       // Situação no extrato e busca: escolhe os ids no período inteiro e só então lê a página.
       try {
         const ids = await listReceiptIdsByFilter({ ...period, method: query.method, status: query.status, search: query.search,
-          bankState: query.situation === "with" || query.situation === "without" || query.situation === "cash" ? query.situation : null });
+          bankStates: query.situation === "pending" ? ["without"] : query.situation === "done" ? ["with", "cash"]
+            : query.situation === "with" || query.situation === "without" || query.situation === "cash" ? [query.situation] : null });
         const { page } = clampPage(query.page, ids.length, RECEIPT_PAGE);
         const store = await listFinancialReceipts({ ids: ids.slice((page - 1) * RECEIPT_PAGE, page * RECEIPT_PAGE) });
         return store.state === "connected" ? { ...store, count: ids.length, page, pageSize: RECEIPT_PAGE } : store;
@@ -65,9 +69,9 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
     const [summary, receiptStore, statementOnly, out] = await Promise.all([
       query.receiptId ? null : transactionsSummary(period).catch(() => null),
       readReceipts(),
-      sections.statementOnly ? listStatementMovements({ ...period, kind: "statement_only", category: query.category, search: query.search,
+      sections.statementOnly ? listStatementMovements({ ...period, kind: "statement_only", situation: movementSituation, category: query.category, search: query.search,
         page: query.statementPage, pageSize: STATEMENT_ONLY_PAGE }).catch(() => null) : null,
-      sections.out ? listStatementMovements({ ...period, kind: "out", situation: query.situation === "open" || query.situation === "classified" ? query.situation : "all",
+      sections.out ? listStatementMovements({ ...period, kind: "out", situation: movementSituation,
         category: query.category, search: query.search, page: query.outPage, pageSize: OUT_PAGE }).catch(() => null) : null,
     ]);
     const receipts = receiptStore?.state === "connected" ? receiptStore.receipts : [];
@@ -89,14 +93,15 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
       : statementOnly.count > 0 || query.situation === "statement_only" || Boolean(query.category) || Boolean(query.search));
     const breakdownHref = (side: "in" | "out") => (line: BreakdownLine) => line.source === "statement"
       ? href({ view: side, situation: null, method: null, status: null, category: query.category === line.key && query.view === side ? null : line.key }) : null;
+    const share = summary ? situationTotals(query.view, summary) : null;
     const pendingItems = summary ? [
       summary.receipts.withoutBank.count ? { key: "without", href: href({ view: "in", situation: "without", category: null }),
-        text: plural(summary.receipts.withoutBank.count, "entrada sem extrato", "entradas sem extrato"), cents: summary.receipts.withoutBank.cents } : null,
+        text: plural(summary.receipts.withoutBank.count, "entrada do sistema pendente", "entradas do sistema pendentes"), cents: summary.receipts.withoutBank.cents } : null,
       summary.statement.creditsOpen.count + summary.statement.creditsPending.count ? { key: "credits", href: gestaoPath(reconciliationHref({ direction: "credit", situation: "open", month: query.month })),
-        text: plural(summary.statement.creditsOpen.count + summary.statement.creditsPending.count, "entrada do banco a conciliar", "entradas do banco a conciliar"),
+        text: plural(summary.statement.creditsOpen.count + summary.statement.creditsPending.count, "entrada do banco pendente", "entradas do banco pendentes"),
         cents: summary.statement.creditsOpen.cents + summary.statement.creditsPending.cents } : null,
       summary.statement.debitsOpen.count ? { key: "debits", href: href({ view: "out", situation: "open", category: null, method: null, status: null }),
-        text: plural(summary.statement.debitsOpen.count, "saída sem classificação", "saídas sem classificação"), cents: summary.statement.debitsOpen.cents } : null,
+        text: plural(summary.statement.debitsOpen.count, "saída pendente", "saídas pendentes"), cents: summary.statement.debitsOpen.cents } : null,
     ].filter(item => item !== null) : [];
 
     return <section className={`financialWorkspace financeAreaWorkspace ${styles.workspace}`}><PagePerformanceReporter routeKey="financial_receipts"/>
@@ -112,11 +117,19 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
         </nav>}
       </div>
 
+      {query.receiptId ? null : <nav className={styles.situations} aria-label="Pendente ou conciliado">
+        {([[null, "Todas", share?.all], ["pending", "Pendentes", share?.pending], ["done", DONE_LABELS[query.view], share?.done]] as const).map(([value, label, lines]) =>
+          <Link key={label} href={href({ situation: value, category: null })} data-tone={value ?? "all"}
+            aria-current={(value === null ? !query.situation : query.situation === value || query.situation === (value === "pending" ? "open" : "classified")) ? "true" : undefined}>
+            <strong>{label}</strong>{lines ? lines.map(line => <span key={line.label}><i>{line.label}</i><b>{line.count}</b><small>{money(line.cents)}</small></span>) : <small>Indisponível</small>}</Link>)}
+      </nav>}
+      {!query.receiptId && (query.search || query.method || query.status || query.category) ? <p className={styles.summaryTitle}>Estes números são do período todo; a busca e os outros filtros mudam só as listas.</p> : null}
+
       {query.receiptId ? null : <>
         <p className={styles.summaryTitle}>Resumo de <b>{periodText(query)}</b>{filterCount ? " · os filtros abaixo mudam só as listas" : ""}</p>
         <section className={styles.summary} aria-label="Resumo do período">
           <article data-tone="in"><span>Entradas</span><strong>{summary ? money(summary.in.cents) : "Indisponível"}</strong>
-            <small>{summary ? <>{plural(summary.in.count, "lançamento", "lançamentos")}{summary.statement.creditsOnlyInStatement.count ? ` · ${summary.statement.creditsOnlyInStatement.count} só no extrato` : ""}{summary.statement.creditsPending.count ? ` (${summary.statement.creditsPending.count} a conciliar, que podem repetir uma entrada do sistema)` : ""}</> : "Atualize a página para tentar de novo"}</small></article>
+            <small>{summary ? <>{plural(summary.in.count, "lançamento", "lançamentos")}{summary.statement.creditsOnlyInStatement.count ? ` · ${summary.statement.creditsOnlyInStatement.count} só no extrato` : ""}{summary.statement.creditsPending.count ? ` (${plural(summary.statement.creditsPending.count, "pendente, que pode", "pendentes, que podem")} repetir uma entrada do sistema)` : ""}{summary.statement.creditsOpen.count ? ` · ${summary.statement.creditsOpen.count} sem categoria, fora deste total` : ""}</> : "Atualize a página para tentar de novo"}</small></article>
           <article data-tone="out"><span>Saídas</span><strong>{summary ? money(summary.out.cents) : "Indisponível"}</strong>
             <small>{summary ? plural(summary.out.count, "saída do banco", "saídas do banco") : "—"}</small></article>
           <article data-tone={summary ? summary.resultCents < 0 ? "negative" : "positive" : undefined}><span>Resultado</span><strong>{summary ? money(summary.resultCents) : "Indisponível"}</strong>
@@ -147,9 +160,10 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
             <div className={styles.filterFields}>
               <label><span>De</span><input name="dateFrom" type="date" defaultValue={query.dateFrom ?? ""}/></label>
               <label><span>Até</span><input name="dateTo" type="date" defaultValue={query.dateTo ?? ""}/></label>
-              <label><span>Situação</span><select name="situation" defaultValue={query.situation ?? ""}><option value="">Todas</option>
+              <label><span>Situação detalhada</span><select name="situation" defaultValue={query.situation ?? ""}><option value="">Todas</option>
+                <option value="pending">Pendentes</option><option value="done">{DONE_LABELS[query.view]}</option>
                 {query.view !== "out" ? <optgroup label="Entradas">{Object.entries(IN_SITUATION_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</optgroup> : null}
-                {query.view !== "in" ? <optgroup label="Saídas">{Object.entries(OUT_SITUATION_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</optgroup> : null}
+                {query.view === "all" || query.situation === "open" || query.situation === "classified" ? <optgroup label="Saídas">{Object.entries(OUT_SITUATION_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</optgroup> : null}
               </select></label>
               <label><span>Categoria do extrato</span><select name="category" defaultValue={query.category ?? ""} disabled={categories === null}><option value="">{categories === null ? "Indisponível agora" : "Todas"}</option>
                 {query.view !== "out" && creditCategories.length ? <optgroup label="Entradas só no extrato">{creditCategories.map(category => <option key={category.code} value={category.code}>{category.label}</option>)}</optgroup> : null}
@@ -162,7 +176,7 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
               </> : null}
               <label data-wide="true"><span>Buscar</span><input name="q" type="search" maxLength={80} defaultValue={query.search} placeholder="Hóspede, reserva, descrição, código ou valor"/></label>
             </div>
-            <footer>{query.view === "all" ? <span>Situação, categoria e forma valem para um lado só: ao escolher, a tela mostra só Entradas ou só Saídas.</span> : null}
+            <footer>{query.view === "all" ? <span>Pendentes e Conciliadas valem para os dois lados. As outras situações, a categoria e a forma mostram só Entradas ou só Saídas.</span> : null}
               <Link href={href({ situation: null, category: null, method: null, status: null, search: "", ...(query.month ? {} : { dateFrom: null, dateTo: null }) })}>Limpar</Link><button type="submit">Aplicar filtros</button></footer></details>
         </form>
       </>}
@@ -178,13 +192,13 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
         {sections.receipts ? <>
           {receiptStore?.state === "connected" ? <FinancialReceiptsManager receipts={receipts} accounts={accountStore.accounts} available={accountStore.state === "connected" && !readOnly} statementView statementInfo={statementInfo}/> : null}
           {receiptStore?.state !== "connected" ? <div className="financialEmpty" role="status">As entradas estão indisponíveis. Atualize a página para tentar novamente.</div>
-            : !receipts.length ? <div className="financialEmpty">{query.situation === "without" ? "Nenhuma entrada sem extrato neste período."
+            : !receipts.length ? <div className="financialEmpty">{query.situation === "without" ? "Nenhuma entrada do sistema pendente neste período."
               : query.situation || query.search || query.method || query.status ? "Nenhuma entrada com estes filtros neste período." : "Nenhuma entrada neste período."}</div> : null}
           {receiptPages.pages > 1 ? <nav className="revenuePagination" aria-label="Paginação de entradas"><span>Página {receiptPages.page} de {receiptPages.pages}</span><div>{receiptPages.page > 1 ? <Link href={href({ page: receiptPages.page - 1 })}>Anterior</Link> : null}{receiptPages.page < receiptPages.pages ? <Link href={href({ page: receiptPages.page + 1 })}>Próxima</Link> : null}</div></nav> : null}
         </> : null}
 
         {showStatementOnly ? statementOnly ? <StatementMovementList direction="in" eyebrow="Extrato do banco" title="Entradas só no extrato"
-          description="Entradas do banco que foram classificadas na conciliação e não têm entrada do sistema. As marcadas “A conciliar” ainda esperam essa entrada; as outras não precisam (resgate de aplicação, Pix devolvido e outros)."
+          description="Entradas do banco que ainda não estão ligadas a uma entrada do sistema. As marcadas “Pendente” ainda esperam essa entrada; as outras não precisam (resgate de aplicação, Pix devolvido e outros). As já conciliadas aparecem em Entradas do sistema."
           movements={statementOnly.movements} count={statementOnly.count} pagerLabel="Paginação das entradas só no extrato"
           pager={pager(statementOnly.count, statementOnly.page, STATEMENT_ONLY_PAGE, "statementPage")}
           emptyText={statementOnly.count ? <>Esta página não existe mais. <Link href={href({ statementPage: 1 })}>Voltar para a primeira</Link>.</> : "Nenhuma entrada só no extrato com estes filtros neste período."}/>
@@ -194,7 +208,7 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
           description="Saídas do banco, de todas as contas. A categoria é dada na conciliação."
           movements={out.movements} count={out.count} pagerLabel="Paginação de saídas" pager={pager(out.count, out.page, OUT_PAGE, "outPage")}
           emptyText={out.count ? <>Esta página não existe mais. <Link href={href({ outPage: 1 })}>Voltar para a primeira</Link>.</>
-            : query.situation === "open" ? "Nenhuma saída em aberto neste período: está tudo classificado."
+            : movementSituation === "open" && !query.category && !query.search ? "Nenhuma saída pendente neste período: está tudo classificado."
             : query.situation || query.category || query.search ? "Nenhuma saída com estes filtros neste período."
             : <>Nenhuma saída no extrato neste período. Se o extrato ainda não foi importado, <Link href={reconciliation}>importe na conciliação</Link>.</>}/>
           : <div className="financialEmpty" role="status">As saídas do extrato estão indisponíveis. Atualize a página para tentar novamente.</div> : null}

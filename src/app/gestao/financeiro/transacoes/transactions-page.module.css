@@ -28,6 +28,21 @@
 .months a[aria-current="true"] { background: #f5eee7; border-color: #482132; color: #482132; }
 .viewTabs a:focus-visible, .months a:focus-visible, .pending a:focus-visible { outline: 3px solid #b99655; outline-offset: 2px; }
 
+/* Pendente | Conciliado: filtro principal, com quantidade e valor do período */
+.situations { display: grid; gap: .5rem; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 0 .85rem; }
+@media (max-width: 760px) { .situations { grid-template-columns: minmax(0, 1fr); } }
+.situations a { background: #fffdfa; border: 1px solid var(--statement-line); border-left: 4px solid #d6c6ba; border-radius: .6rem; align-content: start; color: var(--statement-ink); display: grid; gap: .25rem; min-width: 0; padding: .6rem .85rem; text-decoration: none; }
+.situations a[data-tone="pending"] { border-left-color: #a78248; }
+.situations a[data-tone="done"] { border-left-color: #306647; }
+.situations a:hover { background: #f5eee7; }
+.situations a[aria-current="true"] { background: #f5eee7; border-color: #482132; }
+.situations a:focus-visible { outline: 3px solid #b99655; outline-offset: 2px; }
+.situations strong { font-size: .82rem; }
+.situations span { align-items: baseline; display: grid; gap: .5rem; grid-template-columns: minmax(0, 1fr) auto minmax(5.6rem, auto); }
+.situations i { color: var(--statement-muted); font-size: .7rem; font-style: normal; font-weight: 700; }
+.situations b { font-size: .95rem; font-variant-numeric: tabular-nums; }
+.situations small { color: var(--statement-muted); font-size: .7rem; font-variant-numeric: tabular-nums; text-align: right; }
+
 /* Cartões do período */
 .summaryTitle { color: var(--statement-muted); font-size: .64rem; font-weight: 750; margin: 0 0 .4rem; }
 .summaryTitle b { color: var(--statement-ink); }

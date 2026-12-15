@@ -58,7 +58,7 @@ describe("transactionsSummary", () => {
     expect(summary.out).toEqual({ count: 3, cents: -10000 });
     expect(summary.resultCents).toBe(90000);
     expect(summary.receipts).toEqual({ total: { count: 4, cents: 90000 }, withBank: { count: 1, cents: 50000 }, withoutBank: { count: 2, cents: 32000 }, cash: { count: 1, cents: 8000 } });
-    expect(summary.statement).toEqual({ creditsOnlyInStatement: { count: 1, cents: 10000 }, creditsPending: { count: 0, cents: 0 }, creditsOpen: { count: 1, cents: 700 },
+    expect(summary.statement).toMatchObject({ creditsMatched: { count: 1, cents: 50000 }, creditsOnlyInStatement: { count: 1, cents: 10000 }, creditsPending: { count: 0, cents: 0 }, creditsOpen: { count: 1, cents: 700 },
       debitsClassified: { count: 2, cents: -5000 }, debitsOpen: { count: 1, cents: -5000 } });
     // Resolvido: r1 (com extrato) + r3 (dinheiro) + resgate + 2 saídas classificadas = 5 de 9; R$ 730,00 de R$ 1.107,00.
     expect(summary.resolved).toEqual({ resolvedCount: 5, totalCount: 9, resolvedCents: 73000, totalCents: 110700, percentByCount: 55, percentByCents: 65 });
@@ -100,10 +100,10 @@ describe("listStatementMovements", () => {
     expect(steps).toContainEqual(["lt", "amount_cents", 0]);
     expect(steps).toContainEqual(["not", "category_code", "is", null]);
   });
-  it("só no extrato = crédito classificado e não conciliado; sem_classificacao = saída em aberto", async () => {
+  it("só no extrato = crédito não conciliado; sem_classificacao = saída em aberto", async () => {
     queue("bank_statement_entries", { data: [], count: 0 });
     await listStatementMovements({ kind: "statement_only", category: "resgate_aplicacao" });
-    expect(stepsOf("bank_statement_entries")).toEqual(expect.arrayContaining([["gt", "amount_cents", 0], ["is", "matched_at", null], ["not", "category_code", "is", null], ["eq", "category_code", "resgate_aplicacao"]]));
+    expect(stepsOf("bank_statement_entries")).toEqual(expect.arrayContaining([["gt", "amount_cents", 0], ["is", "matched_at", null], ["eq", "category_code", "resgate_aplicacao"]]));
     mock.calls.length = 0;
     queue("properties", { data: { id: "property" } }); queue("bank_statement_entries", { data: [], count: 0 });
     await listStatementMovements({ kind: "out", category: "sem_classificacao" });
@@ -142,7 +142,7 @@ describe("listReceiptIdsByFilter", () => {
       queue("financial_receipts", { data: rows });
       queue("bank_statement_matches", { data: [{ receipt_id: "r2" }] });
       queue("financial_accounts", accounts);
-      expect(await listReceiptIdsByFilter({ dateFrom: "2026-08-01", dateTo: "2026-08-31", bankState: state })).toEqual(expected);
+      expect(await listReceiptIdsByFilter({ dateFrom: "2026-08-01", dateTo: "2026-08-31", bankStates: [state] })).toEqual(expected);
     }
     expect(stepsOf("financial_receipts")).toEqual(expect.arrayContaining([["gte", "effective_date", "2026-08-01"], ["lte", "effective_date", "2026-08-31"]]));
   });
@@ -157,11 +157,11 @@ describe("listReceiptIdsByFilter", () => {
   });
   it("busca também pelo hóspede e pelo código da reserva, como na Conciliação", async () => {
     queue("financial_receipts", { data: rows });
-    queue("reservation_receivables", { data: [{ reservation_external_id: "x1" }] });
+    queue("reservation_receivables", { data: [{ reservation_external_id: "x1", guest_name: "Mária de Souza" }] });
     queue("stay_charges", { data: [] }, { data: [{ id: "ch1" }] });
     queue("receipt_distributions", { data: [{ receipt_id: "r2" }] });
     expect(await listReceiptIdsByFilter({ search: "Maria Souza" })).toEqual(["r2"]);
-    expect(mock.calls.find(call => call.table === "reservation_receivables")?.steps).toContainEqual(["ilike", "guest_name", "%Maria Souza%"]);
+    expect(mock.calls.find(call => call.table === "reservation_receivables")?.steps).toContainEqual(["ilike", "guest_name", "%m_r__%s__z_%"]);
     expect(mock.calls.find(call => call.table === "stay_charges")?.steps).toContainEqual(["ilike", "reservation_reference", "%Maria Souza%"]);
   });
 });

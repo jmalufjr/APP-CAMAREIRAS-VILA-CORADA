@@ -41,9 +41,12 @@ beforeEach(() => {
 
 describe("busca no extrato", () => {
   it("texto procura descrição, documento e reserva; valor procura entrada e saída", () => {
-    expect(bankEntrySearchFilter("maria")).toBe('description.ilike."%maria%",document_number.ilike."%maria%",reservation_reference.ilike."%maria%"');
-    expect(bankEntrySearchFilter("150,00")).toContain("amount_cents.eq.15000,amount_cents.eq.-15000");
-    expect(bankEntrySearchFilter('a,b)"(')).toBe('description.ilike."%a b%",document_number.ilike."%a b%",reservation_reference.ilike."%a b%"');
+    expect(bankEntrySearchFilter("maria silva")).toBe(["description", "document_number", "reservation_reference", "category_note"].map(column => `${column}.ilike."%maria%silva%"`).join(","));
+    expect(bankEntrySearchFilter("João")).toContain('description.ilike."%João%"');
+    expect(bankEntrySearchFilter("João")).toContain('description.ilike."%Joao%"');
+    expect(bankEntrySearchFilter("150")).toBe("and(amount_cents.gte.15000,amount_cents.lte.15099),and(amount_cents.gte.-15099,amount_cents.lte.-15000)");
+    expect(bankEntrySearchFilter("150,00")).toBe("and(amount_cents.gte.15000,amount_cents.lte.15000),and(amount_cents.gte.-15000,amount_cents.lte.-15000)");
+    expect(bankEntrySearchFilter('a,b)"(')).toContain('description.ilike."%a%b%"');
     expect(bankEntrySearchFilter("  ")).toBeNull();
   });
 });
@@ -68,8 +71,14 @@ describe("listBankEntries", () => {
     expect(steps).toContainEqual(["not", "category_code", "is", null]);
     expect(steps).toContainEqual(["not", "category_code", "in", "(consumo_hospede,hospedagem_sem_lancamento,repasse_ota_pendente,entrada_a_identificar)"]);
   });
+  it("na busca, diz quantos há em cada situação", async () => {
+    queue("bank_statement_entries", { count: 0 }, { count: 3 }, { count: 1 }, { count: 4 }, { data: [], count: 0 });
+    expect((await listBankEntries({ accountId: ACCOUNT, page: 1, direction: "credit", situation: "open", search: "maria" })).counts).toEqual({ open: 0, matched: 3, classified: 1, all: 4 });
+    queue("properties", { data: { id: "property" } }); queue("financial_accounts", { data: { id: ACCOUNT } }); queue("bank_statement_entries", { data: [], count: 0 });
+    expect((await listBankEntries({ accountId: ACCOUNT, page: 1, direction: "credit", situation: "open" })).counts).toBeNull();
+  });
   it("saída conciliada não existe: nem consulta", async () => {
-    expect(await listBankEntries({ accountId: ACCOUNT, page: 1, direction: "debit", situation: "matched" })).toEqual({ entries: [], count: 0, page: 1 });
+    expect(await listBankEntries({ accountId: ACCOUNT, page: 1, direction: "debit", situation: "matched" })).toEqual({ entries: [], count: 0, page: 1, counts: null });
     expect(stepsOf("bank_statement_entries")).toEqual([]);
   });
   it("monta situação, pagador, categoria e o grupo conciliado com a diferença somada", async () => {
@@ -102,7 +111,7 @@ describe("listBankEntries", () => {
     expect(await listBankEntries({ accountId: ACCOUNT, page: 2 })).toMatchObject({ count: 50, page: 1, entries: [{ id: "e1" }] });
     queue("properties", { data: { id: "property" } }); queue("financial_accounts", { data: { id: ACCOUNT } });
     queue("bank_statement_entries", { data: [], count: 0 });
-    expect(await listBankEntries({ accountId: ACCOUNT, page: 4 })).toEqual({ entries: [], count: 0, page: 1 });
+    expect(await listBankEntries({ accountId: ACCOUNT, page: 4 })).toEqual({ entries: [], count: 0, page: 1, counts: null });
   });
   it("coluna nova ausente (migration não aplicada) vira BANK_MIGRATION_REQUIRED", async () => {
     queue("bank_statement_entries", { data: null, error: { code: "42703", message: "column bank_statement_entries.category_code does not exist" } });
@@ -169,8 +178,13 @@ describe("listReceiptCandidates", () => {
     ] };
     queue("financial_receipts", receipts);
     queue("bank_statement_matches", { data: [{ receipt_id: "r3" }] });
-    const all = await listReceiptCandidates({ accountId: ACCOUNT, page: 1, includeMatched: true });
+    const all = await listReceiptCandidates({ accountId: ACCOUNT, page: 1, scope: "all" });
     expect(all.candidates.map(item => [item.id, item.bankState])).toEqual([["r3", "with"], ["r1", "without"], ["r4", "cash"]]);
+    expect(all.totals).toEqual({ open: { count: 1, cents: 70000 }, matched: { count: 1, cents: 50000 }, all: { count: 3, cents: 170000 }, cash: { count: 1, cents: 50000 } });
+    expect(all.months).toEqual(["2026-08", "2026-06"]);
+    queue("properties", { data: { id: "property" } }); queue("financial_accounts", { data: { id: ACCOUNT } });
+    queue("financial_receipts", receipts); queue("bank_statement_matches", { data: [{ receipt_id: "r3" }] });
+    expect((await listReceiptCandidates({ accountId: ACCOUNT, page: 1, scope: "matched", month: "2026-08" })).candidates.map(item => item.id)).toEqual(["r3"]);
     queue("properties", { data: { id: "property" } }); queue("financial_accounts", { data: { id: ACCOUNT } });
     queue("financial_receipts", receipts); queue("bank_statement_matches", { data: [{ receipt_id: "r3" }] });
     expect(await listReceiptCandidates({ accountId: ACCOUNT, page: 7 })).toMatchObject({ page: 1, count: 1, candidates: [{ id: "r1" }] });
@@ -180,7 +194,7 @@ describe("listReceiptCandidates", () => {
       { id: "r1", receipt_code: "REC-1", effective_date: "2026-08-01", amount_cents: 70000, description: null, status: "allocated", method: "pix" },
       { id: "r2", receipt_code: "REC-2", effective_date: "2026-08-03", amount_cents: 999, description: null, status: "allocated", method: "pix" },
     ] });
-    queue("clients", { data: [{ id: "c1" }] });
+    queue("clients", { data: [{ id: "c1", name: "Mária Souza" }, { id: "c9", name: "Mirna" }] });
     queue("client_reservations", { data: [{ reservation_external_id: "x1" }] });
     queue("stay_charges", { data: [] }, { data: [{ id: "ch1" }] });
     queue("receipt_distributions", { data: [{ receipt_id: "r2" }] });

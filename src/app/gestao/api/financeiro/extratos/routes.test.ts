@@ -88,9 +88,9 @@ describe("GET /extratos", () => {
   it("candidatos: referência completa ou nenhuma", async () => {
     mock.candidates.mockResolvedValue({ candidates: [], count: 0, page: 1 });
     await GET(get(`view=candidates&accountId=${ACCOUNT}&amountCents=50000&postedOn=2026-08-02&search=ana`));
-    expect(mock.candidates).toHaveBeenCalledWith({ accountId: ACCOUNT, page: 1, search: "ana", reference: { amountCents: 50000, postedOn: "2026-08-02" }, includeMatched: false });
+    expect(mock.candidates).toHaveBeenCalledWith({ accountId: ACCOUNT, page: 1, search: "ana", reference: { amountCents: 50000, postedOn: "2026-08-02" }, scope: "open", month: null });
     await GET(get(`view=candidates&accountId=${ACCOUNT}&scope=all`));
-    expect(mock.candidates).toHaveBeenLastCalledWith({ accountId: ACCOUNT, page: 1, search: "", reference: null, includeMatched: true });
+    expect(mock.candidates).toHaveBeenLastCalledWith({ accountId: ACCOUNT, page: 1, search: "", reference: null, scope: "all", month: null });
     for (const query of ["amountCents=50000", "postedOn=2026-08-02", "amountCents=0&postedOn=2026-08-02", "amountCents=-5&postedOn=2026-08-02",
       "amountCents=1.5&postedOn=2026-08-02", "amountCents=100&postedOn=2026-02-30", "scope=x"])
       expect((await GET(get(`view=candidates&accountId=${ACCOUNT}&${query}`))).status, query).toBe(400);

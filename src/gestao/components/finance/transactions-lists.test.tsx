@@ -19,7 +19,7 @@ describe("StatementMovementList", () => {
       movements={[movement({}), movement({ id: "e2", situation: "classified", categoryCode: "energia", categoryLabel: "Energia", categoryNote: "Conta de agosto", payerName: "ENEL" })]}/>);
     expect(html).toContain("2 movimentos");
     expect(html).toContain("-R$ 123,45");
-    expect(html).toContain("Em aberto");
+    expect(html).toContain("Pendente");
     expect(html).toContain(">Classificar<");
     expect(html).toContain("Classificar na conciliação");
     expect(html).toContain("Energia");

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  activeFilterCount, clampPage, parseTransactionsQuery, receiptMatchesSearch, transactionsHref, transactionsSections, viewChange,
+  activeFilterCount, clampPage, parseTransactionsQuery, situationTotals, receiptMatchesSearch, transactionsHref, transactionsSections, viewChange,
 } from "./transactions-view";
 
 const categories = [
@@ -68,7 +68,33 @@ describe("parseTransactionsQuery", () => {
     expect(parse({ receiptId: "abc" }).receiptId).toBeNull();
   });
   it("limpa a busca e as páginas", () => {
-    expect(parse({ q: "  maria (teste)%  ", page: "0", outPage: "3", statementPage: "x" })).toMatchObject({ search: "maria teste", page: 1, outPage: 3, statementPage: 1 });
+    expect(parse({ q: "  maria (teste)%  ", page: "0", outPage: "3", statementPage: "x" })).toMatchObject({ search: "maria (teste)%", page: 1, outPage: 3, statementPage: 1 });
+  });
+});
+
+describe("pendentes e conciliadas", () => {
+  it("vale nos dois lados e continua ao trocar de lado", () => {
+    expect(parse({ situation: "pending" })).toMatchObject({ view: "all", situation: "pending" });
+    const out = parse({ view: "out", situation: "done" });
+    expect(out).toMatchObject({ view: "out", situation: "done" });
+    expect(viewChange(out, "in")).toMatchObject({ view: "in", situation: "done" });
+    expect(transactionsSections(parse({ view: "in", situation: "pending" }))).toEqual({ receipts: true, statementOnly: true, out: false, receiptsNeedScan: true });
+  });
+  it("soma o que falta e o que já está resolvido em cada lado", () => {
+    const line = (count: number, cents: number) => ({ count, cents });
+    const summary = { receipts: { withBank: line(3, 300), withoutBank: line(2, 200), cash: line(1, 50) },
+      statement: { creditsMatched: line(3, 300), creditsOnlyInStatement: line(5, 500), creditsPending: line(4, 400), creditsOpen: line(1, 10), debitsClassified: line(2, -20), debitsOpen: line(6, -60) } };
+    expect(situationTotals("in", summary).pending).toEqual([{ label: "No sistema", ...line(2, 200) }, { label: "No banco", ...line(5, 410) }]);
+    expect(situationTotals("in", summary).done).toEqual([{ label: "No sistema", ...line(4, 350) }, { label: "No banco", ...line(4, 400) }]);
+    expect(situationTotals("out", summary).all).toEqual([{ label: "No banco", ...line(8, 80) }]);
+    expect(situationTotals("all", summary).pending.map(item => [item.label, item.cents])).toEqual([["No sistema", 200], ["Entradas do banco", 410], ["Saídas do banco", 60]]);
+  });
+  it("busca por valor chega inteira, com a vírgula", () => {
+    expect(parse({ q: " 150,35 " }).search).toBe("150,35");
+    expect(receiptMatchesSearch({ code: "REC-1", description: null, amountCents: 15_035 }, parse({ q: "R$ 150,35" }).search)).toBe(true);
+  });
+  it("categoria que nunca está na situação escolhida: vale a categoria", () => {
+    expect(parse({ view: "out", situation: "pending", category: "energia" })).toMatchObject({ view: "out", situation: null, category: "energia" });
   });
 });
 

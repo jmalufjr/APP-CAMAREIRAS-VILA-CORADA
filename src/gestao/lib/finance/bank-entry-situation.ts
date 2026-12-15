@@ -3,9 +3,9 @@
  *
  * Movimento do extrato = sentido (entrada ou saída) × situação:
  *   - Entrada: "Conciliada" (ligada a entradas do sistema) · "Não precisa conciliar" (categoria que não é recebimento de
- *     hóspede) · "A conciliar" (sem categoria, ou com categoria que só diz o que parece ser e ainda espera a entrada do sistema).
- *   - Saída:   "Classificada" · "Em aberto". Saída nunca é conciliada com entrada do sistema.
- * Entrada do sistema (recebimento): "Com extrato" · "Sem extrato" · "Dinheiro (sem extrato)".
+ *     hóspede) · "Pendente" (sem categoria, ou com categoria que só diz o que parece ser e ainda espera a entrada do sistema).
+ *   - Saída:   "Classificada" · "Pendente". Saída nunca é conciliada com entrada do sistema.
+ * Entrada do sistema (recebimento): "Conciliada" (ligada ao extrato) · "Pendente" · "Dinheiro (não passa no banco)".
  * Os limites abaixo espelham gestao.match_bank_statement_group e gestao.categorize_bank_statement_entry.
  */
 
@@ -17,27 +17,25 @@ export type BankSituation = "open" | "matched" | "classified";
 export type BankSituationFilter = BankSituation | "all";
 export const BANK_SITUATION_FILTERS: readonly BankSituationFilter[] = ["open", "matched", "classified", "all"];
 export const BANK_SITUATION_LABELS: Record<BankSituation, string> = {
-  open: "Em aberto", matched: "Conciliada", classified: "Classificada",
+  open: "Pendente", matched: "Conciliada", classified: "Classificada",
 };
 export const BANK_SITUATION_FILTER_LABELS: Record<BankSituationFilter, string> = {
-  open: "Em aberto", matched: "Conciliadas", classified: "Classificadas", all: "Todas",
+  open: "Pendentes", matched: "Conciliadas", classified: "Classificadas", all: "Todas",
 };
 
 /**
  * Categorias de entrada que NÃO resolvem o movimento: dizem o que o dinheiro parece ser, mas ele ainda precisa ser ligado a
- * uma entrada do sistema. Continuam em "A conciliar". Códigos de gestao.bank_entry_categories (migração 14).
+ * uma entrada do sistema. Continuam em "Pendentes". Códigos de gestao.bank_entry_categories (migração 14).
  */
 export const PENDING_CREDIT_CATEGORIES: readonly string[] = ["consumo_hospede", "hospedagem_sem_lancamento", "repasse_ota_pendente", "entrada_a_identificar"];
 export const isPendingCategory = (code: string | null | undefined): boolean => !!code && PENDING_CREDIT_CATEGORIES.includes(code);
 
 /** Nome da situação no sentido dado: entrada se concilia, saída se classifica. */
 export function situationLabel(direction: BankDirection, situation: BankSituation): string {
-  if (direction === "credit" && situation === "open") return "A conciliar";
   if (direction === "credit" && situation === "classified") return "Não precisa conciliar";
   return BANK_SITUATION_LABELS[situation];
 }
 export function situationFilterLabel(direction: BankDirection, situation: BankSituationFilter): string {
-  if (direction === "credit" && situation === "open") return "A conciliar";
   if (direction === "credit" && situation === "classified") return "Não precisam conciliar";
   return BANK_SITUATION_FILTER_LABELS[situation];
 }
@@ -59,11 +57,15 @@ export function situationFiltersFor(direction: BankDirection | null): readonly B
 // ---------------------------------------------------------------------------------------------------------------------
 export type ReceiptBankState = "with" | "without" | "cash";
 export const RECEIPT_BANK_LABELS: Record<ReceiptBankState, string> = {
-  with: "Com extrato", without: "Sem extrato", cash: "Dinheiro (sem extrato)",
+  with: "Conciliada", without: "Pendente", cash: "Dinheiro (não passa no banco)",
 };
+/** Filtro do lado "No sistema": a conciliar, já ligadas ao banco, ou todas (com as recebidas em dinheiro). */
+export type ReceiptScope = "open" | "matched" | "all";
+export const RECEIPT_SCOPES: readonly ReceiptScope[] = ["open", "matched", "all"];
+export const RECEIPT_SCOPE_LABELS: Record<ReceiptScope, string> = { open: "Pendentes", matched: "Conciliadas", all: "Todas" };
 /**
  * Dinheiro nunca aparece no extrato: forma "cash" ou entrada lançada em conta que não é bancária (caixa).
- * Uma entrada já ligada a um crédito é sempre "Com extrato", qualquer que seja a forma.
+ * Uma entrada já ligada a um crédito é sempre "Conciliada", qualquer que seja a forma.
  */
 export function receiptBankState(receipt: { method: string; matched: boolean; accountKind?: string | null }): ReceiptBankState {
   if (receipt.matched) return "with";
@@ -185,6 +187,26 @@ export function rankCandidates<T extends { id: string; amountCents: number; date
 export function cleanSearch(value: string): string {
   return value.replace(/[^\p{L}\p{N}\s./-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80).trim();
 }
+/**
+ * Valor procurado na busca, como intervalo em centavos (sem sinal). Com centavos ("150,35" ou "150.35") é exato; sem
+ * centavos ("150") vale de 150,00 a 150,99, para achar o valor sem precisar saber os centavos. null = não é valor.
+ */
+export function searchAmountRange(value: string): { from: number; to: number } | null {
+  const text = value.trim().replace(/,$/, "");
+  const dotted = /^(?:[-+]\s*)?(?:R\$\s*)?(\d{1,9})\.(\d{2})$/i.exec(text);
+  if (dotted) {
+    const cents = Number(dotted[1]) * 100 + Number(dotted[2]);
+    return cents > 0 ? { from: cents, to: cents } : null;
+  }
+  const cents = searchAmountCents(text);
+  return cents === null ? null : { from: cents, to: text.includes(",") ? cents : cents + 99 };
+}
+/**
+ * A busca deve olhar textos (nome, descrição)? Um valor curto não: "150" aparece dentro de horário, CPF e documento, e a
+ * lista viria cheia de linha que não tem nada a ver. Número comprido (6 dígitos ou mais) pode ser documento: olha os dois.
+ */
+export const searchesText = (value: string): boolean => searchAmountRange(value) === null || /^\d{6,}$/.test(value.trim());
+
 /**
  * Se o texto parece um valor em reais ("150", "150,00", "1.234,56", "R$ 89,9", "-45,00"), devolve os centavos (sem sinal).
  * Datas, códigos e textos devolvem null.

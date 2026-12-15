@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { requestHasDirectorSession, requestSessionIdentity } from "@/gestao/lib/auth/manual-transaction-request-auth.server";
 import { bankSummary, importStatement, listBankCategories, listBankEntries, listBankImports, listReceiptCandidates, previewStatement } from "@/gestao/lib/finance/bank-statements.server";
-import { BANK_DIRECTIONS, BANK_SITUATION_FILTERS, CATEGORY_CODE_PATTERN, type BankDirection, type BankSituationFilter } from "@/gestao/lib/finance/bank-entry-situation";
+import { BANK_DIRECTIONS, BANK_SITUATION_FILTERS, CATEGORY_CODE_PATTERN, RECEIPT_SCOPES, type BankDirection, type BankSituationFilter, type ReceiptScope } from "@/gestao/lib/finance/bank-entry-situation";
 import { isUuid } from "@/gestao/lib/finance/reservation-receivables";
 import { isCalendarDate } from "@/gestao/lib/finance/transaction-classification";
 import { json, pageParam, readFailure } from "./respostas";
@@ -49,14 +49,14 @@ export async function GET(request: NextRequest) {
       const amountParam = params.get("amountCents");
       const postedOn = params.get("postedOn");
       const scope = params.get("scope") ?? "open";
-      if ((amountParam === null) !== (postedOn === null) || (scope !== "open" && scope !== "all")) return invalid();
+      if ((amountParam === null) !== (postedOn === null) || !(RECEIPT_SCOPES as readonly string[]).includes(scope)) return invalid();
       let reference: { amountCents: number; postedOn: string } | null = null;
       if (amountParam !== null && postedOn !== null) {
         const amountCents = Number(amountParam);
         if (!/^\d{1,13}$/.test(amountParam) || amountCents < 1 || !isCalendarDate(postedOn)) return invalid();
         reference = { amountCents, postedOn };
       }
-      return json(await listReceiptCandidates({ accountId, page, search, reference, includeMatched: scope === "all" }));
+      return json(await listReceiptCandidates({ accountId, page, search, reference, scope: scope as ReceiptScope, month }));
     }
     if (view !== null) return invalid();
     const category = params.get("category") || null;

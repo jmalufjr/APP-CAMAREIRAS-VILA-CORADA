@@ -50,10 +50,10 @@ export function StatementMovementList({ direction, eyebrow, title, description, 
               <span className={styles.account}>{movement.accountName}<small>{movement.bankType ?? "Extrato do banco"}</small></span>
               <strong className={styles.amount}>{direction === "in" ? "+" : ""}{money(movement.amountCents)}</strong>
               <span className={styles.movementState}>
-                {open && direction === "in" ? <><span className={styles.tag} data-tone="todo">A conciliar</span>
+                {open && direction === "in" ? <><span className={styles.tag} data-tone="todo">Pendente</span>
                   {movement.categoryLabel ? <span className={styles.tag} title={movement.categoryLabel}>{movement.categoryLabel}</span> : null}
                   <Link href={movementHref(movement)} aria-label={`Conciliar a entrada de ${money(movement.amountCents)}`}>Conciliar</Link></>
-                  : open ? <><span className={styles.tag} data-tone="todo">Em aberto</span><Link href={movementHref(movement)} aria-label={`Classificar a saída de ${money(Math.abs(movement.amountCents))} na conciliação`}>Classificar</Link></>
+                  : open ? <><span className={styles.tag} data-tone="todo">Pendente</span><Link href={movementHref(movement)} aria-label={`Classificar a saída de ${money(Math.abs(movement.amountCents))} na conciliação`}>Classificar</Link></>
                   : <><span className={styles.tag} title={movement.categoryLabel ?? undefined}>{movement.categoryLabel ?? "Classificada"}</span>
                     {direction === "in" ? <span className={styles.tag} data-tone="statement">Só no extrato</span> : null}</>}
               </span>

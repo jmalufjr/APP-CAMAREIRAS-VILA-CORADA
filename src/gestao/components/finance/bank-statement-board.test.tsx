@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { BankEntry, BankSummary, ReceiptCandidate } from "@/gestao/lib/finance/bank-statements.server";
-import { entryPickState, receiptPickState, selectionPlan } from "./bank-reconciliation-view";
+import { creditProgress, entryPickState, receiptPickState, selectionPlan } from "./bank-reconciliation-view";
 import { ClassifyDialog, SelectionBar } from "./bank-statement-actions";
 import { BankStatementBoard } from "./bank-statement-board";
 import { BankEntryRow, ListStatus, Pager, ReceiptRow } from "./bank-statement-lists";
-import { BankStatementProgress } from "./bank-statement-progress";
+import { Meter, StatusTabs } from "./bank-statement-progress";
 
 const noop = () => {};
 const entry = (over: Partial<BankEntry> = {}): BankEntry => ({
@@ -27,7 +27,7 @@ describe("linhas da conciliação", () => {
     const html = renderToStaticMarkup(<ul><BankEntryRow entry={entry()} pick={entryPickState("credit", entry(), [], 0)} selectable readOnly={false} busy={false}
       onToggle={noop} onUndo={noop} onReclassify={noop} onUnclassify={noop}/></ul>);
     expect(html).toContain("MARIA DA SILVA</strong>");
-    expect(html).toContain("A conciliar");
+    expect(html).toContain("Pendente");
     expect(html).toContain("+R$ 150,00");
     expect(html).toContain('type="checkbox"');
     expect(html).not.toContain("Desfazer");
@@ -58,7 +58,7 @@ describe("linhas da conciliação", () => {
     const pending = entry({ situation: "open", categoryCode: "consumo_hospede", categoryLabel: "Consumo de hóspede", categoryNote: "Pago na saída", reservationReference: "AB12C" });
     const html = renderToStaticMarkup(<ul><BankEntryRow entry={pending} pick={entryPickState("credit", pending, [], 0)}
       selectable readOnly={false} busy={false} onToggle={noop} onUndo={noop} onReclassify={noop} onUnclassify={noop}/></ul>);
-    for (const text of ["A conciliar", "Consumo de hóspede", "Reserva AB12C", "Pago na saída", 'type="checkbox"', "Mudar"]) expect(html).toContain(text);
+    for (const text of ["Pendente", "Consumo de hóspede", "Reserva AB12C", "Pago na saída", 'type="checkbox"', "Mudar"]) expect(html).toContain(text);
   });
   it("entrada do sistema: código, forma, hóspede, reserva e Sugestão; travada explica o motivo", () => {
     const html = renderToStaticMarkup(<ul><ReceiptRow candidate={candidate()} pick={receiptPickState(candidate(), 1, [])} readOnly={false} busy={false} onToggle={noop}/></ul>);
@@ -128,21 +128,16 @@ describe("tela estreita e diálogo de classificar", () => {
 });
 
 describe("topo e tela", () => {
-  it("andamento: percentual, três números das entradas, saídas e entradas sem extrato", () => {
-    const html = renderToStaticMarkup(<BankStatementProgress summary={summary} loading={false} failed={false} direction="credit" situation="open"
-      onPick={noop} onShowSystem={noop} onRetry={noop}/>);
-    for (const text of ["75% resolvido", "15 de 20 entradas", "A conciliar", "Em aberto", "Conciliadas", "Não precisam conciliar", "Classificadas", "1 de 4 saídas classificadas",
-      "7 entradas sem extrato", "em dinheiro", 'role="progressbar"', 'aria-valuenow="75"']) expect(html).toContain(text);
-  });
-  it("andamento: carregando e erro", () => {
-    const render = (failed: boolean) => renderToStaticMarkup(<BankStatementProgress summary={null} loading={!failed} failed={failed} direction="credit" situation="open"
-      onPick={noop} onShowSystem={noop} onRetry={noop}/>);
-    expect(render(false)).toContain("Calculando o andamento");
-    expect(render(true)).toContain("Tentar de novo");
+  it("situação de um lado: quantidade e valor em cada botão, com o ativo marcado", () => {
+    const html = renderToStaticMarkup(<StatusTabs label="Situação no banco" active="open" loading={false} onPick={noop}
+      tabs={[{ value: "open", label: "Pendentes", count: 5, cents: -50_000, tone: "todo" }, { value: "all", label: "Todas", count: null, cents: null, tone: "info" }]}/>);
+    for (const text of ["Pendentes", "<b>5</b>", "R$ 500,00".replace(" ", "\u00a0"), "<b>…</b>"]) expect(html.replace(/R\$ /g, "R$\u00a0")).toContain(text);
+    expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
+    expect(renderToStaticMarkup(<Meter bar={creditProgress(summary.credits)} label="Entradas"/>)).toContain('aria-valuenow="75"');
   });
   it("tela inteira monta: duas colunas, abas, busca e importação recolhida", () => {
     const html = renderToStaticMarkup(<BankStatementBoard accounts={[{ id: "11111111-1111-4111-8111-111111111111", name: "Conta", bankName: "Banco", active: true }]}/>);
-    for (const text of ["No banco", "No sistema", "Entradas", "Saídas", "Importar extrato", "Todos os meses", "Buscar nome, descrição ou valor"]) expect(html).toContain(text);
+    for (const text of ["No banco", "No sistema", "Entradas", "Saídas", "Importar extrato", "Todos os meses", "Buscar no banco por nome ou valor", "Buscar no sistema por hóspede, reserva ou valor", "Pendentes", "Conciliadas"]) expect(html).toContain(text);
     expect(html).not.toContain("Somente leitura");
   });
   it("somente leitura avisa; sem conta, orienta a cadastrar", () => {

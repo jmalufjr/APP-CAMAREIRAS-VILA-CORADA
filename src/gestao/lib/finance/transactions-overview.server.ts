@@ -1,5 +1,5 @@
 import "server-only";
-import { cleanSearch, isPendingCategory, receiptBankState, type BankSituation, type ReceiptBankState } from "./bank-entry-situation";
+import { PENDING_CREDIT_CATEGORIES, cleanSearch, isPendingCategory, receiptBankState, searchesText, type BankSituation, type ReceiptBankState } from "./bank-entry-situation";
 import {
   BANK_ENTRY_COLUMNS, bankCategoryLabels, bankEntrySearchFilter, bankReadError, bankScope, mapBankEntry, matchedReceiptIds,
   readAllRows, readByIds, receiptContexts, receiptIdsByReservationSearch, type BankDb, type BankEntry, type BankEntryRow, type ReceiptContext,
@@ -27,8 +27,8 @@ export type TransactionsSummary = {
   inByCategory: BreakdownLine[];
   outByCategory: BreakdownLine[];
   receipts: { total: MoneyLine; withBank: MoneyLine; withoutBank: MoneyLine; cash: MoneyLine };
-  /** creditsPending: parte de creditsOnlyInStatement cuja categoria ainda espera a entrada do sistema ("A conciliar"). */
-  statement: { creditsOnlyInStatement: MoneyLine; creditsPending: MoneyLine; creditsOpen: MoneyLine; debitsClassified: MoneyLine; debitsOpen: MoneyLine };
+  /** creditsMatched: créditos já ligados (o valor deles também está em receipts.withBank). creditsPending: parte de creditsOnlyInStatement cuja categoria ainda espera a entrada do sistema ("Pendente"). */
+  statement: { creditsMatched: MoneyLine; creditsOnlyInStatement: MoneyLine; creditsPending: MoneyLine; creditsOpen: MoneyLine; debitsClassified: MoneyLine; debitsOpen: MoneyLine };
 };
 
 async function accountKinds(db: BankDb, property: string) {
@@ -78,7 +78,7 @@ export async function transactionsSummary(period: TransactionPeriod = {}): Promi
   }
 
   const receiptTotals = { total: line(), withBank: line(), withoutBank: line(), cash: line() };
-  const statement = { creditsOnlyInStatement: line(), creditsPending: line(), creditsOpen: line(), debitsClassified: line(), debitsOpen: line() };
+  const statement = { creditsMatched: line(), creditsOnlyInStatement: line(), creditsPending: line(), creditsOpen: line(), debitsClassified: line(), debitsOpen: line() };
   const inItems: { key: string; label: string; source: "system" | "statement"; cents: number }[] = [];
   const outItems: typeof inItems = [];
   for (const row of receipts) {
@@ -94,7 +94,7 @@ export async function transactionsSummary(period: TransactionPeriod = {}): Promi
     const cents = Number(row.amount_cents);
     if (cents > 0) {
       // Crédito conciliado já está contado pela entrada do sistema ligada a ele.
-      if (row.matched_at) continue;
+      if (row.matched_at) { add(statement.creditsMatched, cents); continue; }
       if (row.category_code) {
         add(statement.creditsOnlyInStatement, cents);
         if (isPendingCategory(row.category_code)) add(statement.creditsPending, cents);
@@ -127,7 +127,7 @@ export type StatementMovement = BankEntry & { accountId: string; accountName: st
 /**
  * Movimentos do extrato para a tela de Transações, em todas as contas bancárias (ou em uma só):
  *   - "out": saídas (débitos); situation escolhe em aberto, classificadas ou todas;
- *   - "statement_only": créditos classificados e não ligados a entrada do sistema ("Só no extrato").
+ *   - "statement_only": créditos não ligados a entrada do sistema ("Só no extrato"); situation separa os pendentes dos que não precisam.
  * category aceita o código da categoria ou "sem_classificacao" (só para saídas).
  */
 export async function listStatementMovements(input: TransactionPeriod & {
@@ -143,7 +143,12 @@ export async function listStatementMovements(input: TransactionPeriod & {
     const situation = input.category === UNCLASSIFIED_KEY ? "open" : input.situation ?? "all";
     if (situation === "open") query = query.is("category_code", null);
     if (situation === "classified") query = query.not("category_code", "is", null);
-  } else query = query.gt("amount_cents", 0).is("matched_at", null).not("category_code", "is", null);
+  } else {
+    query = query.gt("amount_cents", 0).is("matched_at", null);
+    const pending = `(${PENDING_CREDIT_CATEGORIES.join(",")})`;
+    if (input.situation === "open") query = query.or(`category_code.is.null,category_code.in.${pending}`);
+    if (input.situation === "classified") query = query.not("category_code", "is", null).not("category_code", "in", pending);
+  }
   if (input.category && input.category !== UNCLASSIFIED_KEY) query = query.eq("category_code", input.category);
   if (input.accountId) query = query.eq("account_id", input.accountId);
   if (input.dateFrom) query = query.gte("posted_on", input.dateFrom);
@@ -165,7 +170,7 @@ export type ReceiptOverview = ReceiptContext & { bankState: ReceiptBankState; ki
   accountId: string | null };
 /**
  * Para uma página de entradas do sistema: reservas e hóspede, lote de OTA, tipo e situação no extrato
- * ("Com extrato", "Sem extrato" ou "Dinheiro (sem extrato)"). Ids desconhecidos ou de outra propriedade ficam de fora.
+ * ("Conciliada", "Pendente" ou "Dinheiro"). Ids desconhecidos ou de outra propriedade ficam de fora.
  */
 export async function listReceiptOverview(receiptIds: readonly string[]): Promise<Record<string, ReceiptOverview>> {
   const ids = [...new Set(receiptIds)];
@@ -192,17 +197,19 @@ export async function listReceiptOverview(receiptIds: readonly string[]): Promis
 
 /**
  * Ids das entradas do sistema do período que passam nos filtros que a listagem comum não sabe aplicar: situação no
- * extrato ("Com extrato", "Sem extrato", "Dinheiro") e busca por código, descrição, valor, código da reserva ou nome do
+ * extrato ("Conciliada", "Pendente", "Dinheiro") e busca por código, descrição, valor, código da reserva ou nome do
  * hóspede (a mesma busca da coluna "No sistema" da Conciliação). Lê o período inteiro e
  * devolve na ordem da lista (mais recentes primeiro); quem chama corta a página.
  * Com filtro de situação, entradas canceladas ficam de fora.
  */
 export async function listReceiptIdsByFilter(input: TransactionPeriod & {
-  bankState?: ReceiptBankState | null; search?: string | null; method?: string | null; status?: string | null;
+  /** Situações aceitas. Vazio ou ausente = todas. */
+  bankStates?: readonly ReceiptBankState[] | null; search?: string | null; method?: string | null; status?: string | null;
 }): Promise<string[]> {
   const { db, property } = await bankScope();
   type Row = { id: string; receipt_code: string; description: string | null; amount_cents: number | string; method: string; account_id: string; status: string };
   const text = cleanSearch(input.search ?? "");
+  const states = input.bankStates?.length ? input.bankStates : null;
   const [rows, matched, accounts, byReservation] = await Promise.all([
     readAllRows<Row>((from, to) => {
       let query = db.from("financial_receipts").select("id,receipt_code,description,amount_cents,method,account_id,status").eq("property_id", property);
@@ -212,14 +219,14 @@ export async function listReceiptIdsByFilter(input: TransactionPeriod & {
       if (input.status) query = query.eq("status", input.status);
       return query.order("effective_date", { ascending: false }).order("id", { ascending: false }).range(from, to);
     }),
-    input.bankState ? matchedReceiptIds(db, property) : Promise.resolve(new Set<string>()),
-    input.bankState ? accountKinds(db, property) : Promise.resolve(new Map<string, { name: string; kind: string }>()),
-    text.length >= 3 ? receiptIdsByReservationSearch(db, property, text) : Promise.resolve(new Set<string>()),
+    states ? matchedReceiptIds(db, property) : Promise.resolve(new Set<string>()),
+    states ? accountKinds(db, property) : Promise.resolve(new Map<string, { name: string; kind: string }>()),
+    text.length >= 3 && searchesText(input.search ?? "") ? receiptIdsByReservationSearch(db, property, text) : Promise.resolve(new Set<string>()),
   ]);
   return rows.filter(row => {
-    if (input.bankState) {
+    if (states) {
       if (row.status === "cancelled") return false;
-      if (receiptBankState({ method: row.method, matched: matched.has(row.id), accountKind: accounts.get(row.account_id)?.kind ?? null }) !== input.bankState) return false;
+      if (!states.includes(receiptBankState({ method: row.method, matched: matched.has(row.id), accountKind: accounts.get(row.account_id)?.kind ?? null }))) return false;
     }
     return byReservation.has(row.id)
       || receiptMatchesSearch({ code: row.receipt_code, description: row.description, amountCents: Number(row.amount_cents) }, input.search ?? "");

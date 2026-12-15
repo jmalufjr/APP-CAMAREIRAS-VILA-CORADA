@@ -2,26 +2,26 @@
 
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import type { BankAccountChoice, BankCategory, BankEntry, BankSummary, ReceiptCandidate } from "@/gestao/lib/finance/bank-statements.server";
+import type { BankAccountChoice, BankCategory, BankEntry, BankSearchCounts, BankSummary, ReceiptCandidate, ReceiptTotals } from "@/gestao/lib/finance/bank-statements.server";
 import {
-  BANK_DIRECTIONS, BANK_DIRECTION_LABELS, isPendingCategory, referenceFor, situationFilterLabel, situationFiltersFor,
-  type BankDirection, type BankSituationFilter,
+  BANK_DIRECTIONS, BANK_DIRECTION_LABELS, RECEIPT_SCOPES, RECEIPT_SCOPE_LABELS, isPendingCategory, referenceFor, situationFilterLabel, situationFiltersFor,
+  type BankDirection, type BankSituationFilter, type ReceiptScope,
 } from "@/gestao/lib/finance/bank-entry-situation";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import {
-  candidatesQuery, categoryFilterApplies, categoryFits, classifyBody, classifyInterruption, classifyNotice, differenceExplanation, entriesQuery, entryPickState,
-  isPicked, money, monthName, plural, receiptPickState, selectionPlan, sideRule, signedMoney, toggled,
+  candidatesQuery, categoryFilterApplies, categoryFits, classifyBody, classifyInterruption, classifyNotice, creditProgress, debitProgress, differenceExplanation, entriesQuery, entryPickState,
+  isPicked, money, monthName, plural, progressHeadline, receiptPickState, receiptProgress, selectionPlan, sideRule, signedMoney, toggled,
   type ClassifyDraft, type ReconciliationInitial, type ReconciliationPane,
 } from "./bank-reconciliation-view";
 import { ClassifyDialog, ConfirmDialog, SelectionBar } from "./bank-statement-actions";
 import { BankStatementImport } from "./bank-statement-import";
 import { BankEntryRow, ListStatus, Pager, ReceiptRow } from "./bank-statement-lists";
-import { BankStatementProgress } from "./bank-statement-progress";
+import { Meter, StatusTabs, type StatusTab } from "./bank-statement-progress";
 import { useDebounced, useRemoteJson } from "./use-remote-json";
 import styles from "./bank-statement-board.module.css";
 
-type Listing = { entries: BankEntry[]; count: number; page: number };
-type CandidateListing = { candidates: ReceiptCandidate[]; count: number; page: number };
+type Listing = { entries: BankEntry[]; count: number; page: number; counts: BankSearchCounts | null };
+type CandidateListing = { candidates: ReceiptCandidate[]; count: number; page: number; totals: ReceiptTotals; overall: ReceiptTotals; months: string[] };
 type Dialog = { kind: "classify"; entries: BankEntry[] } | { kind: "difference" } | { kind: "undo"; entry: BankEntry } | null;
 type Posted = { ok: boolean; data: { error?: string; code?: string; [key: string]: unknown } | null };
 
@@ -34,6 +34,7 @@ const EXTRATOS = "/api/financeiro/extratos";
 const STALE_CODES = new Set(["BANK_ENTRY_UNAVAILABLE", "BANK_RECEIPT_UNAVAILABLE", "BANK_RECEIPT_CHANGED", "BANK_MATCH_AMOUNT_MISMATCH"]);
 const AMOUNTS_CHANGED = "Algum valor mudou depois que a lista foi carregada, e as somas não fecham mais. A lista foi atualizada com os valores de agora: confira e marque de novo.";
 
+const SITUATION_TONES: Record<BankSituationFilter, StatusTab<string>["tone"]> = { open: "todo", matched: "ok", classified: "info", all: "info" };
 const linkedText = (count: number) => count === 1 ? "a entrada do sistema ligada a ela" : `as ${count} entradas do sistema ligadas`;
 
 async function post(path: string, body: unknown): Promise<Posted> {
@@ -55,6 +56,9 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
   const [page, setPage] = useState(1);
   const [receiptSearch, setReceiptSearch] = useState(initial?.systemSearch ?? "");
   const [receiptPage, setReceiptPage] = useState(1);
+  const [receiptScope, setReceiptScope] = useState<ReceiptScope>("open");
+  const [receiptMonth, setReceiptMonth] = useState("");
+  const [systemTotals, setSystemTotals] = useState<Pick<CandidateListing, "totals" | "overall" | "months"> | null>(null);
   const [entries, setEntries] = useState<BankEntry[]>([]);
   const [receipts, setReceipts] = useState<ReceiptCandidate[]>([]);
   const [dialog, setDialog] = useState<Dialog>(null);
@@ -81,8 +85,10 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
   const listing = useRemoteJson<Listing>(accountId
     ? gestaoPath(`${EXTRATOS}?${entriesQuery({ accountId, page, month, direction, situation, category, search: debouncedSearch })}`) : null, revision);
   const candidates = useRemoteJson<CandidateListing>(accountId && credit
-    ? gestaoPath(`${EXTRATOS}?${candidatesQuery({ accountId, page: receiptPage, search: debouncedReceiptSearch,
+    ? gestaoPath(`${EXTRATOS}?${candidatesQuery({ accountId, page: receiptPage, search: debouncedReceiptSearch, scope: receiptScope, month: receiptMonth,
       reference: referenceAmount !== null && referenceDate !== null ? { amountCents: referenceAmount, postedOn: referenceDate } : null })}`) : null, revision);
+  // Os números do lado do sistema ficam na tela enquanto a lista é refeita (cada marcação no banco muda a ordem dela).
+  if (candidates.data && candidates.data.totals !== systemTotals?.totals) setSystemTotals({ totals: candidates.data.totals, overall: candidates.data.overall, months: candidates.data.months });
   const categoryList = useRemoteJson<{ categories: BankCategory[] }>(gestaoPath(`${EXTRATOS}?view=categories`), 0);
   const categories = useMemo(() => (categoryList.data?.categories ?? []).filter(item => item.direction === direction), [categoryList.data, direction]);
 
@@ -100,6 +106,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
   function clearSelection() { setEntries([]); setReceipts([]); }
   function chooseAccount(id: string) {
     setAccountId(id); setMonth(""); setCategory(""); setSearch(""); setReceiptSearch(""); setPage(1); setReceiptPage(1);
+    setReceiptScope("open"); setReceiptMonth(""); setSystemTotals(null);
     clearSelection(); setNotice(""); setError(""); setPane("bank");
   }
   function pickView(nextDirection: BankDirection, nextSituation: BankSituationFilter) {
@@ -125,6 +132,8 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
   }
   function toggleEntry(entry: BankEntry) {
     if (readOnly || !entryPickState(direction, entry, entries, receipts.length).allowed) return;
+    // Marcou no banco: o próximo passo é achar o par entre as pendentes do sistema.
+    if (credit && !isPicked(entries, entry.id)) setReceiptScope("open");
     setEntries(current => toggled(current, entry)); setReceiptPage(1); setError(""); setNotice("");
   }
   function toggleReceipt(candidate: ReceiptCandidate) {
@@ -181,7 +190,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     const result = await post(`${EXTRATOS}/${entry.id}/match`, { accountId, action: "unmatch" });
     // Dois "Desfazer" do mesmo grupo ao mesmo tempo: um deles falha sem código conhecido. A lista refeita mostra se já foi desfeito.
     if (!result.ok) return fail(result, "Não foi possível desfazer a conciliação. A lista foi atualizada: se o grupo continua conciliado, tente de novo.", true, true);
-    succeed("Conciliação desfeita. Os movimentos voltaram para A conciliar.");
+    succeed("Conciliação desfeita. Os movimentos voltaram para Pendentes.");
   });
   const closeDialog = () => { if (!busy) { setDialog(null); setDialogError(""); } };
 
@@ -189,18 +198,37 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     return <div className={styles.board}><div className={styles.empty}>Cadastre uma conta bancária em <Link href={gestaoPath("/financeiro/contas")}>Contas</Link> para importar o extrato e conciliar.</div></div>;
   }
 
-  const situationCount = (value: BankSituationFilter) => {
-    const data = summary.data;
-    if (!data) return null;
-    if (credit) return value === "all" ? data.credits.total.count : data.credits[value].count;
-    return value === "all" ? data.debits.total.count : value === "matched" ? null : data.debits[value].count;
-  };
   const searching = debouncedSearch.trim().length > 0;
+  const lineOf = (value: BankSituationFilter) => {
+    const side = credit ? summary.data?.credits : summary.data?.debits;
+    if (!side) return null;
+    return value === "all" ? side.total : value === "matched" ? credit ? summary.data!.credits.matched : null : side[value];
+  };
+  // Buscando, os números são os da busca: mostram em que situação está o que foi procurado.
+  const bankTabs = situationFiltersFor(direction).map((value): StatusTab<BankSituationFilter> => ({ value, label: situationFilterLabel(direction, value), tone: SITUATION_TONES[value],
+    count: searching ? listing.data?.counts?.[value] ?? null : lineOf(value)?.count ?? null, cents: searching ? null : lineOf(value)?.cents ?? null }));
+  const bankBar = summary.data ? credit ? creditProgress(summary.data.credits) : debitProgress(summary.data.debits) : null;
+  const systemTabs = RECEIPT_SCOPES.map((value): StatusTab<ReceiptScope> => ({ value, label: RECEIPT_SCOPE_LABELS[value], tone: SITUATION_TONES[value],
+    count: candidates.failed ? null : systemTotals?.totals[value].count ?? null, cents: candidates.failed ? null : systemTotals?.totals[value].cents ?? null }));
+  const systemBar = systemTotals && !candidates.failed ? receiptProgress(systemTotals.overall) : null;
+  const systemMonths = systemTotals?.months ?? [];
+  const elsewhere = searching && situation !== "all" ? listing.data?.counts?.all ?? 0 : 0;
+  const receiptText = debouncedReceiptSearch.trim();
+  const systemElsewhere = receiptText && receiptScope !== "all" ? systemTotals?.totals.all.count ?? 0 : 0;
+  const when = month ? `em ${monthName(month)}, nesta conta` : "nesta conta";
   const bankEmpty = statementEmpty && !month
     ? <>Esta conta ainda não tem extrato. {readOnly ? null : <button type="button" className={styles.linkButton} onClick={openImport}>Importar extrato</button>}</>
-    : searching ? <>Nada encontrado para “{debouncedSearch.trim()}” neste filtro. Tente outro nome, valor ou escolha Todas.</>
-      : situation === "open" ? <>{credit ? category ? "Nada a conciliar nesta categoria" : "Nada a conciliar" : "Nada em aberto"} {month ? `em ${monthName(month)}, nesta conta` : "nesta conta"}. {credit ? category ? "Escolha Todas as categorias para ver o resto." : "O que entrou no banco já está ligado ao sistema ou não precisa." : "Toda saída já foi classificada."}</>
+    : searching ? <>Nada em “{situationFilterLabel(direction, situation)}” para “{debouncedSearch.trim()}”{month ? ` em ${monthName(month)}` : ""}{category ? ", nesta categoria" : ""}. {elsewhere
+        ? <button type="button" className={styles.linkButton} onClick={() => { pickView(direction, "all"); setCategory(""); }}>Ver {plural(elsewhere, "resultado", "resultados")} em Todas</button>
+        : month ? <button type="button" className={styles.linkButton} onClick={() => { setMonth(""); setPage(1); }}>Procurar em todos os meses</button> : "Confira o nome ou o valor."}</>
+      : situation === "open" ? <>{category ? "Nada pendente nesta categoria" : "Nada pendente"} {when}. {category ? "Escolha Todas as categorias para ver o resto." : credit ? "O que entrou no banco já está ligado ao sistema ou não precisa." : "Toda saída já foi classificada."}</>
         : <>Nenhum movimento neste filtro.</>;
+  const systemEmpty = receiptText
+    ? <>Nada em “{RECEIPT_SCOPE_LABELS[receiptScope]}” para “{receiptText}”{receiptMonth ? ` em ${monthName(receiptMonth)}` : ""}. {systemElsewhere
+        ? <button type="button" className={styles.linkButton} onClick={() => { setReceiptScope("all"); setReceiptPage(1); }}>Ver {plural(systemElsewhere, "resultado", "resultados")} em Todas</button>
+        : receiptMonth ? <button type="button" className={styles.linkButton} onClick={() => { setReceiptMonth(""); setReceiptPage(1); }}>Procurar em todos os meses</button> : "Confira o nome, a reserva ou o valor."}</>
+    : receiptScope === "open" ? <>Nenhuma entrada do sistema pendente{receiptMonth ? ` em ${monthName(receiptMonth)}` : " nesta conta"}. Se o dinheiro entrou e não foi lançado, registre em <Link href={gestaoPath("/financeiro/transacoes")}>Transações</Link>.</>
+      : <>Nenhuma entrada do sistema neste filtro.</>;
   const pickableOnPage = !readOnly && !credit && rows.some(entry => !isPicked(entries, entry.id) && entry.situation !== "matched");
 
   return <div className={styles.board}>
@@ -208,19 +236,11 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
       <label>Conta<select value={accountId} disabled={busy} onChange={event => chooseAccount(event.target.value)}>
         {accounts.map(account => <option key={account.id} value={account.id}>{account.bankName ? `${account.bankName} · ` : ""}{account.name}{account.active ? "" : " (inativa)"}</option>)}
       </select></label>
-      <label>Mês<select value={month} onChange={event => { setMonth(event.target.value); setPage(1); setReceiptPage(1); }}>
-        <option value="">Todos os meses</option>
-        {month && !months.includes(month) ? <option value={month}>{monthName(month)}</option> : null}
-        {months.map(value => <option key={value} value={value}>{monthName(value)}</option>)}
-      </select></label>
       <span className={styles.toolbarLinks}>
         {readOnly ? <span className={styles.readOnly}>Somente leitura</span> : null}
         <Link href={gestaoPath("/financeiro/contas")}>Gerenciar contas</Link>
       </span>
     </div>
-
-    <BankStatementProgress summary={summary.data} loading={summary.loading} failed={summary.failed} direction={direction} situation={situation} month={month}
-      onPick={pickView} onShowSystem={showSystem} onRetry={() => setRevision(value => value + 1)}/>
 
     <div ref={importPanel}>
       <BankStatementImport key={accountId} accountId={accountId} accountActive={activeAccount?.active === true} readOnly={readOnly} revision={revision}
@@ -230,23 +250,10 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
 
     <div className={styles.viewBar}>
       <div className={styles.directionTabs} role="group" aria-label="Sentido do movimento">
-        {BANK_DIRECTIONS.map(value => <button key={value} type="button" aria-pressed={direction === value} onClick={() => pickView(value, "open")}>
-          {BANK_DIRECTION_LABELS[value]}{summary.data ? <i>{value === "credit" ? summary.data.credits.total.count : summary.data.debits.total.count}</i> : null}</button>)}
+        {BANK_DIRECTIONS.map(value => <button key={value} type="button" aria-pressed={direction === value} onClick={() => pickView(value, "open")}>{BANK_DIRECTION_LABELS[value]}</button>)}
       </div>
-      <div className={styles.chips} role="group" aria-label="Situação">
-        {situationFiltersFor(direction).map(value => { const count = situationCount(value); return <button key={value} type="button" aria-pressed={situation === value}
-          onClick={() => pickView(direction, value)}>{situationFilterLabel(direction, value)}{count !== null ? <i>{count}</i> : null}</button>; })}
-      </div>
-      <div className={styles.filters}>
-        {categoryFilterApplies(direction, situation) && categories.length ? <label><span className={styles.srOnly}>Categoria</span>
-          <select value={category} onChange={event => { setCategory(event.target.value); setPage(1); }}>
-            <option value="">Todas as categorias</option>
-            {categories.filter(item => categoryFits(item.code, direction, situation)).map(item => <option key={item.code} value={item.code}>{item.label}</option>)}
-          </select></label> : null}
-        <label className={styles.search}><span className={styles.srOnly}>Buscar no banco por nome, descrição ou valor</span>
-          <input type="search" value={search} maxLength={80} placeholder="Buscar nome, descrição ou valor"
-            onChange={event => { setSearch(event.target.value); setPage(1); }}/></label>
-      </div>
+      <p className={styles.helper}>{credit ? "Marque o que entrou no banco e a transação do sistema que corresponde, e toque em Conciliar."
+        : "As saídas vêm só do extrato do banco: marque e dê uma categoria."}</p>
     </div>
 
     {credit ? <div className={styles.paneSwitch} role="group" aria-label="Lado em exibição">
@@ -258,9 +265,31 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
       <section ref={bankPane} tabIndex={-1} className={styles.pane} data-side="bank" aria-labelledby="bank-pane-title" aria-busy={listing.loading}>
         <header className={styles.paneHeader}>
           <div><h2 id="bank-pane-title">No banco</h2>
-            <p>{listing.data ? `${plural(listing.data.count, credit ? "entrada" : "saída", credit ? "entradas" : "saídas")} do extrato neste filtro` : credit ? "O que entrou na conta, segundo o extrato" : "O que saiu da conta, segundo o extrato"}</p></div>
-          {pickableOnPage ? <button type="button" className={styles.ghost} disabled={busy} onClick={markPage}>Marcar todas desta página</button> : null}
+            <p>{credit ? "O que entrou, segundo o extrato" : "O que saiu, segundo o extrato"}{month ? ` em ${monthName(month)}` : ""}</p></div>
+          {bankBar ? <strong className={styles.paneShare}>{progressHeadline(bankBar, credit ? { one: "entrada", many: "entradas" } : { one: "saída", many: "saídas" })}</strong> : null}
+          {bankBar ? <Meter bar={bankBar} label={credit ? "Entradas do banco resolvidas" : "Saídas do banco classificadas"}/> : null}
         </header>
+        <div className={styles.paneFilters}>
+          {summary.failed ? <p className={styles.inlineError} role="alert">Não foi possível calcular os totais do banco. <button type="button" onClick={() => setRevision(value => value + 1)}>Tentar de novo</button></p> : null}
+          <StatusTabs label="Situação no banco" tabs={bankTabs} active={situation} loading={summary.loading || (searching && listing.loading)} onPick={value => pickView(direction, value)}/>
+          <label className={styles.search}><span className={styles.srOnly}>Buscar no banco por nome ou valor</span>
+            <input type="search" value={search} maxLength={80} placeholder="Buscar no banco por nome ou valor"
+              onChange={event => { setSearch(event.target.value); setPage(1); }}/></label>
+          <div className={styles.filterRow}>
+            <label><span className={styles.srOnly}>Mês do extrato</span><select value={month} onChange={event => { setMonth(event.target.value); setPage(1); }}>
+              <option value="">Todos os meses</option>
+              {month && !months.includes(month) ? <option value={month}>{monthName(month)}</option> : null}
+              {months.map(value => <option key={value} value={value}>{monthName(value)}</option>)}
+            </select></label>
+            {categoryFilterApplies(direction, situation) && categories.length ? <label><span className={styles.srOnly}>Categoria</span>
+              <select value={category} onChange={event => { setCategory(event.target.value); setPage(1); }}>
+                <option value="">Todas as categorias</option>
+                {categories.filter(item => categoryFits(item.code, direction, situation)).map(item => <option key={item.code} value={item.code}>{item.label}</option>)}
+              </select></label> : null}
+          </div>
+          {listing.data && (searching || category || pickableOnPage) ? <p className={styles.resultLine}><span role="status">{plural(listing.data.count, credit ? "entrada encontrada" : "saída encontrada", credit ? "entradas encontradas" : "saídas encontradas")}</span>
+            {pickableOnPage ? <button type="button" className={styles.linkButton} disabled={busy} onClick={markPage}>Marcar todas desta página</button> : null}</p> : null}
+        </div>
         {bankRule ? <p className={styles.rule} id="bank-rule" role="status">{bankRule}</p> : null}
         <ListStatus loading={listing.loading} failed={listing.failed} empty={!rows.length} loadingText="Carregando o extrato…"
           emptyContent={bankEmpty} onRetry={() => setRevision(value => value + 1)}/>
@@ -276,17 +305,28 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
       {credit ? <section ref={systemPane} tabIndex={-1} className={styles.pane} data-side="system" aria-labelledby="system-pane-title" aria-busy={candidates.loading}>
         <header className={styles.paneHeader}>
           <div><h2 id="system-pane-title">No sistema</h2>
-            <p>{candidates.data && !debouncedReceiptSearch.trim() ? `${plural(candidates.data.count, "entrada sem extrato", "entradas sem extrato")}, de todos os meses · ` : "Entradas sem extrato, de todos os meses · "}
-              {reference ? `da mais parecida com ${money(reference.amountCents)} para a menos parecida` : "das mais recentes para as mais antigas"}</p></div>
-          <Link className={styles.paneLink} href={gestaoPath("/financeiro/transacoes")}>Abrir Transações</Link>
+            <p>Transações de entrada registradas{receiptMonth ? ` em ${monthName(receiptMonth)}` : ""} · <Link className={styles.paneLink} href={gestaoPath("/financeiro/transacoes")}>abrir Transações</Link></p></div>
+          {systemBar ? <strong className={styles.paneShare}>{progressHeadline(systemBar, { one: "entrada", many: "entradas" }).replace("no extrato", "pelo banco")}</strong> : null}
+          {systemBar ? <Meter bar={systemBar} label="Entradas do sistema conciliadas"/> : null}
         </header>
-        <label className={styles.search} data-inset="true"><span className={styles.srOnly}>Buscar no sistema por código, hóspede, reserva ou valor</span>
-          <input type="search" value={receiptSearch} maxLength={80} placeholder="Buscar código, hóspede, reserva ou valor"
-            onChange={event => { setReceiptSearch(event.target.value); setReceiptPage(1); }}/></label>
+        <div className={styles.paneFilters}>
+          <StatusTabs label="Situação no sistema" tabs={systemTabs} active={receiptScope} loading={candidates.loading} onPick={value => { setReceiptScope(value); setReceiptPage(1); }}/>
+          <label className={styles.search}><span className={styles.srOnly}>Buscar no sistema por hóspede, reserva, código ou valor</span>
+            <input type="search" value={receiptSearch} maxLength={80} placeholder="Buscar no sistema por hóspede, reserva ou valor"
+              onChange={event => { setReceiptSearch(event.target.value); setReceiptPage(1); }}/></label>
+          <div className={styles.filterRow}>
+            <label><span className={styles.srOnly}>Mês do lançamento</span><select value={receiptMonth} onChange={event => { setReceiptMonth(event.target.value); setReceiptPage(1); }}>
+              <option value="">Todos os meses</option>
+              {receiptMonth && !systemMonths.includes(receiptMonth) ? <option value={receiptMonth}>{monthName(receiptMonth)}</option> : null}
+              {systemMonths.map(value => <option key={value} value={value}>{monthName(value)}</option>)}
+            </select></label>
+          </div>
+          {reference || systemTotals?.totals.cash.count ? <p className={styles.resultLine}>{reference ? <span>Da mais parecida com {money(reference.amountCents)} para a menos parecida.</span>
+            : <span>Em Todas entram também {plural(systemTotals!.totals.cash.count, "recebida", "recebidas")} em dinheiro ({money(systemTotals!.totals.cash.cents)}), que não passam pelo banco.</span>}</p> : null}
+        </div>
         {systemRule ? <p className={styles.rule} id="system-rule" role="status">{systemRule}</p> : null}
         <ListStatus loading={candidates.loading} failed={candidates.failed} empty={!candidateRows.length} loadingText="Carregando as entradas do sistema…"
-          emptyContent={debouncedReceiptSearch.trim() ? <>Nenhuma entrada sem extrato para “{debouncedReceiptSearch.trim()}”.</>
-            : <>Nenhuma entrada sem extrato nesta conta. Se o dinheiro entrou e não foi lançado, registre em <Link href={gestaoPath("/financeiro/transacoes")}>Transações</Link>.</>}
+          emptyContent={systemEmpty}
           onRetry={() => setRevision(value => value + 1)}/>
         {candidateRows.length && !candidates.failed ? <ul className={styles.rows} data-refreshing={candidates.loading}>
           {candidateRows.map(candidate => <ReceiptRow key={candidate.id} candidate={candidate} pick={receiptPickState(candidate, entries.length, receipts)}
@@ -322,8 +362,8 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     {dialog?.kind === "undo" ? <ConfirmDialog title="Desfazer conciliação" confirmLabel="Desfazer" busy={busy} error={dialogError}
       onConfirm={() => void undo(dialog.entry)} onClose={closeDialog}>
       <p className={styles.dialogText}>{dialog.entry.groupSize > 1
-        ? `Esta entrada do banco foi conciliada junto com ${dialog.entry.groupSize === 2 ? "outra entrada do banco" : `outras ${dialog.entry.groupSize - 1} entradas do banco`}. Desfazer solta o grupo inteiro: as ${dialog.entry.groupSize} entradas do banco e ${linkedText(dialog.entry.receipts.length)} voltam para A conciliar.`
-        : `A entrada do banco de ${money(dialog.entry.amountCents)} e ${linkedText(dialog.entry.receipts.length)} voltam para A conciliar.`}</p>
+        ? `Esta entrada do banco foi conciliada junto com ${dialog.entry.groupSize === 2 ? "outra entrada do banco" : `outras ${dialog.entry.groupSize - 1} entradas do banco`}. Desfazer solta o grupo inteiro: as ${dialog.entry.groupSize} entradas do banco e ${linkedText(dialog.entry.receipts.length)} voltam para Pendentes.`
+        : `A entrada do banco de ${money(dialog.entry.amountCents)} e ${linkedText(dialog.entry.receipts.length)} voltam para Pendentes.`}</p>
       <p className={styles.helper}>Nenhum lançamento é apagado: só a ligação entre banco e sistema é desfeita.</p>
     </ConfirmDialog> : null}
   </div>;

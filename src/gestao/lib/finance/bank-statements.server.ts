@@ -2,9 +2,10 @@ import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { accountHintMatches, parseBankStatement } from "./bank-statement-import";
 import {
-  PENDING_CREDIT_CATEGORIES, bankSituation, cleanSearch, payerName, proximity, rankCandidates, receiptBankState, searchAmountCents,
-  type BankDirection, type BankSituation, type BankSituationFilter, type MatchReference, type ReceiptBankState,
+  PENDING_CREDIT_CATEGORIES, bankSituation, cleanSearch, payerName, proximity, rankCandidates, receiptBankState, searchAmountRange, searchesText,
+  type BankDirection, type BankSituation, type BankSituationFilter, type MatchReference, type ReceiptBankState, type ReceiptScope,
 } from "./bank-entry-situation";
+import { receiptMatchesSearch } from "./transactions-view";
 import { batchDisplayTitle } from "./ota-batch-policy";
 import { monthDateRange, receiptKind, type ReceiptKind } from "./transaction-classification";
 
@@ -137,13 +138,17 @@ export type BankEntryRow = {
   bank_type: string | null; matched_at: string | null; category_code: string | null; category_note: string | null;
   reservation_reference: string | null; difference_cents: number | string | null;
 };
-/** Filtro "texto ou valor" para usar em `.or()`: descrição, documento, reserva e, se o texto parecer um valor, o valor exato. */
+/** Filtro para usar em `.or()`. Valor ("150" ou "150,35"): só pelo valor. Texto: descrição, documento, reserva e observação da classificação. */
 export function bankEntrySearchFilter(search: string | null | undefined): string | null {
   const text = cleanSearch(search ?? "");
-  const cents = searchAmountCents(search ?? "");
+  const amount = searchAmountRange(search ?? "");
   const parts: string[] = [];
-  if (text) parts.push(`description.ilike."%${text}%"`, `document_number.ilike."%${text}%"`, `reservation_reference.ilike."%${text}%"`);
-  if (cents !== null) parts.push(`amount_cents.eq.${cents}`, `amount_cents.eq.${-cents}`);
+  if (text && searchesText(search ?? "")) {
+    // Entre as palavras pode haver outras ("maria silva" acha MARIA DA SILVA). O extrato vem sem acento: procura dos dois jeitos.
+    for (const pattern of new Set([text, text.normalize("NFD").replace(/\p{M}/gu, "")].map(value => `%${value.replace(/ /g, "%")}%`)))
+      for (const column of ["description", "document_number", "reservation_reference", "category_note"]) parts.push(`${column}.ilike."${pattern}"`);
+  }
+  if (amount) parts.push(`and(amount_cents.gte.${amount.from},amount_cents.lte.${amount.to})`, `and(amount_cents.gte.${-amount.to},amount_cents.lte.${-amount.from})`);
   return parts.length ? parts.join(",") : null;
 }
 export function mapBankEntry(row: BankEntryRow, labels: Map<string, string>,
@@ -160,6 +165,8 @@ export function mapBankEntry(row: BankEntryRow, labels: Map<string, string>,
   };
 }
 
+/** Resultado da busca por situação. null = sem busca (os números vêm do resumo). */
+export type BankSearchCounts = Partial<Record<BankSituationFilter, number>>;
 export async function listBankEntries(input: {
   accountId: string; page: number; direction?: BankDirection | null; situation?: BankSituationFilter;
   category?: string | null; search?: string | null; month?: string | null;
@@ -169,27 +176,39 @@ export async function listBankEntries(input: {
   const situation = input.situation ?? "all";
   let page = Math.max(1, Math.min(100_000, input.page));
   // Saída nunca é conciliada: o filtro não tem o que mostrar.
-  if (input.direction === "debit" && situation === "matched") return { entries: [] as BankEntry[], count: 0, page };
+  if (input.direction === "debit" && situation === "matched") return { entries: [] as BankEntry[], count: 0, page, counts: null };
   const range = input.month ? monthRange(input.month) : null;
   const searchFilter = bankEntrySearchFilter(input.search);
-  const filtered = (columns: string, head: boolean) => {
+  const filtered = (columns: string, head: boolean, situation = input.situation ?? "all", category = input.category) => {
     let query = db.from("bank_statement_entries").select(columns, { count: "exact", head })
       .eq("property_id", property).eq("account_id", input.accountId);
     if (input.direction === "credit") query = query.gt("amount_cents", 0);
     if (input.direction === "debit") query = query.lt("amount_cents", 0);
     if (situation === "matched") query = query.not("matched_at", "is", null).gt("amount_cents", 0);
-    // Categoria pendente (consumo, hospedagem sem lançamento…) ainda espera a entrada do sistema: conta como "A conciliar".
+    // Categoria pendente (consumo, hospedagem sem lançamento…) ainda espera a entrada do sistema: conta como "Pendente".
     const pending = `(${PENDING_CREDIT_CATEGORIES.join(",")})`;
     if (situation === "classified") query = query.not("category_code", "is", null).not("category_code", "in", pending);
     if (situation === "open") query = query.is("matched_at", null).or(`category_code.is.null,category_code.in.${pending}`);
-    if (input.category) query = query.eq("category_code", input.category);
+    if (category) query = query.eq("category_code", category);
     if (range) query = query.gte("posted_on", range.from).lte("posted_on", range.to);
     if (searchFilter) query = query.or(searchFilter);
     return query;
   };
   const readPage = (target: number) => filtered(BANK_ENTRY_COLUMNS, false).order("posted_on", { ascending: false }).order("id", { ascending: false })
     .range((target - 1) * BANK_PAGE_SIZE, target * BANK_PAGE_SIZE - 1);
-  let { data, error, count } = await readPage(page);
+  // Na busca, quantos há em cada situação: quem procura um pagamento vê logo se ele já foi conciliado.
+  const countOf = async (value: BankSituationFilter) => {
+    const counted = await filtered("id", true, value, null);
+    if (counted.error) throw bankReadError(counted.error);
+    return counted.count ?? 0;
+  };
+  const countAll = async (): Promise<BankSearchCounts | null> => {
+    if (!searchFilter || !input.direction) return null;
+    const values = input.direction === "debit" ? ["open", "classified", "all"] as const : ["open", "matched", "classified", "all"] as const;
+    return Object.fromEntries(await Promise.all(values.map(async value => [value, await countOf(value)] as const)));
+  };
+  const [first, counts] = await Promise.all([readPage(page), countAll()]);
+  let { data, error, count } = first;
   // A página pedida deixou de existir (o que havia nela foi conciliado ou classificado): volta para a última que existe,
   // em vez de responder erro ou "nada em aberto" enquanto ainda há itens nas páginas anteriores.
   const outOfRange = isRangeError(error);
@@ -201,7 +220,7 @@ export async function listBankEntries(input: {
       total = counted.count ?? 0;
     }
     page = Math.max(1, Math.ceil(total / BANK_PAGE_SIZE));
-    if (total === 0) return { entries: [] as BankEntry[], count: 0, page };
+    if (total === 0) return { entries: [] as BankEntry[], count: 0, page, counts };
     ({ data, error, count } = await readPage(page));
   }
   if (error) throw bankReadError(error);
@@ -242,7 +261,7 @@ export async function listBankEntries(input: {
       }),
     });
   });
-  return { entries, count: count ?? 0, page };
+  return { entries, count: count ?? 0, page, counts };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -323,19 +342,26 @@ async function reservationGuestNames(db: BankDb, property: string, externalIds: 
   }
   return names;
 }
+const plain = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 /**
  * Entradas ligadas a reservas cujo código ou hóspede contém o texto buscado. Lê tudo em páginas, com ordem estável:
  * sem teto fixo, o resultado não é cortado nem muda de uma consulta para a outra.
  */
 export async function receiptIdsByReservationSearch(db: BankDb, property: string, text: string): Promise<Set<string>> {
   const pattern = `%${text}%`;
-  const [clients, receivables, byReference] = await Promise.all([
-    readAllRows<{ id: string }>((from, to) => db.from("clients").select("id").eq("property_id", property).ilike("name", pattern).order("id").range(from, to)),
-    readAllRows<{ reservation_external_id: string }>((from, to) => db.from("reservation_receivables").select("reservation_external_id")
-      .eq("property_id", property).ilike("guest_name", pattern).order("id").range(from, to)),
+  // Nome sem diferença de acento e com outras palavras no meio ("joao silva" acha João da Silva): o banco traz os parecidos
+  // (letra que pode ter acento vira curinga) e a conferência final é aqui.
+  const guestPattern = `%${plain(text).replace(/[aeioucn]/g, "_").replace(/ /g, "%")}%`;
+  const words = plain(text).split(" ");
+  const sameGuest = (name: string | null) => { const value = plain(name ?? ""); return words.every(word => value.includes(word)); };
+  const [clientRows, receivableRows, byReference] = await Promise.all([
+    readAllRows<{ id: string; name: string | null }>((from, to) => db.from("clients").select("id,name").eq("property_id", property).ilike("name", guestPattern).order("id").range(from, to)),
+    readAllRows<{ reservation_external_id: string; guest_name: string | null }>((from, to) => db.from("reservation_receivables").select("reservation_external_id,guest_name")
+      .eq("property_id", property).ilike("guest_name", guestPattern).order("id").range(from, to)),
     readAllRows<{ id: string }>((from, to) => db.from("stay_charges").select("id").eq("property_id", property)
       .ilike("reservation_reference", pattern).order("id").range(from, to)),
   ]);
+  const clients = clientRows.filter(row => sameGuest(row.name)), receivables = receivableRows.filter(row => sameGuest(row.guest_name));
   const links = await readByIds<{ reservation_external_id: string }>(clients.map(row => row.id), (chunk, from, to) =>
     db.from("client_reservations").select("reservation_external_id").eq("property_id", property).in("client_id", chunk)
       .order("reservation_external_id").range(from, to));
@@ -347,7 +373,6 @@ export async function receiptIdsByReservationSearch(db: BankDb, property: string
     .select("receipt_id").eq("property_id", property).eq("status", "active").in("charge_id", chunk).order("id").range(from, to));
   return new Set(distributions.map(row => row.receipt_id));
 }
-const plain = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** Ids das entradas do sistema que têm crédito do extrato ligado. accountId = só daquela conta. */
 export async function matchedReceiptIds(db: BankDb, property: string, accountId?: string | null): Promise<Set<string>> {
@@ -359,6 +384,7 @@ export async function matchedReceiptIds(db: BankDb, property: string, accountId?
   return new Set(rows.map(row => row.receipt_id));
 }
 
+export type ReceiptTotals = Record<ReceiptScope | "cash", BankSummaryLine>;
 type CandidateRow = { id: string; receipt_code: string; effective_date: string; amount_cents: number | string; description: string | null; status: string; method: string };
 /**
  * Entradas do sistema desta conta para conciliar, de todos os meses (o dinheiro pode cair no banco em mês diferente do
@@ -368,7 +394,11 @@ type CandidateRow = { id: string; receipt_code: string; effective_date: string; 
  * A busca olha código, descrição, valor, código da reserva e nome do hóspede.
  */
 export async function listReceiptCandidates(input: {
-  accountId: string; page: number; search?: string | null; reference?: MatchReference | null; includeMatched?: boolean;
+  accountId: string; page: number; search?: string | null; reference?: MatchReference | null;
+  /** open = a conciliar (padrão); matched = já ligadas ao banco; all = todas, com as em dinheiro. */
+  scope?: ReceiptScope;
+  /** AAAA-MM do lançamento. Sem mês = todos. */
+  month?: string | null;
 }) {
   const { db, property } = await scope();
   await requireBankAccount(db, property, input.accountId);
@@ -380,16 +410,24 @@ export async function listReceiptCandidates(input: {
     matchedReceiptIds(db, property, input.accountId),
   ]);
   let pool = receipts.map(row => ({ row, id: row.id, amountCents: Number(row.amount_cents), date: row.effective_date }));
-  if (!input.includeMatched) pool = pool.filter(item =>
-    receiptBankState({ method: item.row.method, matched: matched.has(item.id), accountKind: "bank" }) === "without");
+  const months = [...new Set(receipts.map(row => String(row.effective_date).slice(0, 7)))].sort().reverse();
+  if (input.month) pool = pool.filter(item => item.date.slice(0, 7) === input.month);
+  const stateOf = (item: (typeof pool)[number]) => receiptBankState({ method: item.row.method, matched: matched.has(item.id), accountKind: "bank" });
+  const totalOf = (items: typeof pool): BankSummaryLine => ({ count: items.length, cents: items.reduce((sum, item) => sum + item.amountCents, 0) });
+  const totalsOf = (items: typeof pool): ReceiptTotals => ({ open: totalOf(items.filter(item => stateOf(item) === "without")),
+    matched: totalOf(items.filter(item => stateOf(item) === "with")), all: totalOf(items), cash: totalOf(items.filter(item => stateOf(item) === "cash")) });
+  // overall = andamento do lado do sistema (só o mês vale); totals = o que a busca achou em cada situação.
+  const overall = totalsOf(pool);
   const text = cleanSearch(input.search ?? "");
-  const cents = searchAmountCents(input.search ?? "");
-  if (text || cents !== null) {
-    const needle = plain(text);
-    const byReservation = text.length >= 3 ? await receiptIdsByReservationSearch(db, property, text) : new Set<string>();
-    pool = pool.filter(item => (cents !== null && item.amountCents === cents) || byReservation.has(item.id)
-      || (!!needle && plain(`${item.row.receipt_code} ${item.row.description ?? ""}`).includes(needle)));
+  const amount = searchAmountRange(input.search ?? "");
+  if (text || amount) {
+    const byReservation = text.length >= 3 && searchesText(input.search ?? "") ? await receiptIdsByReservationSearch(db, property, text) : new Set<string>();
+    pool = pool.filter(item => byReservation.has(item.id)
+      || receiptMatchesSearch({ code: item.row.receipt_code, description: item.row.description, amountCents: item.amountCents }, input.search ?? ""));
   }
+  const totals = totalsOf(pool);
+  const receiptScope = input.scope ?? "open";
+  if (receiptScope !== "all") pool = pool.filter(item => stateOf(item) === (receiptScope === "open" ? "without" : "with"));
   const reference = input.reference ?? null;
   const ranked = rankCandidates(pool, reference);
   // Página pedida além do que sobrou (depois de conciliar): mostra a última que existe.
@@ -406,9 +444,10 @@ export async function listReceiptCandidates(input: {
       reservations: context?.reservations ?? [], reservationCount: context?.reservationCount ?? 0,
       guestName: context?.guestName ?? null, batch: context?.batch ?? null,
       amountDeltaCents: near?.amountDeltaCents ?? null, dayDistance: near && Number.isFinite(near.dayDistance) ? near.dayDistance : null,
-      suggestion: near?.suggestion ?? false };
+      // Só o que ainda falta conciliar pode ser sugerido.
+      suggestion: receiptBankState({ method: item.row.method, matched: isMatched, accountKind: "bank" }) === "without" && (near?.suggestion ?? false) };
   });
-  return { candidates, count: ranked.length, page };
+  return { candidates, count: ranked.length, page, totals, overall, months };
 }
 export async function listBankImports(accountId: string): Promise<BankImport[]> {
   const { db, property } = await scope();

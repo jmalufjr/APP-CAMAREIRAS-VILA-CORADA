@@ -54,9 +54,9 @@ describe("andamento", () => {
 
 describe("aviso de classificação pendente", () => {
   it("diz que continua a conciliar, antes do motivo dos recusados", () => {
-    expect(classifyNotice({ done: 1, total: 1, failed: [] }, "Consumo", true)).toBe("1 movimento classificado como “Consumo”. Continua em A conciliar até ser ligado a uma entrada do sistema.");
-    expect(classifyNotice({ done: 2, total: 3, failed: [{ error: "Mudou." }] }, "Consumo", true)).toMatch(/Continuam em A conciliar .* 1 ficou de fora: Mudou\.$/);
-    expect(classifyNotice({ done: 0, total: 1, failed: [{ error: "Mudou." }] }, "Consumo", true)).not.toContain("A conciliar");
+    expect(classifyNotice({ done: 1, total: 1, failed: [] }, "Consumo", true)).toBe("1 movimento classificado como “Consumo”. Continua em Pendentes até ser ligado a uma entrada do sistema.");
+    expect(classifyNotice({ done: 2, total: 3, failed: [{ error: "Mudou." }] }, "Consumo", true)).toMatch(/Continuam em Pendentes .* 1 ficou de fora: Mudou\.$/);
+    expect(classifyNotice({ done: 0, total: 1, failed: [{ error: "Mudou." }] }, "Consumo", true)).not.toContain("Pendentes");
   });
 });
 
@@ -87,6 +87,7 @@ describe("filtros", () => {
   });
   it("consulta das entradas do sistema manda a referência inteira ou nada", () => {
     expect(candidatesQuery({ accountId: "a", page: 1, search: "", reference: null })).toBe("view=candidates&accountId=a&page=1&scope=open");
+    expect(candidatesQuery({ accountId: "a", page: 1, search: "", reference: null, scope: "matched", month: "2026-08" })).toBe("view=candidates&accountId=a&page=1&scope=matched&month=2026-08");
     expect(candidatesQuery({ accountId: "a", page: 1, search: "REC", reference: { amountCents: 15_000, postedOn: "2026-08-10" } }))
       .toBe("view=candidates&accountId=a&page=1&scope=open&amountCents=15000&postedOn=2026-08-10&search=REC");
     expect(candidatesQuery({ accountId: "a", page: 1, search: "", reference: { amountCents: 0, postedOn: "2026-08-10" } })).not.toContain("postedOn");

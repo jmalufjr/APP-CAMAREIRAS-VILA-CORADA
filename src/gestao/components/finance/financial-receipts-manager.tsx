@@ -25,7 +25,7 @@ export type ReceiptStatementInfo = {
   /** Conta em que a entrada foi lançada: o link "Conciliar no extrato" abre a Conciliação já nela. */
   accountId?: string | null;
 };
-const BANK_SHORT_LABELS: Record<ReceiptBankState, string> = { with: "Com extrato", without: "Sem extrato", cash: "Dinheiro" };
+const BANK_SHORT_LABELS: Record<ReceiptBankState, string> = { with: "Conciliada", without: "Pendente", cash: "Dinheiro" };
 export function FinancialReceiptsManager({ receipts, accounts = [], available = true, reservationReference, collectionMode, totalReceivableCents = null, directPendingCents = 0, statementView = false, statementInfo }: {
   receipts: readonly FinancialReceipt[]; available?: boolean; reservationReference?: string;
   accounts?: readonly FinancialAccountChoice[];

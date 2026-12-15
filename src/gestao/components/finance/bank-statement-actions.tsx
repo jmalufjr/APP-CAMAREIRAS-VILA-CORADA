@@ -74,7 +74,7 @@ export function ClassifyDialog({ direction, entries, categories, categoriesFaile
     <form className={styles.dialogForm} onSubmit={submit} noValidate>
       <p className={styles.dialogLead}><b>{noun}</b> · {money(Math.abs(total))}
         {single ? <span>{shortDate(single.postedOn)} · {single.payerName ?? single.description}</span> : null}</p>
-      {direction === "credit" ? <p className={styles.helper}>Use quando o dinheiro que entrou não é recebimento de hóspede (rendimento, devolução, transferência entre contas). Se é de hóspede e falta a entrada no sistema, a classificação só anota o que é: o movimento continua em A conciliar.</p> : null}
+      {direction === "credit" ? <p className={styles.helper}>Use quando o dinheiro que entrou não é recebimento de hóspede (rendimento, devolução, transferência entre contas). Se é de hóspede e falta a entrada no sistema, a classificação só anota o que é: o movimento continua em Pendentes.</p> : null}
       <fieldset disabled={busy}>
         <label htmlFor={`${id}-category`}>Categoria</label>
         {categories.length ? <select id={`${id}-category`} autoFocus required value={draft.categoryCode}
@@ -82,7 +82,7 @@ export function ClassifyDialog({ direction, entries, categories, categoriesFaile
           <option value="">Escolha…</option>
           {direction === "debit" ? categories.map(option) : <>
             <optgroup label="Não precisa conciliar (sai da lista)">{categories.filter(category => !isPendingCategory(category.code)).map(option)}</optgroup>
-            <optgroup label="Continua em A conciliar">{categories.filter(category => isPendingCategory(category.code)).map(option)}</optgroup></>}
+            <optgroup label="Continua em Pendentes">{categories.filter(category => isPendingCategory(category.code)).map(option)}</optgroup></>}
         </select> : categoriesLoading && !categoriesFailed ? <p className={styles.helper} role="status">Carregando categorias…</p>
           : <p className={styles.inlineError} role="alert">{categoriesFailed ? "Não foi possível carregar as categorias. Feche e tente de novo." : "Nenhuma categoria cadastrada para este tipo de movimento."}</p>}
         <label htmlFor={`${id}-reservation`}>Reserva <small>opcional</small></label>

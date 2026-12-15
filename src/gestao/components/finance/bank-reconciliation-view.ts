@@ -5,7 +5,7 @@
 import {
   BANK_DIRECTIONS, CLASSIFY_MAX_ENTRIES, MATCH_MAX_ENTRIES, MATCH_MAX_RECEIPTS, RESERVATION_REFERENCE_PATTERN, CATEGORY_NOTE_MAX,
   canSelectMore, isPendingCategory, matchDifference, situationFiltersFor,
-  type BankDirection, type BankSituation, type BankSituationFilter, type MatchDifference, type ReceiptBankState,
+  type BankDirection, type BankSituation, type BankSituationFilter, type MatchDifference, type ReceiptBankState, type ReceiptScope,
 } from "@/gestao/lib/finance/bank-entry-situation";
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -57,6 +57,11 @@ export function debitProgress(debits: { open: Line; classified: Line; total: Lin
     segments: [{ key: "classified", percent: width(debits.classified.count, debits.total.count) }],
   };
 }
+/** Entradas do sistema: resolvido = já ligadas ao banco. As recebidas em dinheiro ficam de fora da conta. */
+export function receiptProgress(totals: { open: Line; matched: Line }): ProgressBar {
+  const total = { count: totals.open.count + totals.matched.count, cents: totals.open.cents + totals.matched.cents };
+  return creditProgress({ open: totals.open, matched: totals.matched, classified: { count: 0, cents: 0 }, total });
+}
 export function progressHeadline(bar: ProgressBar, noun: { one: string; many: string }): string {
   if (bar.percentByCount === null) return `Nenhuma ${noun.one} no extrato`;
   if (bar.resolvedCount === bar.totalCount) return "Tudo resolvido";
@@ -83,9 +88,10 @@ export function entriesQuery(input: { accountId: string; page: number; month: st
   if (search) params.set("search", search);
   return params.toString();
 }
-export function candidatesQuery(input: { accountId: string; page: number; search: string;
+export function candidatesQuery(input: { accountId: string; page: number; search: string; scope?: ReceiptScope; month?: string;
   reference: { amountCents: number; postedOn: string } | null }): string {
-  const params = new URLSearchParams({ view: "candidates", accountId: input.accountId, page: String(input.page), scope: "open" });
+  const params = new URLSearchParams({ view: "candidates", accountId: input.accountId, page: String(input.page), scope: input.scope ?? "open" });
+  if (input.month) params.set("month", input.month);
   if (input.reference && input.reference.amountCents > 0) {
     params.set("amountCents", String(input.reference.amountCents)); params.set("postedOn", input.reference.postedOn);
   }
@@ -260,7 +266,7 @@ export function classifyBody(accountId: string, entryIds: readonly string[], dra
 /** Aviso depois de classificar: quantos passaram, se ainda falta conciliar (pending) e, se algum foi recusado, por quê. */
 export function classifyNotice(result: { done: number; total: number; failed: { error: string }[] }, label: string, pending = false): string {
   const done = `${plural(result.done, "movimento classificado", "movimentos classificados")} como “${label}”.${pending && result.done > 0
-    ? result.done === 1 ? " Continua em A conciliar até ser ligado a uma entrada do sistema." : " Continuam em A conciliar até serem ligados a uma entrada do sistema." : ""}`;
+    ? result.done === 1 ? " Continua em Pendentes até ser ligado a uma entrada do sistema." : " Continuam em Pendentes até serem ligados a uma entrada do sistema." : ""}`;
   if (!result.failed.length) return done;
   return `${done} ${plural(result.failed.length, "ficou de fora", "ficaram de fora")}: ${result.failed[0].error}`;
 }
