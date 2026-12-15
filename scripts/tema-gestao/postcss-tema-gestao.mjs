@@ -130,6 +130,7 @@ const FAIXAS = {
   "reservation-map.module.css": /\.(hero|kicker|unitHeading)\b/,
   "reception.module.css": /\.(dayboard|dayboardTop|metrics|occupancy|occupancyTrack)\b/, // painel do dia da Recepção
   "financial-accounts.module.css": /\.balance\b/, // cartão de saldo de Financeiro › Contas
+  "gestao-scoped.css": /\.(reservationSourceCard|reservationMetricFeatured)\b/, // destaques da lista de Reservas
 };
 const PAPEL_DA_FAIXA = { bg: "fb", fg: "ff", bd: "fd" };
 
@@ -169,7 +170,7 @@ export function temaDeclaracao(prop, valor, faixa = false) {
     return `var(--gt-${papel}-${chaveDaCor(cor)},${literal})`;
   });
   // fundo de faixa pintado com a variável do vinho: --gt-faixa só existe nos temas escuros
-  const VINHO_DA_FAIXA = /var\(--(?:map-)?wine\)/g;
+  const VINHO_DA_FAIXA = /var\(--(?:map-wine|wine|reservation-plum)\)/g;
   if (papel === "fb" && VINHO_DA_FAIXA.test(novo)) return novo.replace(VINHO_DA_FAIXA, (v) => `var(--gt-faixa,${v})`);
   return mudou ? novo : null;
 }
