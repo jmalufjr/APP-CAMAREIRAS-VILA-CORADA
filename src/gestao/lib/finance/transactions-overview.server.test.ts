@@ -17,7 +17,7 @@ vi.mock("@supabase/supabase-js", () => ({ createClient: () => ({
   },
 }) }));
 
-import { listReceiptIdsByFilter, listReceiptOverview, listStatementMovements, transactionsSummary } from "./transactions-overview.server";
+import { listReceiptIdsByFilter, getStatementMovement, listReceiptOverview, listStatementMovements, transactionsSummary } from "./transactions-overview.server";
 
 const queue = (table: string, ...results: { data?: unknown; error?: unknown; count?: number }[]) => { mock.results[table] = [...(mock.results[table] ?? []), ...results]; };
 const stepsOf = (table: string) => mock.calls.find(call => call.table === table)?.steps ?? [];
@@ -110,6 +110,27 @@ describe("listStatementMovements", () => {
     const steps = stepsOf("bank_statement_entries");
     expect(steps).toContainEqual(["is", "category_code", null]);
     expect(steps.some(step => step[0] === "eq" && step[1] === "category_code")).toBe(false);
+  });
+});
+
+describe("getStatementMovement", () => {
+  it("lê um movimento da propriedade pelo id; inexistente devolve null", async () => {
+    queue("bank_statement_entries", { data: { id: "e1", account_id: "bank", posted_on: "2026-08-04", amount_cents: -4000, description: "Boleto · CELPE", document_number: "77",
+      bank_type: null, matched_at: null, category_code: null, category_note: null, reservation_reference: null, difference_cents: 0 } });
+    queue("financial_accounts", accounts);
+    expect(await getStatementMovement("e1")).toMatchObject({ id: "e1", accountName: "Banco do Brasil", amountCents: -4000, situation: "open" });
+    expect(stepsOf("bank_statement_entries")).toEqual(expect.arrayContaining([["eq", "property_id", "property"], ["eq", "id", "e1"]]));
+    queue("properties", { data: { id: "property" } }); queue("bank_statement_entries", { data: null });
+    expect(await getStatementMovement("nao-existe")).toBeNull();
+  });
+  it("conciliado traz a entrada do sistema a que está ligado", async () => {
+    queue("bank_statement_entries", { data: { id: "e2", account_id: "bank", posted_on: "2026-08-04", amount_cents: 4000, description: "Pix", document_number: null,
+      bank_type: null, matched_at: "2026-08-05T10:00:00Z", category_code: null, category_note: null, reservation_reference: null, difference_cents: 0 } });
+    queue("financial_accounts", accounts);
+    queue("bank_statement_matches", { data: [{ receipt_id: "r1" }] });
+    queue("financial_receipts", { data: [{ id: "r1", receipt_code: "REC-1", amount_cents: 4000 }] });
+    expect(await getStatementMovement("e2")).toMatchObject({ situation: "matched", receipts: [{ id: "r1", code: "REC-1", amountCents: 4000 }] });
+    expect(stepsOf("bank_statement_matches")).toEqual(expect.arrayContaining([["eq", "entry_id", "e2"], ["is", "revoked_at", null]]));
   });
 });
 

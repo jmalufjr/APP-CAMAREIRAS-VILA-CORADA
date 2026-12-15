@@ -26,7 +26,9 @@ export type ReceiptStatementInfo = {
   accountId?: string | null;
 };
 const BANK_SHORT_LABELS: Record<ReceiptBankState, string> = { with: "Conciliada", without: "Pendente", cash: "Dinheiro" };
-export function FinancialReceiptsManager({ receipts, accounts = [], available = true, reservationReference, collectionMode, totalReceivableCents = null, directPendingCents = 0, statementView = false, statementInfo }: {
+export function FinancialReceiptsManager({ receipts, accounts = [], available = true, reservationReference, collectionMode, totalReceivableCents = null, directPendingCents = 0, statementView = false, statementInfo, openReceiptId = null }: {
+  /** Entrada que já chega com os detalhes abertos (tela de uma entrada só). */
+  openReceiptId?: string | null;
   receipts: readonly FinancialReceipt[]; available?: boolean; reservationReference?: string;
   accounts?: readonly FinancialAccountChoice[];
   collectionMode?: "direct" | "ota" | "unknown"; totalReceivableCents?: number | null; directPendingCents?: number; statementView?: boolean;
@@ -45,7 +47,7 @@ export function FinancialReceiptsManager({ receipts, accounts = [], available = 
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [statusOverrides, setStatusOverrides] = useState<Record<string, { status: FinancialReceipt["status"]; previousUpdatedAt: string }>>({});
   const [toggleErrors, setToggleErrors] = useState<Record<string, string>>({});
-  const [expandedReceiptId, setExpandedReceiptId] = useState<string | null>(null);
+  const [expandedReceiptId, setExpandedReceiptId] = useState<string | null>(openReceiptId);
   const [statementSearch, setStatementSearch] = useState("");
   const close = () => { if (!pending) { setMode(null); setSelected(null); setError(null); } };
   function open(mode: Exclude<Mode, null>, receipt: FinancialReceipt | null = null) {

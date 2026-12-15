@@ -69,6 +69,18 @@ describe("linhas da conciliação", () => {
     expect(blocked).toContain('aria-describedby="system-rule"');
     expect(blocked).toContain("só uma entrada do sistema");
   });
+  it("toda transação abre em outra aba, com a reserva junto", () => {
+    const bank = renderToStaticMarkup(<ul><BankEntryRow entry={entry({ id: "e9", reservationReference: "AB12C" })} pick={entryPickState("credit", entry({ id: "e9" }), [], 0)}
+      selectable readOnly busy={false} onToggle={noop} onUndo={noop} onReclassify={noop} onUnclassify={noop}/></ul>);
+    for (const text of ["entryId=e9", "Abrir transação", "/reservas/AB12C", 'target="_blank"']) expect(bank).toContain(text);
+    const free = renderToStaticMarkup(<ul><BankEntryRow entry={entry({ id: "e8", reservationReference: "AB12C, AB13D/Suite 3" })} pick={entryPickState("credit", entry({ id: "e8" }), [], 0)}
+      selectable readOnly busy={false} onToggle={noop} onUndo={noop} onReclassify={noop} onUnclassify={noop}/></ul>);
+    expect([...free.matchAll(/reservas\/([^"]+)"/g)].map(match => match[1])).toEqual(["AB12C", "AB13D"]);
+    const system = renderToStaticMarkup(<ul><ReceiptRow candidate={candidate({ id: "r9" })} pick={receiptPickState(candidate({ id: "r9" }), 0, [])} readOnly={false} busy={false} onToggle={noop}/></ul>);
+    for (const text of ["receiptId=r9", "Abrir transação", "/reservas/AB12C", 'target="_blank"']) expect(system).toContain(text);
+    // O link fica fora do rótulo da caixa: abrir não marca a linha.
+    expect(system.slice(0, system.indexOf("</label>"))).not.toContain("<a ");
+  });
   it("estados da lista e paginação", () => {
     expect(renderToStaticMarkup(<ListStatus loading failed={false} empty loadingText="Carregando o extrato…" emptyContent="vazio" onRetry={noop}/>)).toContain('role="status"');
     expect(renderToStaticMarkup(<ListStatus loading={false} failed empty loadingText="x" emptyContent="vazio" onRetry={noop}/>)).toContain("Tentar de novo");

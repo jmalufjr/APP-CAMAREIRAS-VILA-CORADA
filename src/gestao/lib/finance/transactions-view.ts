@@ -42,6 +42,8 @@ export type TransactionsQuery = {
   search: string;
   /** Uma única entrada (depois de registrar, ou vinda de outro lugar). Os outros filtros deixam de valer. */
   receiptId: string | null; registered: boolean;
+  /** Um único movimento do extrato (vindo da Conciliação). Os outros filtros deixam de valer. */
+  entryId: string | null;
   page: number; statementPage: number; outPage: number;
 };
 export type RawSearch = Record<string, string | string[] | undefined>;
@@ -56,8 +58,9 @@ const pageNumber = (value: string) => { const page = Number(value); return Numbe
 export function parseTransactionsQuery(raw: RawSearch, categories: readonly { code: string; direction: BankDirection }[]): TransactionsQuery {
   const receiptId = UUID.test(one(raw.receiptId)) ? one(raw.receiptId) : null;
   const base: TransactionsQuery = { view: "all", month: null, dateFrom: null, dateTo: null, situation: null, category: null, method: null,
-    status: null, search: "", receiptId, registered: false, page: 1, statementPage: 1, outPage: 1 };
+    status: null, search: "", receiptId, registered: false, entryId: null, page: 1, statementPage: 1, outPage: 1 };
   if (receiptId) return { ...base, view: "in", registered: one(raw.registered) === "1" };
+  if (UUID.test(one(raw.entryId))) return { ...base, entryId: one(raw.entryId) };
 
   const monthRange = monthDateRange(one(raw.month));
   let dateFrom = monthRange ? monthRange.from : isCalendarDate(one(raw.dateFrom)) ? one(raw.dateFrom) : null;
@@ -98,6 +101,7 @@ export function parseTransactionsQuery(raw: RawSearch, categories: readonly { co
 
 /** O que a combinação de filtros mostra. */
 export function transactionsSections(query: TransactionsQuery) {
+  if (query.entryId) return { receipts: false, statementOnly: false, out: false, receiptsNeedScan: false };
   const inSide = query.view !== "out", outSide = query.view !== "in";
   const systemOnly = Boolean(query.receiptId || query.method || query.status
     || (query.situation && query.situation !== "statement_only" && !isGroupSituation(query.situation)));
@@ -134,6 +138,7 @@ export function transactionsHref(query: TransactionsQuery, change: Partial<Trans
     if (next.registered) params.set("registered", "1");
     return `/financeiro/transacoes?${params}`;
   }
+  if (next.entryId) return `/financeiro/transacoes?entryId=${next.entryId}`;
   if (next.view !== "all") params.set("view", next.view);
   if (next.month) params.set("month", next.month);
   else {
@@ -179,7 +184,7 @@ export function situationTotals(view: TransactionsView, summary: {
 /** Trocar de lado: tira os filtros que só valem para o outro lado. */
 export function viewChange(query: TransactionsQuery, view: TransactionsView): Partial<TransactionsQuery> {
   const keepSituation = query.situation && (isGroupSituation(query.situation) || (view === "in" ? isInSituation(query.situation) : view === "out" ? isOutSituation(query.situation) : false));
-  return { view, receiptId: null, registered: false, situation: keepSituation ? query.situation : null, category: null,
+  return { view, receiptId: null, entryId: null, registered: false, situation: keepSituation ? query.situation : null, category: null,
     method: view === "in" ? query.method : null, status: view === "in" ? query.status : null };
 }
 

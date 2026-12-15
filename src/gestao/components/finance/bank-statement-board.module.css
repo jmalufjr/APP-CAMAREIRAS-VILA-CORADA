@@ -129,11 +129,15 @@ label.rowMain[data-blocked=true]>:not(input){opacity:.55}
 .amount{font-size:.86rem;line-height:1.3;font-variant-numeric:tabular-nums;white-space:nowrap}
 .amount[data-sign=credit]{color:#286045}
 .amount[data-sign=debit]{color:#88444b}
-.rowFoot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.3rem .8rem;padding:0 1.1rem .65rem 7.6rem;color:var(--muted);font-size:.72rem}
+.rowFoot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.3rem .8rem;margin-top:-.55rem;padding:0 1.1rem .25rem 8.25rem;color:var(--muted);font-size:.72rem}
 .rowFoot[data-align=end]{justify-content:flex-start}
+.rowFoot>span{flex:1 1 12rem}
 .rowFoot a{color:var(--plum);font-weight:750}
 .rowFoot em{color:#815b20;font-style:normal;font-weight:750}
-.rowAction{min-height:2.75rem;padding:.3rem .2rem;border:0;background:transparent;color:var(--plum);font:inherit;font-size:.74rem;font-weight:800;text-decoration:underline;cursor:pointer}
+.rowFoot a.openLink{display:inline-flex;align-items:center;gap:.2rem;min-height:2.75rem;font-size:.74rem;font-weight:800}
+.openLink svg{width:.8rem;height:.8rem;flex:none}
+.openLink:focus-visible{outline:3px solid #b99655;outline-offset:2px}
+.rowAction{min-height:2.75rem;padding:.3rem 0;border:0;background:transparent;color:var(--plum);font:inherit;font-size:.74rem;font-weight:800;text-decoration:underline;cursor:pointer}
 .rowAction:disabled{opacity:.48;cursor:not-allowed}
 .empty{margin:.9rem;padding:1rem;border:1px dashed #d9c9bf;border-radius:.6rem;background:#faf6f1;color:var(--muted);font-size:.8rem;line-height:1.5}
 .empty a{color:var(--plum);font-weight:750}
@@ -211,7 +215,7 @@ label.rowMain[data-blocked=true]>:not(input){opacity:.55}
   .rowDate{grid-column:2;grid-row:1}
   .amount{grid-column:3;grid-row:1}
   .rowBody{grid-column:2/-1}
-  .rowFoot{padding:0 .85rem .6rem 2.7rem}
+  .rowFoot{padding:0 .85rem .25rem 2.7rem}
   .paneFilters{padding:.75rem .85rem}
   .statusTabs{grid-template-columns:repeat(2,minmax(0,1fr))}
   .dock{bottom:.35rem}

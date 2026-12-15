@@ -12,7 +12,7 @@ import { listFinancialReceipts } from "@/gestao/lib/finance/financial-receipts.s
 import { listFinancialAccountChoices } from "@/gestao/lib/finance/financial-accounts.server";
 import { listBankCategories } from "@/gestao/lib/finance/bank-statements.server";
 import { recentMonths, type BreakdownLine } from "@/gestao/lib/finance/transaction-classification";
-import { listReceiptIdsByFilter, listReceiptOverview, listStatementMovements, transactionsSummary } from "@/gestao/lib/finance/transactions-overview.server";
+import { listReceiptIdsByFilter, getStatementMovement, listReceiptOverview, listStatementMovements, transactionsSummary } from "@/gestao/lib/finance/transactions-overview.server";
 import {
   DONE_LABELS, IN_SITUATION_LABELS, OUT_SITUATION_LABELS, TRANSACTIONS_VIEWS, TRANSACTIONS_VIEW_LABELS, UNCLASSIFIED_CATEGORY, activeFilterCount, clampPage,
   parseTransactionsQuery, situationTotals, transactionsHref, transactionsSections, viewChange, type RawSearch, type TransactionsQuery,
@@ -42,6 +42,8 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
     const readOnly = getBoundSessionIdentity(cookieStore.getAll())?.readOnly === true;
     const query = parseTransactionsQuery(raw, categories ?? []);
     const sections = transactionsSections(query);
+    // Uma transação só (link da Conciliação ou entrada recém-registrada): sem resumo, período nem filtros.
+    const focused = Boolean(query.receiptId || query.entryId);
     const period = { dateFrom: query.dateFrom, dateTo: query.dateTo };
     const href = (change: Partial<TransactionsQuery> = {}) => gestaoPath(transactionsHref(query, change));
     // A Conciliação abre no mesmo mês que está sendo visto aqui.
@@ -66,13 +68,14 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
         return store.state === "connected" ? { ...store, count: ids.length, page, pageSize: RECEIPT_PAGE } : store;
       } catch { return { state: "unavailable" as const }; }
     }
-    const [summary, receiptStore, statementOnly, out] = await Promise.all([
-      query.receiptId ? null : transactionsSummary(period).catch(() => null),
+    const [summary, receiptStore, statementOnly, out, focusedEntry] = await Promise.all([
+      focused ? null : transactionsSummary(period).catch(() => null),
       readReceipts(),
       sections.statementOnly ? listStatementMovements({ ...period, kind: "statement_only", situation: movementSituation, category: query.category, search: query.search,
         page: query.statementPage, pageSize: STATEMENT_ONLY_PAGE }).catch(() => null) : null,
       sections.out ? listStatementMovements({ ...period, kind: "out", situation: movementSituation,
         category: query.category, search: query.search, page: query.outPage, pageSize: OUT_PAGE }).catch(() => null) : null,
+      query.entryId ? getStatementMovement(query.entryId).catch(() => undefined) : null,
     ]);
     const receipts = receiptStore?.state === "connected" ? receiptStore.receipts : [];
     // Hóspede, reserva, tipo e situação no extrato de cada entrada da página. Se a leitura falhar, a lista aparece sem isso.
@@ -110,22 +113,22 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
 
       <div className={styles.controls}>
         <nav className={styles.viewTabs} aria-label="O que mostrar">{TRANSACTIONS_VIEWS.map(view =>
-          <Link key={view} href={href(viewChange(query, view))} aria-current={query.view === view && !query.receiptId ? "page" : undefined}>{TRANSACTIONS_VIEW_LABELS[view]}</Link>)}</nav>
-        {query.receiptId ? null : <nav className={styles.months} aria-label="Período"><span>Período</span>
+          <Link key={view} href={href(viewChange(query, view))} aria-current={query.view === view && !focused ? "page" : undefined}>{TRANSACTIONS_VIEW_LABELS[view]}</Link>)}</nav>
+        {focused ? null : <nav className={styles.months} aria-label="Período"><span>Período</span>
           <Link href={href({ month: null, dateFrom: null, dateTo: null })} aria-current={!query.dateFrom && !query.dateTo ? "true" : undefined}>Tudo</Link>
           {months.map(month => <Link key={month} href={href({ month, dateFrom: null, dateTo: null })} aria-current={query.month === month ? "true" : undefined}>{monthChip(month)}</Link>)}
         </nav>}
       </div>
 
-      {query.receiptId ? null : <nav className={styles.situations} aria-label="Pendente ou conciliado">
+      {focused ? null : <nav className={styles.situations} aria-label="Pendente ou conciliado">
         {([[null, "Todas", share?.all], ["pending", "Pendentes", share?.pending], ["done", DONE_LABELS[query.view], share?.done]] as const).map(([value, label, lines]) =>
           <Link key={label} href={href({ situation: value, category: null })} data-tone={value ?? "all"}
             aria-current={(value === null ? !query.situation : query.situation === value || query.situation === (value === "pending" ? "open" : "classified")) ? "true" : undefined}>
             <strong>{label}</strong>{lines ? lines.map(line => <span key={line.label}><i>{line.label}</i><b>{line.count}</b><small>{money(line.cents)}</small></span>) : <small>Indisponível</small>}</Link>)}
       </nav>}
-      {!query.receiptId && (query.search || query.method || query.status || query.category) ? <p className={styles.summaryTitle}>Estes números são do período todo; a busca e os outros filtros mudam só as listas.</p> : null}
+      {!focused && (query.search || query.method || query.status || query.category) ? <p className={styles.summaryTitle}>Estes números são do período todo; a busca e os outros filtros mudam só as listas.</p> : null}
 
-      {query.receiptId ? null : <>
+      {focused ? null : <>
         <p className={styles.summaryTitle}>Resumo de <b>{periodText(query)}</b>{filterCount ? " · os filtros abaixo mudam só as listas" : ""}</p>
         <section className={styles.summary} aria-label="Resumo do período">
           <article data-tone="in"><span>Entradas</span><strong>{summary ? money(summary.in.cents) : "Indisponível"}</strong>
@@ -188,9 +191,19 @@ export default async function FinancialReceiptsPage({ searchParams }: { searchPa
         <Link href={gestaoPath("/financeiro/transacoes")}>Ver todas as transações</Link>
       </p> : null}
 
+      {query.entryId ? <p className={styles.focusedReceipt}>Mostrando só um movimento do extrato do banco.
+        <Link href={gestaoPath("/financeiro/transacoes")}>Ver todas as transações</Link>
+      </p> : null}
+
       <div className={styles.lists}>
+        {query.entryId ? focusedEntry ? <StatementMovementList direction={focusedEntry.amountCents < 0 ? "out" : "in"} eyebrow="Extrato do banco"
+          title={focusedEntry.amountCents < 0 ? "Saída do banco" : "Entrada do banco"}
+          description={focusedEntry.situation === "matched" ? "Já está ligada a uma entrada do sistema." : focusedEntry.amountCents < 0 ? "Veio do extrato do banco. A categoria é dada na conciliação."
+            : focusedEntry.situation === "open" ? "Veio do extrato do banco e ainda não está ligada a uma entrada do sistema." : "Veio do extrato do banco e não precisa de entrada do sistema."}
+          movements={[focusedEntry]} count={1} pagerLabel="Paginação do movimento" pager={{ page: 1, pages: 1, previousHref: null, nextHref: null }} emptyText=""/>
+          : <div className="financialEmpty" role="status">{focusedEntry === null ? "Este movimento do extrato não foi encontrado." : "O extrato está indisponível. Atualize a página para tentar novamente."}</div> : null}
         {sections.receipts ? <>
-          {receiptStore?.state === "connected" ? <FinancialReceiptsManager receipts={receipts} accounts={accountStore.accounts} available={accountStore.state === "connected" && !readOnly} statementView statementInfo={statementInfo}/> : null}
+          {receiptStore?.state === "connected" ? <FinancialReceiptsManager receipts={receipts} accounts={accountStore.accounts} available={accountStore.state === "connected" && !readOnly} statementView statementInfo={statementInfo} openReceiptId={query.receiptId}/> : null}
           {receiptStore?.state !== "connected" ? <div className="financialEmpty" role="status">As entradas estão indisponíveis. Atualize a página para tentar novamente.</div>
             : !receipts.length ? <div className="financialEmpty">{query.situation === "without" ? "Nenhuma entrada do sistema pendente neste período."
               : query.situation || query.search || query.method || query.status ? "Nenhuma entrada com estes filtros neste período." : "Nenhuma entrada neste período."}</div> : null}

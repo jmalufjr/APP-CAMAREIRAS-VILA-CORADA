@@ -123,6 +123,25 @@ export async function transactionsSummary(period: TransactionPeriod = {}): Promi
 }
 
 export type StatementMovementKind = "out" | "statement_only";
+/** Um movimento do extrato pelo id, em qualquer situação. null = não existe nesta propriedade. */
+export async function getStatementMovement(entryId: string): Promise<StatementMovement | null> {
+  const { db, property } = await bankScope();
+  const { data, error } = await db.from("bank_statement_entries").select(BANK_ENTRY_COLUMNS).eq("property_id", property).eq("id", entryId).maybeSingle();
+  if (error) throw bankReadError(error);
+  if (!data) return null;
+  const [labels, accounts] = await Promise.all([bankCategoryLabels(db), accountKinds(db, property)]);
+  const row = data as unknown as BankEntryRow;
+  let receipts: BankEntry["receipts"] = [];
+  if (row.matched_at) {
+    const matches = await db.from("bank_statement_matches").select("receipt_id").eq("property_id", property).eq("entry_id", row.id).is("revoked_at", null).limit(100);
+    if (matches.error) throw bankReadError(matches.error);
+    const linked = await db.from("financial_receipts").select("id,receipt_code,amount_cents").eq("property_id", property)
+      .in("id", (matches.data ?? []).map(match => match.receipt_id)).order("receipt_code");
+    if (linked.error) throw bankReadError(linked.error);
+    receipts = (linked.data ?? []).map(receipt => ({ id: receipt.id, code: receipt.receipt_code, amountCents: Number(receipt.amount_cents) }));
+  }
+  return { ...mapBankEntry(row, labels), receipts, accountId: row.account_id, accountName: accounts.get(row.account_id)?.name ?? "Conta bancária" };
+}
 export type StatementMovement = BankEntry & { accountId: string; accountName: string };
 /**
  * Movimentos do extrato para a tela de Transações, em todas as contas bancárias (ou em uma só):

@@ -3,13 +3,23 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { BankEntry, ReceiptCandidate } from "@/gestao/lib/finance/bank-statements.server";
-import { RECEIPT_BANK_LABELS, bankDirection, situationLabel } from "@/gestao/lib/finance/bank-entry-situation";
+import { RECEIPT_BANK_LABELS, bankDirection, reservationCodes, situationLabel } from "@/gestao/lib/finance/bank-entry-situation";
 import { financialReceiptMethods } from "@/gestao/lib/finance/financial-receipts";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import { money, plural, shortDate, signedMoney, type PickState } from "./bank-reconciliation-view";
 import styles from "./bank-statement-board.module.css";
 
 export const PAGE_SIZE = 50;
+
+/** Abre em outra aba: o que está marcado, a busca e a página da Conciliação continuam como estavam. */
+function OpenLink({ href, label, children }: { href: string; label: string; children: ReactNode }) {
+  return <Link className={styles.openLink} href={gestaoPath(href)} target="_blank" rel="noopener" prefetch={false} aria-label={`${label} (abre em outra aba)`}>
+    {children}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true"><path d="M9 5h10v10M19 5 6 18"/></svg></Link>;
+}
+const receiptHref = (id: string) => `/financeiro/transacoes?receiptId=${encodeURIComponent(id)}`;
+const entryHref = (id: string) => `/financeiro/transacoes?entryId=${encodeURIComponent(id)}`;
+const ReservationLink = ({ reference }: { reference: string }) =>
+  <OpenLink href={`/reservas/${encodeURIComponent(reference)}`} label={`Reserva ${reference}, abrir`}>Reserva {reference}</OpenLink>;
 
 /** Carregando, erro ou vazio de uma lista. Devolve null quando há linhas para mostrar. */
 export function ListStatus({ loading, failed, empty, loadingText, emptyContent, onRetry }: {
@@ -62,15 +72,20 @@ export function BankEntryRow({ entry, pick, selectable, readOnly, busy, describe
       {body}
     </label> : <div className={styles.rowMain} data-static="true"><span className={styles.rowMark} data-done={matched} aria-hidden="true">{matched ? "✓" : ""}</span>{body}</div>}
     {matched ? <div className={styles.rowFoot}>
-      <span>Ligada a {entry.receipts.length ? entry.receipts.map((receipt, index) => <span key={receipt.id}>{index ? ", " : ""}
-        <Link href={gestaoPath(`/financeiro/transacoes?receiptId=${receipt.id}`)} title={money(receipt.amountCents)}>{receipt.code}</Link></span>) : "entrada do sistema"}
+      <OpenLink href={entryHref(entry.id)} label={`Abrir transação ${title}, ${signedMoney(entry.amountCents)}`}>Abrir transação</OpenLink>
+      <span>Ligada a {entry.receipts.length ? entry.receipts.map((receipt, index) => <span key={receipt.id} title={money(receipt.amountCents)}>{index ? ", " : ""}
+        <OpenLink href={receiptHref(receipt.id)} label={`${receipt.code}, abrir transação`}>{receipt.code}</OpenLink></span>) : "entrada do sistema"}
         {entry.groupSize > 1 ? ` · junto com ${entry.groupSize === 2 ? "outra entrada do banco" : `outras ${entry.groupSize - 1} entradas do banco`}` : ""}
         {entry.differenceCents !== 0 ? <em> · diferença aceita de {signedMoney(entry.differenceCents)}</em> : null}</span>
       {!readOnly ? <button type="button" className={styles.rowAction} disabled={busy} onClick={onUndo}>Desfazer</button> : null}
     </div> : null}
-    {categorized && !readOnly ? <div className={styles.rowFoot} data-align="end">
-      <button type="button" className={styles.rowAction} disabled={busy} onClick={onReclassify}>Mudar</button>
-      <button type="button" className={styles.rowAction} disabled={busy} onClick={onUnclassify}>Tirar classificação</button>
+    {!matched ? <div className={styles.rowFoot} data-align="end">
+      <OpenLink href={entryHref(entry.id)} label={`Abrir transação ${title}, ${signedMoney(entry.amountCents)}`}>Abrir transação</OpenLink>
+      {reservationCodes(entry.reservationReference).map(code => <ReservationLink key={code} reference={code}/>)}
+      {categorized && !readOnly ? <>
+        <button type="button" className={styles.rowAction} disabled={busy} onClick={onReclassify}>Mudar</button>
+        <button type="button" className={styles.rowAction} disabled={busy} onClick={onUnclassify}>Tirar classificação</button>
+      </> : null}
     </div> : null}
   </li>;
 }
@@ -117,5 +132,9 @@ export function ReceiptRow({ candidate, pick, readOnly, busy, describedBy, onTog
           aria-describedby={!pick.allowed ? describedBy : undefined} title={pick.reason ?? undefined}/>
         {body}
       </label>}
+    <div className={styles.rowFoot} data-align="end">
+      <OpenLink href={receiptHref(candidate.id)} label={`Abrir transação ${candidate.code}`}>Abrir transação</OpenLink>
+      {candidate.reservations.slice(0, 2).map(item => <ReservationLink key={item.reference} reference={item.reference}/>)}
+    </div>
   </li>;
 }

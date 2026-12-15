@@ -72,6 +72,18 @@ describe("parseTransactionsQuery", () => {
   });
 });
 
+describe("um movimento do extrato", () => {
+  const id = "7633ac64-f61c-47ea-ac87-a9f92075906d";
+  it("mostra só ele, e trocar de lado volta para a lista", () => {
+    const query = parse({ entryId: id, view: "out", situation: "open" });
+    expect(query).toMatchObject({ entryId: id, receiptId: null, situation: null });
+    expect(transactionsSections(query)).toEqual({ receipts: false, statementOnly: false, out: false, receiptsNeedScan: false });
+    expect(transactionsHref(query)).toBe(`/financeiro/transacoes?entryId=${id}`);
+    expect(transactionsHref(query, viewChange(query, "out"))).toBe("/financeiro/transacoes?view=out");
+    expect(parse({ entryId: "abc" }).entryId).toBeNull();
+  });
+});
+
 describe("pendentes e conciliadas", () => {
   it("vale nos dois lados e continua ao trocar de lado", () => {
     expect(parse({ situation: "pending" })).toMatchObject({ view: "all", situation: "pending" });

@@ -1,5 +1,6 @@
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
+import { reservationCodes } from "@/gestao/lib/finance/bank-entry-situation";
 import type { StatementMovement } from "@/gestao/lib/finance/transactions-overview.server";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import { amountSearch, reconciliationHref } from "./bank-reconciliation-view";
@@ -26,7 +27,7 @@ export function StatementMovementList({ direction, eyebrow, title, description, 
     situation: movement.situation, month: movement.postedOn.slice(0, 7), search: amountSearch(movement.amountCents) }));
   const firstOpen = movements.find(movement => movement.situation === "open");
   const reconciliation = gestaoPath(reconciliationHref({ accountId: (firstOpen ?? movements[0])?.accountId, direction: bankDirection,
-    situation: firstOpen || !movements.length ? "open" : "classified" }));
+    situation: firstOpen ? "open" : movements[0]?.situation ?? "open" }));
   const days = new Map<string, StatementMovement[]>();
   for (const movement of movements) days.set(movement.postedOn, [...(days.get(movement.postedOn) ?? []), movement]);
   const hasOpen = Boolean(firstOpen);
@@ -39,14 +40,17 @@ export function StatementMovementList({ direction, eyebrow, title, description, 
         <h3>{longDate(day)}<span>{plural(items.length, "movimento", "movimentos")}</span></h3>
         <div className={styles.rows}>{items.map(movement => {
           const open = movement.situation === "open";
-          const detail = [movement.payerName ? movement.description : null, movement.reservationReference ? `Reserva ${movement.reservationReference}` : null,
-            movement.categoryNote].filter(Boolean).join(" · ");
+          const codes = reservationCodes(movement.reservationReference);
+          const matched = movement.situation === "matched";
+          const detail = [movement.payerName ? movement.description : null, movement.documentNumber ? `Doc. ${movement.documentNumber}` : null,
+            movement.reservationReference && !codes.length ? `Reserva ${movement.reservationReference}` : null, movement.categoryNote].filter(Boolean).join(" · ");
           return <article className={styles.row} data-direction={direction} key={movement.id}>
             <div className={`${styles.rowMain} ${styles.movementMain}`}>
               <span className={styles.glyph} aria-label={direction === "out" ? "Saída" : "Entrada"}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                 {direction === "out" ? <path d="M12 21V7m0 0-5 5m5-5 5 5M4 4h16"/> : <path d="M12 3v14m0 0-5-5m5 5 5-5M4 20h16"/>}</svg></span>
               <time dateTime={movement.postedOn}>{date(movement.postedOn)}</time>
-              <div className={styles.identity}><strong>{movement.payerName ?? movement.description}</strong><span>{detail || (direction === "out" ? "Saída do banco" : "Entrada do banco")}</span></div>
+              <div className={styles.identity}><strong>{movement.payerName ?? movement.description}</strong><span>{detail || (direction === "out" ? "Saída do banco" : "Entrada do banco")}{codes.map(code => <Fragment key={code}> · <Link href={gestaoPath(`/reservas/${encodeURIComponent(code)}`)}>Reserva {code}</Link></Fragment>)}
+                {movement.receipts.map(receipt => <Fragment key={receipt.id}> · <Link href={gestaoPath(`/financeiro/transacoes?receiptId=${encodeURIComponent(receipt.id)}`)}>Ligada a {receipt.code}</Link></Fragment>)}</span></div>
               <span className={styles.account}>{movement.accountName}<small>{movement.bankType ?? "Extrato do banco"}</small></span>
               <strong className={styles.amount}>{direction === "in" ? "+" : ""}{money(movement.amountCents)}</strong>
               <span className={styles.movementState}>
@@ -54,6 +58,7 @@ export function StatementMovementList({ direction, eyebrow, title, description, 
                   {movement.categoryLabel ? <span className={styles.tag} title={movement.categoryLabel}>{movement.categoryLabel}</span> : null}
                   <Link href={movementHref(movement)} aria-label={`Conciliar a entrada de ${money(movement.amountCents)}`}>Conciliar</Link></>
                   : open ? <><span className={styles.tag} data-tone="todo">Pendente</span><Link href={movementHref(movement)} aria-label={`Classificar a saída de ${money(Math.abs(movement.amountCents))} na conciliação`}>Classificar</Link></>
+                  : matched ? <><span className={styles.tag}>Conciliada</span><Link href={movementHref(movement)} aria-label={`Ver na conciliação a entrada de ${money(movement.amountCents)}`}>Ver na conciliação</Link></>
                   : <><span className={styles.tag} title={movement.categoryLabel ?? undefined}>{movement.categoryLabel ?? "Classificada"}</span>
                     {direction === "in" ? <span className={styles.tag} data-tone="statement">Só no extrato</span> : null}</>}
               </span>

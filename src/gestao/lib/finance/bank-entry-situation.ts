@@ -101,6 +101,13 @@ export const CLASSIFY_MAX_ENTRIES = 100;
 export const CATEGORY_CODE_PATTERN = /^[a-z][a-z0-9_]{1,39}$/;
 export const RESERVATION_REFERENCE_PATTERN = /^[A-Za-z0-9/ ,.-]{1,80}$/;
 export const CATEGORY_NOTE_MAX = 300;
+/**
+ * Códigos de reserva dentro do texto livre da classificação ("AB12C, AB13D" -> os dois; "Suite 3" -> nenhum).
+ * Código da Stays: 5 caracteres, com letra e número. Só eles viram link para a reserva.
+ */
+export function reservationCodes(text: string | null | undefined): string[] {
+  return [...new Set((text ?? "").split(/[^A-Za-z0-9]+/).filter(part => /^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9]{5}$/.test(part)))];
+}
 
 export type MatchShape = "ok" | "empty" | "many_to_many" | "too_many";
 /** N créditos ↔ 1 entrada, ou 1 crédito ↔ N entradas. Nunca vários dos dois lados. */
