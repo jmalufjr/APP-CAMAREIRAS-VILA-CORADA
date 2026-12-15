@@ -10,7 +10,8 @@ import { staysCollectionMode, type StayCharge } from "./receipt-distributions";
  *
  * - Tudo entra na conta "Conta Principal" (Banco do Brasil).
  * - Lote OTA aberto recebe baixa quando todos os itens têm repasse concluído na Stays e o líquido bate (seção 0 da
- *   simulação); a data é a do repasse (a última, quando há várias).
+ *   simulação) E existe no extrato do banco um crédito sem conciliação exatamente desse valor (decisão do dono,
+ *   15/12/2026: lote só vale conciliado). A baixa já sai conciliada, na data do crédito. Sem crédito, fica a receber.
  * - Crédito lançado à mão numa reserva ativa (pendente ou concluído) é pagamento recebido e vira entrada, com a data do
  *   pagamento ou, sem ela, a do vencimento. Reserva cancelada não recebe nada: vai para a lista de conferência.
  */
@@ -175,6 +176,44 @@ export function decideBatch(batch: BatchForSync, payments: ReadonlyMap<string, r
   if (!date) return { decision: "review", motivo: "Repasse sem data na Stays. Não foi dada baixa." };
   if (!Number.isSafeInteger(total) || total <= 0) return { decision: "review", motivo: "Valor do lote inválido. Não foi dada baixa." };
   return { decision: "receive", date, amountCents: total, items: paid.length, viaTotal: !allMatch };
+}
+
+/** Crédito do extrato ainda sem conciliação. */
+export type BankCredit = { id: string; postedOn: string; amountCents: number; category: string | null };
+/** O que o extrato importado tem: créditos livres e até que dia ele vai (null = nenhum extrato). */
+export type BankCredits = { credits: readonly BankCredit[]; until: string | null };
+/** Distância máxima entre a data do repasse na Stays e a do crédito (em 2026 o normal foi até 9 dias). */
+export const BANK_CREDIT_DAYS = 15;
+// Crédito que alguém já classificou como outra coisa (consumo, resgate, repasse antigo...) não serve de prova do lote.
+const BATCH_CREDIT_CATEGORIES: ReadonlySet<string> = new Set(["repasse_ota_pendente", "entrada_a_identificar"]);
+
+export type BatchReady = { batch: BatchForSync; date: string; amountCents: number };
+export type BatchProof = { decision: "receive"; credit: BankCredit } | { decision: "wait" | "review"; motivo: string };
+
+/**
+ * Prova no banco dos lotes que a Stays já dá como pagos, na mesma ordem da entrada. Só recebe com um único crédito do
+ * valor exato, perto da data do repasse e não disputado por outro lote; na dúvida, confere à mão. Expedia nunca sai
+ * sozinha: o repasse dela tem ISS e é conferido pelo dono.
+ */
+export function proveBatches(ready: readonly BatchReady[], bank: BankCredits): BatchProof[] {
+  const found = ready.map(entry => {
+    const same = bank.credits.filter(credit => credit.amountCents === entry.amountCents && (!credit.category || BATCH_CREDIT_CATEGORIES.has(credit.category)));
+    const from = addDays(entry.date, -BANK_CREDIT_DAYS), to = addDays(entry.date, BANK_CREDIT_DAYS);
+    return { same, near: same.filter(credit => credit.postedOn >= from && credit.postedOn <= to) };
+  });
+  const claims = new Map<string, number>();
+  for (const { near } of found) for (const credit of near) claims.set(credit.id, (claims.get(credit.id) ?? 0) + 1);
+  return ready.map((entry, index): BatchProof => {
+    const { same, near } = found[index]!;
+    const paid = `A Stays dá o repasse de ${money(entry.amountCents)} como concluído em ${entry.date}`;
+    const byHand = "Não foi dada baixa: confira o lote na página Lotes.";
+    if (entry.batch.channel === "expedia") return { decision: "review", motivo: `${paid}. Lote da Expedia não recebe baixa automática: confira o crédito no banco e o ISS.` };
+    if (near.length === 1 && claims.get(near[0]!.id) === 1) return { decision: "receive", credit: near[0]! };
+    if (near.length) return { decision: "review", motivo: `${paid}, mas há mais de uma combinação possível com os créditos do banco desse valor. ${byHand}` };
+    if (same.length) return { decision: "review", motivo: `${paid}, mas o crédito desse valor no banco é de ${same.map(credit => credit.postedOn).join(", ")}, longe dessa data. ${byHand}` };
+    if (!bank.until || bank.until < entry.date) return { decision: "wait", motivo: `${paid}; o extrato do banco importado ${bank.until ? `vai só até ${bank.until}` : "está vazio"}.` };
+    return { decision: "review", motivo: `${paid}, mas não há crédito desse valor no extrato do banco (importado até ${bank.until}). O lote continua a receber.` };
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -415,6 +454,7 @@ export function syncWriteError(message: string | undefined) {
   if (/IDEMPOTENCY_CONFLICT/.test(code)) return "Já existe um registro desta sincronização com outros dados. Nada foi alterado.";
   if (/BATCH_COMMISSION_PENDING/.test(code)) return "A comissão de algum item do lote não está confirmada.";
   if (/BATCH_CONFLICT|BATCH_NOT_OPEN/.test(code)) return "O lote mudou durante a sincronização. Tenta de novo na próxima.";
+  if (/BANK_ENTRY_UNAVAILABLE|BANK_MATCH_AMOUNT_MISMATCH|BANK_RECEIPT_UNAVAILABLE/.test(code)) return "O crédito do banco já foi conciliado ou não tem o valor exato do lote.";
   if (/BATCH_CHARGE_CHANGED/.test(code)) return "O valor de alguma reserva do lote mudou. Confira o lote.";
   if (/FINANCIAL_ACCOUNT_REQUIRED|FINANCIAL_ACCOUNT_METHOD_MISMATCH/.test(code)) return "A Conta Principal não aceitou o lançamento (conta inativa ou forma incompatível).";
   if (/OPENING_DATE_AFTER_MOVEMENT|ACCOUNT_CONFLICT/.test(code)) return "Não deu para mudar a data de abertura da Conta Principal.";

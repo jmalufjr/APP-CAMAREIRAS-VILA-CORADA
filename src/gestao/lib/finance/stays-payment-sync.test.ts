@@ -3,8 +3,8 @@ import type { StaysPayment } from "@/gestao/lib/integrations/stays/stays-contrac
 import { parseStaysReservations } from "@/gestao/lib/integrations/stays/stays-contract";
 import {
   CASH_DESCRIPTION, auditSyncedReceipts, batchReceiveKey, checkOtaItem, decideBatch, directCredits, isSyncSourceKey, money, paymentEffectiveDate,
-  paymentMethod, paymentRequestKey, paymentSourceKey, planDirectReservation, providerIndex, rotationDay, shouldReadPayments, simulatedStaysCharges, uuidV5,
-  type BatchForSync, type ExistingReceipt, type SyncedReceipt,
+  paymentMethod, paymentRequestKey, paymentSourceKey, planDirectReservation, proveBatches, providerIndex, rotationDay, shouldReadPayments, simulatedStaysCharges, uuidV5,
+  type BankCredit, type BatchForSync, type ExistingReceipt, type SyncedReceipt,
 } from "./stays-payment-sync";
 
 // Dados sintéticos. Nenhum valor, código ou nome aqui vem da Stays real.
@@ -117,6 +117,36 @@ describe("repasse OTA por reserva (seção 0 da simulação)", () => {
     expect(decideBatch(batch([{ reference: "QA01", netCents: 9_000, commissionConfirmed: false }]), new Map([["QA01", [gross("a", 9_000)]]])))
       .toMatchObject({ decision: "review" });
     expect(decideBatch(batch([]), new Map())).toEqual({ decision: "empty" });
+  });
+});
+
+describe("prova do lote no extrato do banco", () => {
+  const lot = (id: string, amountCents: number, channel = "booking", date = "2026-11-04") =>
+    ({ batch: { id, version: 1, title: id, channel, items: [] } satisfies BatchForSync, date, amountCents });
+  const credit = (id: string, amountCents: number, postedOn = "2026-11-03", category: string | null = null): BankCredit => ({ id, amountCents, postedOn, category });
+  const bank = (credits: BankCredit[], until: string | null = "2026-12-14") => ({ credits, until });
+
+  it("recebe só com um crédito do valor exato perto da data", () => {
+    const exact = credit("c1", 14_000);
+    expect(proveBatches([lot("a", 14_000)], bank([exact, credit("c2", 14_001)]))).toEqual([{ decision: "receive", credit: exact }]);
+    expect(proveBatches([lot("a", 14_000)], bank([credit("c1", 14_000, "2026-11-03", "repasse_ota_pendente")]))[0]).toMatchObject({ decision: "receive" });
+  });
+  it("sem crédito não recebe, mesmo concluído na Stays", () => {
+    const [proof] = proveBatches([lot("a", 14_000, "decolar")], bank([credit("c1", 13_999)]));
+    expect(proof).toEqual({ decision: "review", motivo: expect.stringContaining("não há crédito desse valor no extrato do banco") });
+  });
+  it("espera quando o extrato importado ainda não chegou na data do repasse", () => {
+    expect(proveBatches([lot("a", 14_000)], bank([], "2026-11-03"))[0]).toMatchObject({ decision: "wait" });
+    expect(proveBatches([lot("a", 14_000)], bank([], null))[0]).toMatchObject({ decision: "wait" });
+  });
+  it("na dúvida confere à mão: dois créditos iguais, dois lotes no mesmo crédito ou data distante", () => {
+    expect(proveBatches([lot("a", 14_000)], bank([credit("c1", 14_000), credit("c2", 14_000)]))[0]).toMatchObject({ decision: "review" });
+    expect(proveBatches([lot("a", 14_000), lot("b", 14_000)], bank([credit("c1", 14_000)])).map(proof => proof.decision)).toEqual(["review", "review"]);
+    expect(proveBatches([lot("a", 14_000)], bank([credit("c1", 14_000, "2026-09-01")]))[0]).toEqual({ decision: "review", motivo: expect.stringContaining("2026-09-01") });
+  });
+  it("crédito já classificado como outra coisa não prova o lote, e Expedia nunca sai sozinha", () => {
+    expect(proveBatches([lot("a", 14_000)], bank([credit("c1", 14_000, "2026-11-03", "consumo_hospede")]))[0]).toMatchObject({ decision: "review" });
+    expect(proveBatches([lot("a", 14_000, "expedia")], bank([credit("c1", 14_000)]))[0]).toEqual({ decision: "review", motivo: expect.stringContaining("Expedia") });
   });
 });
 

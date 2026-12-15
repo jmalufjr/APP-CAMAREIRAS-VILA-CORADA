@@ -6,7 +6,7 @@ vi.mock("./reservation-pricing.server", () => ({ listPriceBooks: vi.fn() }));
 
 import { parseStaysReservations, type StaysPayment } from "@/gestao/lib/integrations/stays/stays-contract";
 import type { StayCharge } from "./receipt-distributions";
-import { batchReceiveKey, paymentRequestKey, paymentSourceKey, type BatchForSync, type ExistingReceipt, type PlannedReceipt, type SyncedReceipt } from "./stays-payment-sync";
+import { batchReceiveKey, paymentRequestKey, paymentSourceKey, type BankCredits, type BatchForSync, type ExistingReceipt, type PlannedReceipt, type SyncedReceipt } from "./stays-payment-sync";
 import { supabasePaymentStore, syncStaysPayments, type AccountRow, type PaymentStore, type PaymentSyncDeps } from "./stays-payment-sync.server";
 
 // Tudo sintético: nenhuma reserva, valor ou pessoa real. Stays e banco são falsos, em memória.
@@ -21,7 +21,7 @@ const pay = (overrides: Partial<StaysPayment> & { externalId: string }): StaysPa
 type World = {
   account: AccountRow; batches: BatchForSync[]; receipts: Map<string, ExistingReceipt>; charges: StayCharge[];
   payments: Map<string, readonly StaysPayment[]>; calls: string[]; inflight: number; maxInflight: number; created: PlannedReceipt[];
-  failReceive?: string; synced: SyncedReceipt[];
+  failReceive?: string; synced: SyncedReceipt[]; bank: BankCredits;
 };
 let world: World;
 
@@ -34,6 +34,7 @@ function store(): PaymentStore {
     financeReady: async () => true,
     account: async () => world.account,
     openBatches: async () => world.batches,
+    bankCredits: async () => world.bank,
     syncedReceipts: async () => world.synced,
     receipts: async keys => new Map([...world.receipts].filter(([key]) => keys.includes(key))),
     charges: async ids => {
@@ -57,9 +58,9 @@ function store(): PaymentStore {
       world.receipts.set(receipt.sourceKey, { sourceKey: receipt.sourceKey, amountCents: receipt.amountCents, effectiveDate: receipt.date!, status: "unmatched" });
       for (const item of receipt.items) world.charges.find(charge => charge.id === item.chargeId)!.distributedCents += item.amountCents;
     },
-    receiveBatch: async (batch, date) => {
+    receiveBatch: async (batch, credit) => {
       if (world.failReceive) throw new Error(world.failReceive);
-      world.calls.push(`receive:${batch.title}:${date}`);
+      world.calls.push(`receive:${batch.title}:${credit.id}:${credit.postedOn}`);
       world.batches = world.batches.filter(entry => entry.id !== batch.id);
     },
     moveOpening: async (_account, date) => { world.calls.push(`opening:${date}`); world.account = { ...world.account, opening_date: date, revision: world.account.revision + 1 }; },
@@ -91,6 +92,7 @@ function deps(reservations = [direct, cancelled, ota]): PaymentSyncDeps {
 
 beforeEach(() => {
   world = { account: account(), receipts: new Map(), charges: [], calls: [], inflight: 0, maxInflight: 0, created: [], synced: [],
+    bank: { credits: [{ id: "credito-1", postedOn: "2026-10-09", amountCents: 25_000, category: null }], until: "2026-12-02" },
     batches: [{ id: "lote-1", version: 7, title: "Booking · sintético", channel: "booking",
       items: [{ chargeId: "ota-charge", reference: "QA03", netCents: 25_000, commissionConfirmed: true }] }],
     payments: new Map<string, readonly StaysPayment[]>([
@@ -110,7 +112,7 @@ describe("sincronização de pagamentos da Stays", () => {
       abertura: { atual: "2026-09-26", nova: "2026-09-10", alterada: false },
       lotes: { baixados: 1, valorCents: 25_000 }, pagamentos: { registrados: 2, valorCents: 30_000, jaRegistrados: 0 } });
     if (result.state !== "ready") throw new Error("unreachable");
-    expect(result.plano.lotes).toEqual([{ lote: "Booking · sintético", itens: 1, valorCents: 25_000, data: "2026-10-12", pelototal: false }]);
+    expect(result.plano.lotes).toEqual([{ lote: "Booking · sintético", itens: 1, valorCents: 25_000, data: "2026-10-09", pelototal: false }]);
     expect(result.plano.pagamentos).toEqual([
       { reserva: "QA01", valorCents: 15_000, data: "2026-09-10", forma: "Transferência" },
       { reserva: "QA01", valorCents: 15_000, data: "2026-09-20", forma: "Transferência" }]);
@@ -123,7 +125,7 @@ describe("sincronização de pagamentos da Stays", () => {
     const first = await syncStaysPayments({ dryRun: false, now }, deps());
     expect(first).toMatchObject({ state: "ready", abertura: { alterada: true }, lotes: { baixados: 1 }, pagamentos: { registrados: 2, valorCents: 30_000 } });
     const writes = world.calls.filter(call => !call.startsWith("read:"));
-    expect(writes).toEqual(["opening:2026-09-10", "receive:Booking · sintético:2026-10-12", "prepare:QA01", "receipt:parcela-1", "receipt:parcela-2"]);
+    expect(writes).toEqual(["opening:2026-09-10", "receive:Booking · sintético:credito-1:2026-10-09", "prepare:QA01", "receipt:parcela-1", "receipt:parcela-2"]);
     expect(world.created.map(receipt => receipt.requestKey)).toEqual([paymentRequestKey("parcela-1"), paymentRequestKey("parcela-2")]);
     expect(world.created[0]).toMatchObject({ method: "bank_transfer", date: "2026-09-10", items: [{ chargeId: "charge-QA01", amountCents: 15_000, revision: 1 }] });
 
@@ -133,6 +135,16 @@ describe("sincronização de pagamentos da Stays", () => {
     // Nada gravado de novo; a reserva direta já está toda distribuída e nem é lida de novo na Stays.
     expect(world.calls.filter(call => !call.startsWith("read:"))).toEqual([]);
     expect(world.calls).not.toContain("read:QA01");
+  });
+
+  it("lote concluído na Stays sem crédito no banco não recebe baixa e vai para a conferência", async () => {
+    world.bank = { credits: [{ id: "outro", postedOn: "2026-10-09", amountCents: 24_999, category: null }], until: "2026-12-02" };
+    const result = await syncStaysPayments({ dryRun: false, now }, deps());
+    if (result.state !== "ready") throw new Error("unreachable");
+    expect(world.calls.filter(call => call.startsWith("receive:"))).toEqual([]);
+    expect(result.lotes).toMatchObject({ baixados: 0, paraConferir: 1 });
+    expect(result.conferencia).toContainEqual({ referencia: "Lote Booking · sintético", motivo: expect.stringContaining("não há crédito desse valor no extrato") });
+    expect(result.pagamentos.registrados).toBe(2);
   });
 
   it("falha na baixa de um lote vai para a conferência e não impede os pagamentos", async () => {
@@ -218,25 +230,25 @@ describe("sincronização de pagamentos da Stays", () => {
 });
 
 describe("gravação no banco (chamadas às funções existentes)", () => {
-  it("usa create_reservation_financial_receipt, mutate_ota_batch_reviewed 'receive' e save_financial_account com chaves determinísticas", async () => {
+  it("usa create_reservation_financial_receipt, receive_ota_batch_from_bank e save_financial_account com chaves determinísticas", async () => {
     const rpc = vi.fn(async (name: string) => ({ data: name === "save_financial_account" ? "conta-bb" : "id-sintetico", error: null }));
     const gestao = { rpc, from: vi.fn() } as unknown as Parameters<typeof supabasePaymentStore>[0];
     const db = supabasePaymentStore(gestao, "propriedade");
     await db.createReceipt("res-direta", { paymentId: "pg-1", requestKey: paymentRequestKey("pg-1"), sourceKey: "", amountCents: 1_000, date: "2026-09-10",
       method: "other", cash: true, description: "Dinheiro (Stays)", items: [{ chargeId: "c1", amountCents: 1_000, revision: 3 }] });
-    await db.receiveBatch({ id: "lote-1", version: 7, title: "L", channel: "booking", items: [] }, "2026-10-12");
+    await db.receiveBatch({ id: "lote-1", version: 7, title: "L", channel: "booking", items: [] }, { id: "credito-1", postedOn: "2026-10-12", amountCents: 1_000, category: null }, "conta-bb");
     await db.moveOpening(account(), "2025-09-01");
     expect(rpc.mock.calls[0]).toEqual(["create_reservation_financial_receipt", { target_property: "propriedade", reservation_external_id_text: "res-direta",
       request_key: paymentRequestKey("pg-1"), receipt_data: { effective_date: "2026-09-10", amount_cents: 1_000, method: "other", financial_account: "Conta Principal",
         description: "Dinheiro (Stays)" }, desired_items: [{ charge_id: "c1", amount_cents: 1_000, revision: 3 }], actor_name: "Sistema Vila Corada" }]);
-    expect(rpc.mock.calls[1]).toEqual(["mutate_ota_batch_reviewed", expect.objectContaining({ target_batch: "lote-1", expected_version: 7,
-      request_key: batchReceiveKey("lote-1", 7), action_name: "receive", payload: { effective_date: "2026-10-12", account: "Conta Principal", receipt_id: null } })]);
+    expect(rpc.mock.calls[1]).toEqual(["receive_ota_batch_from_bank", expect.objectContaining({ target_batch: "lote-1", expected_version: 7,
+      request_key: batchReceiveKey("lote-1", 7), target_account: "conta-bb", target_entry: "credito-1" })]);
     expect(rpc.mock.calls[2]).toEqual(["save_financial_account", expect.objectContaining({ target_account: "conta-bb", expected_revision: 2,
       payload: expect.objectContaining({ name: "Conta Principal", kind: "bank", opening_date: "2025-09-01", opening_balance_cents: 0, active: true }) })]);
   });
   it("erro do banco sobe com o código para virar motivo legível", async () => {
     const gestao = { rpc: vi.fn(async () => ({ data: null, error: { message: "RECEIPT_BEFORE_OPENING_DATE" } })) } as unknown as Parameters<typeof supabasePaymentStore>[0];
-    await expect(supabasePaymentStore(gestao, "p").receiveBatch({ id: "l", version: 1, title: "L", channel: "booking", items: [] }, "2026-01-01"))
+    await expect(supabasePaymentStore(gestao, "p").receiveBatch({ id: "l", version: 1, title: "L", channel: "booking", items: [] }, { id: "c", postedOn: "2026-01-01", amountCents: 1, category: null }, "conta-bb"))
       .rejects.toThrow("RECEIPT_BEFORE_OPENING_DATE");
   });
 });
