@@ -33,6 +33,17 @@ export type ExternalPlaceholder = {
 export type ExternalNoteMatch = { invoiceId: string; note: ExternalNoteCandidate; rule: "reference" | "amount"; nameScore: number; days: number | null };
 export type ExternalMatchResult = { matches: ExternalNoteMatch[]; ambiguous: string[] };
 
+/**
+ * Vínculo seguro o bastante para gravar sem uma pessoa olhar: código da reserva na nota; ou nome em comum; ou, sem
+ * nome, valor quebrado (não termina em R$ 0,00 de dezena), nota emitida até 10 dias do check-out e nenhuma outra
+ * reserva sem nota com o mesmo valor. O resto vai para conferência.
+ */
+export function isSafeExternalMatch(match: ExternalNoteMatch, openAmountsCents: ReadonlySet<number>): boolean {
+  if (match.rule === "reference" || match.nameScore > 0) return true;
+  const amount = match.note.amountsCents.find(value => value > 0) ?? 0;
+  return amount % 1000 !== 0 && match.days !== null && match.days <= 10 && !openAmountsCents.has(amount);
+}
+
 const STOP = new Set(["DE", "DA", "DO", "DAS", "DOS", "E", "LTDA", "ME", "SA", "EIRELI"]);
 export function nameTokens(value: string | null | undefined): Set<string> {
   const plain = (value ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/[^A-Z ]/g, " ");

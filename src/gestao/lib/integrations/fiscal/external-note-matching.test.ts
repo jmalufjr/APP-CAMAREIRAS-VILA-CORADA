@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchExternalNotes, type ExternalNoteCandidate, type ExternalPlaceholder } from "./external-note-matching";
+import { isSafeExternalMatch, matchExternalNotes, type ExternalNoteCandidate, type ExternalPlaceholder } from "./external-note-matching";
 
 const note = (over: Partial<ExternalNoteCandidate>): ExternalNoteCandidate => ({ nsu: "1", accessKey: "k1", number: "10",
   issuedAt: "2026-05-10T10:00:00-03:00", amountsCents: [100000], recipientName: null, guestName: null, description: "", cancelled: false, ...over });
@@ -36,5 +36,14 @@ describe("matchExternalNotes", () => {
       [holder({ invoiceId: "i1" }), holder({ invoiceId: "i2", externalId: "e2", reference: "CD02J", guestName: "Outro", checkOut: "2026-05-19" })]);
     expect(new Set(result.matches.map(match => match.note.accessKey)).size).toBe(result.matches.length);
     expect(result.matches).toHaveLength(2);
+  });
+  it("só grava sem conferência o vínculo seguro", () => {
+    const [match] = matchExternalNotes([note({ amountsCents: [144342] })], [holder({ amountCents: 144342 })]).matches;
+    expect(isSafeExternalMatch(match, new Set())).toBe(true);
+    expect(isSafeExternalMatch(match, new Set([144342]))).toBe(false);
+    const [round] = matchExternalNotes([note({ amountsCents: [238000] })], [holder({ amountCents: 238000 })]).matches;
+    expect(isSafeExternalMatch(round, new Set())).toBe(false);
+    const [named] = matchExternalNotes([note({ amountsCents: [238000], recipientName: "Maria Souza" })], [holder({ amountCents: 238000 })]).matches;
+    expect(isSafeExternalMatch(named, new Set())).toBe(true);
   });
 });

@@ -4,7 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { DOMParser, type Element } from "@xmldom/xmldom";
 import { decryptAdnOriginal } from "./adn-payload.server";
 import { EXTERNAL_LODGING_NOTE_NUMBER } from "./consumption-note-routing";
-import { matchExternalNotes, type ExternalNoteCandidate, type ExternalPlaceholder } from "./external-note-matching";
+import { isSafeExternalMatch, matchExternalNotes, type ExternalNoteCandidate, type ExternalPlaceholder } from "./external-note-matching";
 
 /**
  * Notas de hospedagem emitidas fora do sistema: liga a marcação "EMITIDA-EXTERNA" da reserva à nota verdadeira do
@@ -182,7 +182,8 @@ async function placeholders(db: Db, property: string) {
 export type ExternalNotePreview = {
   placeholders: number; alreadyLinked: number; notesRead: number; notesUnreadable: number;
   matches: { invoiceId: string; reference: string; guestName: string | null; checkOut: string | null; amountCents: number;
-    number: string; issuedAt: string | null; recipientName: string | null; rule: string; nameScore: number; days: number | null }[];
+    number: string; issuedAt: string | null; recipientName: string | null; rule: string; nameScore: number; days: number | null;
+    /** false = vínculo provável, mas que uma pessoa deve conferir antes de gravar (o POST grava só os seguros). */ safe: boolean }[];
   ambiguous: { reference: string; guestName: string | null; checkOut: string | null; amountCents: number }[];
   unmatched: { reference: string; guestName: string | null; checkOut: string | null; amountCents: number }[];
   freeNotes: { number: string; issuedAt: string | null; recipientName: string | null; amountsCents: number[]; cancelled: boolean }[];
@@ -194,10 +195,14 @@ async function compute() {
   // Fora: notas emitidas por este sistema (o número já está numa nota de hospedagem da área) e notas já ligadas.
   const free = read.notes.filter(note => !holders.systemNumbers.has(note.number) && !linkedKeys.has(note.accessKey));
   const result = matchExternalNotes(free, holders.list);
-  return { db, property, read, holders, free, result };
+  // Valores de reservas que ficaram sem nota: um vínculo só pelo valor que coincide com um deles vai para conferência.
+  const matchedIds = new Set(result.matches.map(match => match.invoiceId));
+  const openAmounts = new Set(holders.list.filter(item => !matchedIds.has(item.invoiceId)).map(item => item.amountCents));
+  const safe = new Set(result.matches.filter(match => isSafeExternalMatch(match, openAmounts)).map(match => match.invoiceId));
+  return { db, property, read, holders, free, result, safe };
 }
 export async function previewExternalNoteLinks(): Promise<ExternalNotePreview> {
-  const { read, holders, free, result } = await compute();
+  const { read, holders, free, result, safe } = await compute();
   const byId = new Map(holders.list.map(item => [item.invoiceId, item]));
   const matchedKeys = new Set(result.matches.map(match => match.note.accessKey));
   const matchedIds = new Set(result.matches.map(match => match.invoiceId));
@@ -206,19 +211,21 @@ export async function previewExternalNoteLinks(): Promise<ExternalNotePreview> {
   return {
     placeholders: holders.total, alreadyLinked: holders.linked.size, notesRead: read.notes.length, notesUnreadable: read.unreadable,
     matches: result.matches.map(match => { const item = byId.get(match.invoiceId)!; return { invoiceId: match.invoiceId, ...brief(item),
-      number: match.note.number, issuedAt: match.note.issuedAt, recipientName: match.note.recipientName, rule: match.rule, nameScore: match.nameScore, days: match.days }; }),
+      number: match.note.number, issuedAt: match.note.issuedAt, recipientName: match.note.recipientName, rule: match.rule, nameScore: match.nameScore, days: match.days,
+      safe: safe.has(match.invoiceId) }; }),
     ambiguous: holders.list.filter(item => ambiguousIds.has(item.invoiceId)).map(brief),
     unmatched: holders.list.filter(item => !matchedIds.has(item.invoiceId) && !ambiguousIds.has(item.invoiceId)).map(brief),
     freeNotes: free.filter(note => !matchedKeys.has(note.accessKey)).map(note => ({ number: note.number, issuedAt: note.issuedAt,
       recipientName: note.recipientName, amountsCents: note.amountsCents, cancelled: note.cancelled })),
   };
 }
-/** Grava os vínculos achados agora. Devolve quantos foram gravados. */
+/** Grava os vínculos seguros achados agora (os outros ficam para conferência). Devolve quantos foram gravados. */
 export async function applyExternalNoteLinks(actor: string): Promise<number> {
-  const { db, property, result } = await compute();
+  const { db, property, result, safe } = await compute();
+  const chosen = result.matches.filter(match => safe.has(match.invoiceId));
   let saved = 0;
-  for (let start = 0; start < result.matches.length; start += 200) {
-    const links = result.matches.slice(start, start + 200).map(match => ({ invoice_id: match.invoiceId, nsu: match.note.nsu,
+  for (let start = 0; start < chosen.length; start += 200) {
+    const links = chosen.slice(start, start + 200).map(match => ({ invoice_id: match.invoiceId, nsu: match.note.nsu,
       access_key: match.note.accessKey, note_number: match.note.number, issued_at: match.note.issuedAt ?? "",
       amount_cents: String(match.note.amountsCents[0] ?? 0), rule: match.rule }));
     const { data, error } = await db.rpc("external_lodging_note_link", { p_property: property, p_links: links, p_actor: actor });
