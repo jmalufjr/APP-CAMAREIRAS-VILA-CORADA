@@ -82,24 +82,32 @@
 .directionTabs button,.paneSwitch button{min-height:2.75rem;padding:.45rem 1rem;border:0;border-radius:.5rem;background:transparent;color:#665760;font:inherit;font-size:.86rem;font-weight:800;cursor:pointer}
 .directionTabs button[aria-pressed=true],.paneSwitch button[aria-pressed=true]{background:#fff;color:var(--plum);box-shadow:0 2px 8px #522b4018}
 .paneSwitch i{margin-left:.4rem;font-style:normal;font-size:.72rem;font-weight:750;font-variant-numeric:tabular-nums;opacity:.75}
-.search{display:block}
-.paneFilters{display:grid;gap:.6rem;padding:.85rem 1.1rem;border-bottom:1px solid var(--line)}
+.paneFilters>*{flex:1 1 100%}
+.paneFilters>.search{display:block;flex:2 1 13rem}
+.paneFilters>.filterRow{flex:1 1 9rem}
+.paneFilters{display:flex;flex-wrap:wrap;align-content:start;gap:.6rem;padding:.85rem 1.1rem;border-bottom:1px solid var(--line)}
 .statusTabs{display:grid;grid-template-columns:repeat(auto-fit,minmax(6.4rem,1fr));gap:.45rem}
 .filterRow{display:flex;flex-wrap:wrap;gap:.5rem}
-.filterRow>label{flex:1 1 10rem}
+.filterRow>label{flex:1 1 8rem}
 .resultLine{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.2rem .8rem;color:var(--muted);font-size:.74rem}
 .paneSwitch{display:none}
 
 /* Duas colunas */
-.workbench{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:1rem}
+/* Altura fixa (a da janela, com folga para a barra de seleção) e linhas divididas pelas duas colunas: topo, filtros, aviso,
+   lista e rodapé ficam alinhados, e só a lista rola por dentro. */
+.workbench{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr) auto;gap:0 1rem;height:clamp(38rem,calc(100dvh - 7rem),62rem)}
 .workbench[data-columns="1"]{grid-template-columns:minmax(0,1fr)}
-.pane{min-width:0;overflow:hidden;background:var(--paper);border:1px solid var(--line);border-radius:1rem;box-shadow:0 8px 25px #482a380b;scroll-margin-top:1rem}
+.pane{display:grid;grid-row:1/-1;grid-template-rows:subgrid;grid-template-columns:minmax(0,1fr);min-width:0;overflow:hidden;background:var(--paper);border:1px solid var(--line);border-radius:1rem;box-shadow:0 8px 25px #482a380b;scroll-margin-top:1rem}
 .paneHeader{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:.5rem .8rem;padding:.9rem 1.1rem .8rem;border-bottom:1px solid var(--line)}
 .paneHeader p{margin-top:.25rem;color:var(--muted);font-size:.74rem}
 .paneHeader .meter{flex:1 1 100%}
 .paneShare{color:var(--plum);font-size:.95rem;line-height:1.35;font-variant-numeric:tabular-nums}
-.rule{margin:.7rem 1rem 0;padding:.6rem .75rem;border:1px solid #e9d3a8;border-radius:.55rem;background:#fff7ea;color:#815b20;font-size:.76rem}
-.rule+.rows,.rule+.empty,.rule+.loadingRows{margin-top:.7rem}
+.pane>.rule{align-self:start;margin:.7rem 1rem;padding:.6rem .75rem;border:1px solid #e9d3a8;border-radius:.55rem;background:#fff7ea;color:#815b20;font-size:.76rem}
+.paneHeader{grid-row:1}.paneFilters{grid-row:2}.rule{grid-row:3}.scroller{grid-row:4}.paneFooter{grid-row:5}
+.scroller{position:relative;min-height:0;overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#d8c6c9 transparent;scrollbar-gutter:stable}
+.scroller:focus-visible{outline:3px solid #b99559;outline-offset:-3px}
+.scrollEnd{padding:.9rem 1.1rem;border-top:1px solid var(--line);color:var(--muted);font-size:.74rem;text-align:center}
+.paneFooter{padding:.6rem 1.1rem;border-top:1px solid var(--line);color:var(--muted);font-size:.74rem;font-variant-numeric:tabular-nums}
 .rows{list-style:none;margin:0;padding:0;transition:opacity .15s ease}
 .rows[data-refreshing=true]{opacity:.6}
 .row{background:#fff}
@@ -147,10 +155,6 @@ label.rowMain[data-blocked=true]>:not(input){opacity:.55}
 .loadingRows i:nth-of-type(3){animation-delay:.3s}
 .loadingRows i:nth-of-type(4){animation-delay:.45s}
 @keyframes pulse{50%{opacity:.45}}
-.pagination{display:flex;align-items:center;justify-content:flex-end;gap:.65rem;padding:.7rem 1rem;border-top:1px solid var(--line)}
-.pagination button{min-height:2.75rem;padding:.42rem .7rem;border:1px solid #d8c6c9;border-radius:.5rem;background:#fff;color:var(--plum);font:inherit;font-size:.74rem;font-weight:750;cursor:pointer}
-.pagination button:disabled{opacity:.45;cursor:not-allowed}
-.pagination span{color:var(--muted);font-size:.74rem;font-variant-numeric:tabular-nums}
 
 /* Barra fixa de seleção e avisos */
 .dock{position:sticky;bottom:.6rem;z-index:5;display:grid;gap:.5rem}
@@ -216,6 +220,9 @@ label.rowMain[data-blocked=true]>:not(input){opacity:.55}
   .amount{grid-column:3;grid-row:1}
   .rowBody{grid-column:2/-1}
   .rowFoot{padding:0 .85rem .25rem 2.7rem}
+  .workbench{grid-template-rows:auto;height:auto}
+  .pane{grid-row:auto;grid-template-rows:auto}
+  .scroller{height:65dvh}
   .paneFilters{padding:.75rem .85rem}
   .statusTabs{grid-template-columns:repeat(2,minmax(0,1fr))}
   .dock{bottom:.35rem}

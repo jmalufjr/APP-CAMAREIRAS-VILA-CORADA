@@ -4,7 +4,7 @@ import type { BankEntry, BankSummary, ReceiptCandidate } from "@/gestao/lib/fina
 import { creditProgress, entryPickState, receiptPickState, selectionPlan } from "./bank-reconciliation-view";
 import { ClassifyDialog, SelectionBar } from "./bank-statement-actions";
 import { BankStatementBoard } from "./bank-statement-board";
-import { BankEntryRow, ListStatus, Pager, ReceiptRow } from "./bank-statement-lists";
+import { BankEntryRow, ListStatus, ReceiptRow, ScrollList } from "./bank-statement-lists";
 import { Meter, StatusTabs } from "./bank-statement-progress";
 
 const noop = () => {};
@@ -81,13 +81,19 @@ describe("linhas da conciliação", () => {
     // O link fica fora do rótulo da caixa: abrir não marca a linha.
     expect(system.slice(0, system.indexOf("</label>"))).not.toContain("<a ");
   });
-  it("estados da lista e paginação", () => {
+  it("estados da lista e rolagem", () => {
     expect(renderToStaticMarkup(<ListStatus loading failed={false} empty loadingText="Carregando o extrato…" emptyContent="vazio" onRetry={noop}/>)).toContain('role="status"');
     expect(renderToStaticMarkup(<ListStatus loading={false} failed empty loadingText="x" emptyContent="vazio" onRetry={noop}/>)).toContain("Tentar de novo");
     expect(renderToStaticMarkup(<ListStatus loading={false} failed={false} empty loadingText="x" emptyContent="vazio" onRetry={noop}/>)).toContain("vazio");
     expect(renderToStaticMarkup(<ListStatus loading failed={false} empty={false} loadingText="x" emptyContent="vazio" onRetry={noop}/>)).toBe("");
-    expect(renderToStaticMarkup(<Pager label="p" page={1} count={50} disabled={false} onPage={noop}/>)).toBe("");
-    expect(renderToStaticMarkup(<Pager label="p" page={2} count={120} disabled={false} onPage={noop}/>)).toContain("Página 2 de 3");
+    const list = (over: object) => renderToStaticMarkup(<ScrollList label="Entradas do banco" shown={50} count={120} noun={{ one: "entrada", many: "entradas" }}
+      hasMore loadingMore={false} moreFailed={false} onMore={noop} {...over}><ul/></ScrollList>);
+    expect(list({})).toContain("50 de 120 entradas · role para ver mais");
+    expect(list({})).toContain("Carregando mais");
+    expect(list({ moreFailed: true })).toContain("Tentar de novo");
+    const whole = list({ shown: 120, hasMore: false });
+    expect(whole).toContain("120 entradas");
+    expect(whole).not.toMatch(/role para ver mais|Carregando mais/);
   });
 });
 

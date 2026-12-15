@@ -15,9 +15,10 @@ import {
 } from "./bank-reconciliation-view";
 import { ClassifyDialog, ConfirmDialog, SelectionBar } from "./bank-statement-actions";
 import { BankStatementImport } from "./bank-statement-import";
-import { BankEntryRow, ListStatus, Pager, ReceiptRow } from "./bank-statement-lists";
+import { BankEntryRow, ListStatus, ReceiptRow, ScrollList } from "./bank-statement-lists";
 import { Meter, StatusTabs, type StatusTab } from "./bank-statement-progress";
-import { useDebounced, useRemoteJson } from "./use-remote-json";
+import { mergeRows } from "./remote-pages";
+import { useDebounced, useRemoteJson, useRemotePages } from "./use-remote-json";
 import styles from "./bank-statement-board.module.css";
 
 type Listing = { entries: BankEntry[]; count: number; page: number; counts: BankSearchCounts | null };
@@ -53,9 +54,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
   const [situation, setSituation] = useState<BankSituationFilter>(initial?.situation ?? "open");
   const [category, setCategory] = useState("");
   const [search, setSearch] = useState(initial?.search ?? "");
-  const [page, setPage] = useState(1);
   const [receiptSearch, setReceiptSearch] = useState(initial?.systemSearch ?? "");
-  const [receiptPage, setReceiptPage] = useState(1);
   const [receiptScope, setReceiptScope] = useState<ReceiptScope>("open");
   const [receiptMonth, setReceiptMonth] = useState("");
   const [systemTotals, setSystemTotals] = useState<Pick<CandidateListing, "totals" | "overall" | "months"> | null>(null);
@@ -82,30 +81,31 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
 
   const summary = useRemoteJson<BankSummary>(accountId
     ? gestaoPath(`${EXTRATOS}?${new URLSearchParams({ view: "summary", accountId, ...(month ? { month } : {}) })}`) : null, revision);
-  const listing = useRemoteJson<Listing>(accountId
-    ? gestaoPath(`${EXTRATOS}?${entriesQuery({ accountId, page, month, direction, situation, category, search: debouncedSearch })}`) : null, revision);
-  const candidates = useRemoteJson<CandidateListing>(accountId && credit
-    ? gestaoPath(`${EXTRATOS}?${candidatesQuery({ accountId, page: receiptPage, search: debouncedReceiptSearch, scope: receiptScope, month: receiptMonth,
-      reference: referenceAmount !== null && referenceDate !== null ? { amountCents: referenceAmount, postedOn: referenceDate } : null })}`) : null, revision);
+  const listingUrl = accountId ? gestaoPath(`${EXTRATOS}?${entriesQuery({ accountId, page: 1, month, direction, situation, category, search: debouncedSearch })}`) : null;
+  const listing = useRemotePages<Listing>(listingUrl, revision);
+  const candidatesUrl = accountId && credit
+    ? gestaoPath(`${EXTRATOS}?${candidatesQuery({ accountId, page: 1, search: debouncedReceiptSearch, scope: receiptScope, month: receiptMonth,
+      reference: referenceAmount !== null && referenceDate !== null ? { amountCents: referenceAmount, postedOn: referenceDate } : null })}`) : null;
+  const candidates = useRemotePages<CandidateListing>(candidatesUrl, revision);
+  // Total, números por situação e meses são da consulta inteira: valem os da primeira página.
+  const listingInfo = listing.pages[0], candidatesInfo = candidates.pages[0];
   // Os números do lado do sistema ficam na tela enquanto a lista é refeita (cada marcação no banco muda a ordem dela).
-  if (candidates.data && candidates.data.totals !== systemTotals?.totals) setSystemTotals({ totals: candidates.data.totals, overall: candidates.data.overall, months: candidates.data.months });
+  if (candidatesInfo && candidatesInfo.totals !== systemTotals?.totals) setSystemTotals({ totals: candidatesInfo.totals, overall: candidatesInfo.overall, months: candidatesInfo.months });
   const categoryList = useRemoteJson<{ categories: BankCategory[] }>(gestaoPath(`${EXTRATOS}?view=categories`), 0);
   const categories = useMemo(() => (categoryList.data?.categories ?? []).filter(item => item.direction === direction), [categoryList.data, direction]);
 
   const plan = useMemo(() => selectionPlan(direction, entries, receipts), [direction, entries, receipts]);
   const hasSelection = entries.length > 0 || receipts.length > 0;
-  const rows = listing.data?.entries ?? [];
-  const candidateRows = candidates.data?.candidates ?? [];
+  const rows = useMemo(() => mergeRows(listing.pages, page => page.entries), [listing.pages]);
+  const candidateRows = useMemo(() => mergeRows(candidates.pages, page => page.candidates), [candidates.pages]);
   const bankRule = credit ? sideRule("entry", entries.length, receipts.length) : null;
   const systemRule = sideRule("receipt", entries.length, receipts.length);
   const months = summary.data?.months ?? [];
   const statementEmpty = !!summary.data && summary.data.credits.total.count + summary.data.debits.total.count === 0;
-  // O servidor devolve a última página que existe quando a pedida some (depois de conciliar tudo o que havia nela).
-  const shownPage = listing.data?.page ?? page, shownReceiptPage = candidates.data?.page ?? receiptPage;
 
   function clearSelection() { setEntries([]); setReceipts([]); }
   function chooseAccount(id: string) {
-    setAccountId(id); setMonth(""); setCategory(""); setSearch(""); setReceiptSearch(""); setPage(1); setReceiptPage(1);
+    setAccountId(id); setMonth(""); setCategory(""); setSearch(""); setReceiptSearch("");
     setReceiptScope("open"); setReceiptMonth(""); setSystemTotals(null);
     clearSelection(); setNotice(""); setError(""); setPane("bank");
   }
@@ -114,7 +114,6 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     setDirection(nextDirection);
     setSituation(situationFiltersFor(nextDirection).includes(nextSituation) ? nextSituation : "open");
     if (nextDirection !== direction || !categoryFits(category, nextDirection, nextSituation)) setCategory("");
-    setPage(1);
   }
   function showSystem() {
     if (!credit) pickView("credit", "open");
@@ -134,13 +133,13 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     if (readOnly || !entryPickState(direction, entry, entries, receipts.length).allowed) return;
     // Marcou no banco: o próximo passo é achar o par entre as pendentes do sistema.
     if (credit && !isPicked(entries, entry.id)) setReceiptScope("open");
-    setEntries(current => toggled(current, entry)); setReceiptPage(1); setError(""); setNotice("");
+    setEntries(current => toggled(current, entry)); setError(""); setNotice("");
   }
   function toggleReceipt(candidate: ReceiptCandidate) {
     if (readOnly || !receiptPickState(candidate, entries.length, receipts).allowed) return;
     setReceipts(current => toggled(current, candidate)); setError(""); setNotice("");
   }
-  function markPage() {
+  function markLoaded() {
     setEntries(current => {
       const next = [...current];
       for (const entry of rows) if (!isPicked(next, entry.id) && entryPickState(direction, entry, next, 0).allowed) next.push(entry);
@@ -206,13 +205,13 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
   };
   // Buscando, os números são os da busca: mostram em que situação está o que foi procurado.
   const bankTabs = situationFiltersFor(direction).map((value): StatusTab<BankSituationFilter> => ({ value, label: situationFilterLabel(direction, value), tone: SITUATION_TONES[value],
-    count: searching ? listing.data?.counts?.[value] ?? null : lineOf(value)?.count ?? null, cents: searching ? null : lineOf(value)?.cents ?? null }));
+    count: searching ? listingInfo?.counts?.[value] ?? null : lineOf(value)?.count ?? null, cents: searching ? null : lineOf(value)?.cents ?? null }));
   const bankBar = summary.data ? credit ? creditProgress(summary.data.credits) : debitProgress(summary.data.debits) : null;
   const systemTabs = RECEIPT_SCOPES.map((value): StatusTab<ReceiptScope> => ({ value, label: RECEIPT_SCOPE_LABELS[value], tone: SITUATION_TONES[value],
     count: candidates.failed ? null : systemTotals?.totals[value].count ?? null, cents: candidates.failed ? null : systemTotals?.totals[value].cents ?? null }));
   const systemBar = systemTotals && !candidates.failed ? receiptProgress(systemTotals.overall) : null;
   const systemMonths = systemTotals?.months ?? [];
-  const elsewhere = searching && situation !== "all" ? listing.data?.counts?.all ?? 0 : 0;
+  const elsewhere = searching && situation !== "all" ? listingInfo?.counts?.all ?? 0 : 0;
   const receiptText = debouncedReceiptSearch.trim();
   const systemElsewhere = receiptText && receiptScope !== "all" ? systemTotals?.totals.all.count ?? 0 : 0;
   const when = month ? `em ${monthName(month)}, nesta conta` : "nesta conta";
@@ -220,16 +219,16 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     ? <>Esta conta ainda não tem extrato. {readOnly ? null : <button type="button" className={styles.linkButton} onClick={openImport}>Importar extrato</button>}</>
     : searching ? <>Nada em “{situationFilterLabel(direction, situation)}” para “{debouncedSearch.trim()}”{month ? ` em ${monthName(month)}` : ""}{category ? ", nesta categoria" : ""}. {elsewhere
         ? <button type="button" className={styles.linkButton} onClick={() => { pickView(direction, "all"); setCategory(""); }}>Ver {plural(elsewhere, "resultado", "resultados")} em Todas</button>
-        : month ? <button type="button" className={styles.linkButton} onClick={() => { setMonth(""); setPage(1); }}>Procurar em todos os meses</button> : "Confira o nome ou o valor."}</>
+        : month ? <button type="button" className={styles.linkButton} onClick={() => { setMonth(""); }}>Procurar em todos os meses</button> : "Confira o nome ou o valor."}</>
       : situation === "open" ? <>{category ? "Nada pendente nesta categoria" : "Nada pendente"} {when}. {category ? "Escolha Todas as categorias para ver o resto." : credit ? "O que entrou no banco já está ligado ao sistema ou não precisa." : "Toda saída já foi classificada."}</>
         : <>Nenhum movimento neste filtro.</>;
   const systemEmpty = receiptText
     ? <>Nada em “{RECEIPT_SCOPE_LABELS[receiptScope]}” para “{receiptText}”{receiptMonth ? ` em ${monthName(receiptMonth)}` : ""}. {systemElsewhere
-        ? <button type="button" className={styles.linkButton} onClick={() => { setReceiptScope("all"); setReceiptPage(1); }}>Ver {plural(systemElsewhere, "resultado", "resultados")} em Todas</button>
-        : receiptMonth ? <button type="button" className={styles.linkButton} onClick={() => { setReceiptMonth(""); setReceiptPage(1); }}>Procurar em todos os meses</button> : "Confira o nome, a reserva ou o valor."}</>
+        ? <button type="button" className={styles.linkButton} onClick={() => { setReceiptScope("all"); }}>Ver {plural(systemElsewhere, "resultado", "resultados")} em Todas</button>
+        : receiptMonth ? <button type="button" className={styles.linkButton} onClick={() => { setReceiptMonth(""); }}>Procurar em todos os meses</button> : "Confira o nome, a reserva ou o valor."}</>
     : receiptScope === "open" ? <>Nenhuma entrada do sistema pendente{receiptMonth ? ` em ${monthName(receiptMonth)}` : " nesta conta"}. Se o dinheiro entrou e não foi lançado, registre em <Link href={gestaoPath("/financeiro/transacoes")}>Transações</Link>.</>
       : <>Nenhuma entrada do sistema neste filtro.</>;
-  const pickableOnPage = !readOnly && !credit && rows.some(entry => !isPicked(entries, entry.id) && entry.situation !== "matched");
+  const pickableLoaded = !readOnly && !credit && rows.some(entry => !isPicked(entries, entry.id) && entry.situation !== "matched");
 
   return <div className={styles.board}>
     <div className={styles.toolbar}>
@@ -245,7 +244,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
     <div ref={importPanel}>
       <BankStatementImport key={accountId} accountId={accountId} accountActive={activeAccount?.active === true} readOnly={readOnly} revision={revision}
         open={importOpen} onOpenChange={setImportOpen}
-        onImported={message => { setImportOpen(false); setPage(1); setError(""); setNotice(message); setRevision(value => value + 1); }}/>
+        onImported={message => { setImportOpen(false); setError(""); setNotice(message); setRevision(value => value + 1); }}/>
     </div>
 
     <div className={styles.viewBar}>
@@ -274,32 +273,35 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
           <StatusTabs label="Situação no banco" tabs={bankTabs} active={situation} loading={summary.loading || (searching && listing.loading)} onPick={value => pickView(direction, value)}/>
           <label className={styles.search}><span className={styles.srOnly}>Buscar no banco por nome ou valor</span>
             <input type="search" value={search} maxLength={80} placeholder="Buscar no banco por nome ou valor"
-              onChange={event => { setSearch(event.target.value); setPage(1); }}/></label>
+              onChange={event => { setSearch(event.target.value); }}/></label>
           <div className={styles.filterRow}>
-            <label><span className={styles.srOnly}>Mês do extrato</span><select value={month} onChange={event => { setMonth(event.target.value); setPage(1); }}>
+            <label><span className={styles.srOnly}>Mês do extrato</span><select value={month} onChange={event => { setMonth(event.target.value); }}>
               <option value="">Todos os meses</option>
               {month && !months.includes(month) ? <option value={month}>{monthName(month)}</option> : null}
               {months.map(value => <option key={value} value={value}>{monthName(value)}</option>)}
             </select></label>
             {categoryFilterApplies(direction, situation) && categories.length ? <label><span className={styles.srOnly}>Categoria</span>
-              <select value={category} onChange={event => { setCategory(event.target.value); setPage(1); }}>
+              <select value={category} onChange={event => { setCategory(event.target.value); }}>
                 <option value="">Todas as categorias</option>
                 {categories.filter(item => categoryFits(item.code, direction, situation)).map(item => <option key={item.code} value={item.code}>{item.label}</option>)}
               </select></label> : null}
           </div>
-          {listing.data && (searching || category || pickableOnPage) ? <p className={styles.resultLine}><span role="status">{plural(listing.data.count, credit ? "entrada encontrada" : "saída encontrada", credit ? "entradas encontradas" : "saídas encontradas")}</span>
-            {pickableOnPage ? <button type="button" className={styles.linkButton} disabled={busy} onClick={markPage}>Marcar todas desta página</button> : null}</p> : null}
+          {listingInfo && (searching || category || pickableLoaded) ? <p className={styles.resultLine}><span role="status">{plural(listingInfo.count, credit ? "entrada encontrada" : "saída encontrada", credit ? "entradas encontradas" : "saídas encontradas")}</span>
+            {pickableLoaded ? <button type="button" className={styles.linkButton} disabled={busy} onClick={markLoaded}>{listing.hasMore ? `Marcar as ${rows.length} já carregadas` : "Marcar todas"}</button> : null}</p> : null}
         </div>
         {bankRule ? <p className={styles.rule} id="bank-rule" role="status">{bankRule}</p> : null}
-        <ListStatus loading={listing.loading} failed={listing.failed} empty={!rows.length} loadingText="Carregando o extrato…"
-          emptyContent={bankEmpty} onRetry={() => setRevision(value => value + 1)}/>
-        {rows.length && !listing.failed ? <ul className={styles.rows} data-refreshing={listing.loading}>
-          {rows.map(entry => <BankEntryRow key={entry.id} entry={entry} pick={entryPickState(direction, entry, entries, receipts.length)}
-            selectable={!readOnly} readOnly={readOnly} busy={busy} describedBy={bankRule ? "bank-rule" : undefined}
-            onToggle={() => toggleEntry(entry)} onUndo={() => { setDialogError(""); setDialog({ kind: "undo", entry }); }}
-            onReclassify={() => { setDialogError(""); setDialog({ kind: "classify", entries: [entry] }); }} onUnclassify={() => unclassify(entry)}/>)}
-        </ul> : null}
-        <Pager label="Páginas do extrato" page={shownPage} count={listing.data?.count ?? 0} disabled={listing.loading} onPage={setPage}/>
+        <ScrollList key={listingUrl} label={credit ? "Entradas do banco" : "Saídas do banco"} shown={rows.length} count={listingInfo?.count ?? 0}
+          noun={credit ? { one: "entrada do banco", many: "entradas do banco" } : { one: "saída do banco", many: "saídas do banco" }}
+          hasMore={listing.hasMore} loadingMore={listing.loadingMore} moreFailed={listing.moreFailed} onMore={listing.loadMore}>
+          <ListStatus loading={listing.loading} failed={listing.failed} empty={!rows.length} loadingText="Carregando o extrato…"
+            emptyContent={bankEmpty} onRetry={() => setRevision(value => value + 1)}/>
+          {rows.length && !listing.failed ? <ul className={styles.rows} data-refreshing={listing.loading}>
+            {rows.map(entry => <BankEntryRow key={entry.id} entry={entry} pick={entryPickState(direction, entry, entries, receipts.length)}
+              selectable={!readOnly} readOnly={readOnly} busy={busy} describedBy={bankRule ? "bank-rule" : undefined}
+              onToggle={() => toggleEntry(entry)} onUndo={() => { setDialogError(""); setDialog({ kind: "undo", entry }); }}
+              onReclassify={() => { setDialogError(""); setDialog({ kind: "classify", entries: [entry] }); }} onUnclassify={() => unclassify(entry)}/>)}
+          </ul> : null}
+        </ScrollList>
       </section>
 
       {credit ? <section ref={systemPane} tabIndex={-1} className={styles.pane} data-side="system" aria-labelledby="system-pane-title" aria-busy={candidates.loading}>
@@ -310,12 +312,12 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
           {systemBar ? <Meter bar={systemBar} label="Entradas do sistema conciliadas"/> : null}
         </header>
         <div className={styles.paneFilters}>
-          <StatusTabs label="Situação no sistema" tabs={systemTabs} active={receiptScope} loading={candidates.loading} onPick={value => { setReceiptScope(value); setReceiptPage(1); }}/>
+          <StatusTabs label="Situação no sistema" tabs={systemTabs} active={receiptScope} loading={candidates.loading} onPick={value => { setReceiptScope(value); }}/>
           <label className={styles.search}><span className={styles.srOnly}>Buscar no sistema por hóspede, reserva, código ou valor</span>
             <input type="search" value={receiptSearch} maxLength={80} placeholder="Buscar no sistema por hóspede, reserva ou valor"
-              onChange={event => { setReceiptSearch(event.target.value); setReceiptPage(1); }}/></label>
+              onChange={event => { setReceiptSearch(event.target.value); }}/></label>
           <div className={styles.filterRow}>
-            <label><span className={styles.srOnly}>Mês do lançamento</span><select value={receiptMonth} onChange={event => { setReceiptMonth(event.target.value); setReceiptPage(1); }}>
+            <label><span className={styles.srOnly}>Mês do lançamento</span><select value={receiptMonth} onChange={event => { setReceiptMonth(event.target.value); }}>
               <option value="">Todos os meses</option>
               {receiptMonth && !systemMonths.includes(receiptMonth) ? <option value={receiptMonth}>{monthName(receiptMonth)}</option> : null}
               {systemMonths.map(value => <option key={value} value={value}>{monthName(value)}</option>)}
@@ -325,14 +327,17 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
             : <span>Em Todas entram também {plural(systemTotals!.totals.cash.count, "recebida", "recebidas")} em dinheiro ({money(systemTotals!.totals.cash.cents)}), que não passam pelo banco.</span>}</p> : null}
         </div>
         {systemRule ? <p className={styles.rule} id="system-rule" role="status">{systemRule}</p> : null}
-        <ListStatus loading={candidates.loading} failed={candidates.failed} empty={!candidateRows.length} loadingText="Carregando as entradas do sistema…"
-          emptyContent={systemEmpty}
-          onRetry={() => setRevision(value => value + 1)}/>
-        {candidateRows.length && !candidates.failed ? <ul className={styles.rows} data-refreshing={candidates.loading}>
-          {candidateRows.map(candidate => <ReceiptRow key={candidate.id} candidate={candidate} pick={receiptPickState(candidate, entries.length, receipts)}
-            readOnly={readOnly} busy={busy} describedBy={systemRule ? "system-rule" : undefined} onToggle={() => toggleReceipt(candidate)}/>)}
-        </ul> : null}
-        <Pager label="Páginas das entradas do sistema" page={shownReceiptPage} count={candidates.data?.count ?? 0} disabled={candidates.loading} onPage={setReceiptPage}/>
+        <ScrollList key={candidatesUrl} label="Entradas do sistema" shown={candidateRows.length} count={candidatesInfo?.count ?? 0}
+          noun={{ one: "entrada do sistema", many: "entradas do sistema" }}
+          hasMore={candidates.hasMore} loadingMore={candidates.loadingMore} moreFailed={candidates.moreFailed} onMore={candidates.loadMore}>
+          <ListStatus loading={candidates.loading} failed={candidates.failed} empty={!candidateRows.length} loadingText="Carregando as entradas do sistema…"
+            emptyContent={systemEmpty}
+            onRetry={() => setRevision(value => value + 1)}/>
+          {candidateRows.length && !candidates.failed ? <ul className={styles.rows} data-refreshing={candidates.loading}>
+            {candidateRows.map(candidate => <ReceiptRow key={candidate.id} candidate={candidate} pick={receiptPickState(candidate, entries.length, receipts)}
+              readOnly={readOnly} busy={busy} describedBy={systemRule ? "system-rule" : undefined} onToggle={() => toggleReceipt(candidate)}/>)}
+          </ul> : null}
+        </ScrollList>
       </section> : null}
     </div>
 

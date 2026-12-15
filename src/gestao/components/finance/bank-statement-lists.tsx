@@ -1,15 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { BankEntry, ReceiptCandidate } from "@/gestao/lib/finance/bank-statements.server";
 import { RECEIPT_BANK_LABELS, bankDirection, reservationCodes, situationLabel } from "@/gestao/lib/finance/bank-entry-situation";
 import { financialReceiptMethods } from "@/gestao/lib/finance/financial-receipts";
 import { gestaoPath } from "@/gestao/lib/base-path";
 import { money, plural, shortDate, signedMoney, type PickState } from "./bank-reconciliation-view";
 import styles from "./bank-statement-board.module.css";
-
-export const PAGE_SIZE = 50;
 
 /** Abre em outra aba: o que está marcado, a busca e a página da Conciliação continuam como estavam. */
 function OpenLink({ href, label, children }: { href: string; label: string; children: ReactNode }) {
@@ -31,14 +29,33 @@ export function ListStatus({ loading, failed, empty, loadingText, emptyContent, 
   return null;
 }
 
-export function Pager({ label, page, count, disabled, onPage }: { label: string; page: number; count: number; disabled: boolean; onPage: (page: number) => void }) {
-  const pages = Math.ceil(count / PAGE_SIZE);
-  if (pages <= 1) return null;
-  return <nav className={styles.pagination} aria-label={label}>
-    <button type="button" disabled={page <= 1 || disabled} onClick={() => onPage(page - 1)}>Anterior</button>
-    <span aria-live="polite">Página {page} de {pages}</span>
-    <button type="button" disabled={page >= pages || disabled} onClick={() => onPage(page + 1)}>Próxima</button>
-  </nav>;
+/**
+ * Lista de altura fixa que rola por dentro. Perto do fim, busca sozinha o que falta; o rodapé diz quanto já apareceu.
+ * Quem usa passa `key` com a consulta: trocar de filtro começa do topo.
+ */
+export function ScrollList({ label, shown, count, noun, hasMore, loadingMore, moreFailed, onMore, children }: {
+  label: string; shown: number; count: number; noun: { one: string; many: string };
+  hasMore: boolean; loadingMore: boolean; moreFailed: boolean; onMore: () => void; children: ReactNode;
+}) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const target = end.current;
+    if (!target || !hasMore || loadingMore || moreFailed) return;
+    const observer = new IntersectionObserver(items => { if (items.some(item => item.isIntersecting)) onMore(); },
+      { root: scroller.current, rootMargin: "0px 0px 600px 0px" });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, loadingMore, moreFailed, onMore, shown]);
+  return <>
+    <div ref={scroller} className={styles.scroller} role="group" aria-label={label} tabIndex={0}>
+      {children}
+      {hasMore ? <div ref={end} className={styles.scrollEnd}>{moreFailed
+        ? <span role="alert">Não foi possível carregar o restante. <button type="button" className={styles.linkButton} onClick={onMore}>Tentar de novo</button></span>
+        : "Carregando mais…"}</div> : null}
+    </div>
+    <p className={styles.paneFooter}>{count === 0 ? "\u00a0" : shown < count ? `${shown} de ${plural(count, noun.one, noun.many)} · role para ver mais` : plural(count, noun.one, noun.many)}</p>
+  </>;
 }
 
 /** Linha do extrato do banco. Conciliada não tem caixa de marcar: mostra as entradas ligadas e o Desfazer. */
