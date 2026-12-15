@@ -1,10 +1,11 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { requestHasDirectorSession, requestSessionIdentity } from "@/gestao/lib/auth/manual-transaction-request-auth.server";
-import { bankSummary, importStatement, listBankEntries, listBankImports, listReceiptCandidates, previewStatement } from "@/gestao/lib/finance/bank-statements.server";
-import { BANK_FILTERS, type BankFilter } from "@/gestao/lib/finance/bank-entry-situation";
+import { bankSummary, importStatement, listBankCategories, listBankEntries, listBankImports, listReceiptCandidates, previewStatement } from "@/gestao/lib/finance/bank-statements.server";
+import { BANK_DIRECTIONS, BANK_SITUATION_FILTERS, CATEGORY_CODE_PATTERN, type BankDirection, type BankSituationFilter } from "@/gestao/lib/finance/bank-entry-situation";
 import { isUuid } from "@/gestao/lib/finance/reservation-receivables";
+import { isCalendarDate } from "@/gestao/lib/finance/transaction-classification";
+import { json, pageParam, readFailure } from "./respostas";
 
-const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 const errors: Record<string, string> = {
   BANK_ACCOUNT_UNAVAILABLE: "Selecione uma conta bancária ativa.",
   BANK_ACCOUNT_MISMATCH: "A conta identificada no OFX não corresponde à conta escolhida. Confira antes de importar.",
@@ -16,34 +17,63 @@ const errors: Record<string, string> = {
   STATEMENT_DUPLICATE_ROWS: "O arquivo contém movimentos repetidos com a mesma identificação.",
   STATEMENT_ROWS_INVALID: "O arquivo não contém movimentos válidos ou excede 5.000 linhas.",
 };
+const invalid = () => json({ error: "Filtro inválido." }, 400);
+/** Filtro antigo (status=...) traduzido para sentido + situação. */
+const LEGACY_STATUS: Record<string, { direction: BankDirection | null; situation: BankSituationFilter }> = {
+  credits: { direction: "credit", situation: "open" }, pending: { direction: "credit", situation: "open" },
+  internal: { direction: "credit", situation: "classified" }, matched: { direction: "credit", situation: "matched" },
+  debits: { direction: "debit", situation: "all" }, all: { direction: null, situation: "all" },
+};
+
 export async function GET(request: NextRequest) {
   if (!requestHasDirectorSession(request)) return json({ error: "Não autorizado." }, 401);
-  const accountId = request.nextUrl.searchParams.get("accountId") ?? "";
-  if (!isUuid(accountId)) return json({ error: "Selecione uma conta bancária." }, 400);
+  const params = request.nextUrl.searchParams;
+  const view = params.get("view");
+  const directionParam = params.get("direction");
+  if (directionParam !== null && !(BANK_DIRECTIONS as readonly string[]).includes(directionParam)) return invalid();
+  const direction = directionParam as BankDirection | null;
   try {
-    if (request.nextUrl.searchParams.get("view") === "imports") return json({ imports: await listBankImports(accountId) });
-    const month = request.nextUrl.searchParams.get("month") || null;
-    if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return json({ error: "Filtro inválido." }, 400);
-    if (request.nextUrl.searchParams.get("view") === "summary") return json(await bankSummary({ accountId, month }));
-    if (request.nextUrl.searchParams.get("view") === "candidates") {
-      const postedOn = request.nextUrl.searchParams.get("postedOn");
-      const nearby = request.nextUrl.searchParams.get("mode") === "nearby";
-      const page = Number(request.nextUrl.searchParams.get("page") ?? "1");
-      const search = request.nextUrl.searchParams.get("search") ?? "";
-      if (nearby && (!postedOn || !/^\d{4}-\d{2}-\d{2}$/.test(postedOn))
-        || !Number.isInteger(page) || page < 1 || page > 100_000 || search.length > 80)
-        return json({ error: "Filtro inválido." }, 400);
-      const unmatchedOnly = request.nextUrl.searchParams.get("open") === "1";
-      return json(await listReceiptCandidates({ accountId, page, search, postedOn, nearby, unmatchedOnly }));
+    // Categorias não dependem da conta.
+    if (view === "categories") return json({ categories: await listBankCategories(direction) });
+    const accountId = params.get("accountId") ?? "";
+    if (!isUuid(accountId)) return json({ error: "Selecione uma conta bancária." }, 400);
+    if (view === "imports") return json({ imports: await listBankImports(accountId) });
+    const month = params.get("month") || null;
+    if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return invalid();
+    if (view === "summary") return json(await bankSummary({ accountId, month }));
+    const page = pageParam(params.get("page"));
+    const search = params.get("search") ?? "";
+    if (page === null || search.length > 80) return invalid();
+    if (view === "candidates") {
+      // Referência = soma e data do que está marcado no banco. Os dois juntos, ou nenhum.
+      const amountParam = params.get("amountCents");
+      const postedOn = params.get("postedOn");
+      const scope = params.get("scope") ?? "open";
+      if ((amountParam === null) !== (postedOn === null) || (scope !== "open" && scope !== "all")) return invalid();
+      let reference: { amountCents: number; postedOn: string } | null = null;
+      if (amountParam !== null && postedOn !== null) {
+        const amountCents = Number(amountParam);
+        if (!/^\d{1,13}$/.test(amountParam) || amountCents < 1 || !isCalendarDate(postedOn)) return invalid();
+        reference = { amountCents, postedOn };
+      }
+      return json(await listReceiptCandidates({ accountId, page, search, reference, includeMatched: scope === "all" }));
     }
-    const rawPage = Number(request.nextUrl.searchParams.get("page") ?? "1");
-    // "pending" (nome antigo) = entradas a conciliar.
-    const raw = request.nextUrl.searchParams.get("status") ?? "all";
-    const status = raw === "pending" ? "credits" : raw;
-    if (!Number.isInteger(rawPage) || rawPage < 1 || rawPage > 100_000 || !(BANK_FILTERS as readonly string[]).includes(status))
-      return json({ error: "Filtro inválido." }, 400);
-    return json(await listBankEntries({ accountId, page: rawPage, status: status as BankFilter, month }));
-  } catch { return json({ error: "Não foi possível consultar o extrato. Tente novamente." }, 503); }
+    if (view !== null) return invalid();
+    const category = params.get("category") || null;
+    if (category && !CATEGORY_CODE_PATTERN.test(category)) return invalid();
+    const situationParam = params.get("situation");
+    const legacy = params.get("status");
+    let filter: { direction: BankDirection | null; situation: BankSituationFilter };
+    if (situationParam !== null || directionParam !== null || legacy === null) {
+      const situation = situationParam ?? "all";
+      if (!(BANK_SITUATION_FILTERS as readonly string[]).includes(situation) || (direction === "debit" && situation === "matched")) return invalid();
+      filter = { direction, situation: situation as BankSituationFilter };
+    } else {
+      if (!Object.hasOwn(LEGACY_STATUS, legacy)) return invalid();
+      filter = LEGACY_STATUS[legacy];
+    }
+    return json(await listBankEntries({ accountId, page, month, category, search, ...filter }));
+  } catch (caught) { return readFailure(caught); }
 }
 
 export async function POST(request: NextRequest) {

@@ -75,14 +75,22 @@ export async function listReservationFinancialReceipts(reservationExternalId: st
     return { state: "connected" as const, receipts: [...receipts.values()].sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate)) };
   } catch { return { state: "unavailable" as const, receipts: [] as FinancialReceipt[] }; }
 }
-export async function listFinancialReceipts(input: { page?: number; pageSize?: number; filters?: FinancialReceiptFilters } = {}) {
+/**
+ * ids: quando a página já foi escolhida por outro filtro (situação no extrato, busca), lista exatamente essas entradas
+ * (no máximo 100), na mesma ordem de sempre; page e filters são ignorados e count é a quantidade devolvida.
+ */
+export async function listFinancialReceipts(input: { page?: number; pageSize?: number; filters?: FinancialReceiptFilters; ids?: readonly string[] } = {}) {
   const client = getClient();
   if (!client) return { state: "unavailable" as const };
   try {
     const property = await propertyId(client);
     const page = Math.max(1, input.page ?? 1), pageSize = Math.min(100, Math.max(1, input.pageSize ?? 50));
-    const { data, error, count } = await queryReceipts(client, property, input.filters ?? {})
-      .order("effective_date", { ascending: false }).order("id", { ascending: false }).range((page - 1) * pageSize, page * pageSize - 1);
+    const ids = input.ids ? [...new Set(input.ids)].slice(0, 100) : null;
+    if (ids && !ids.length) return { state: "connected" as const, receipts: [] as FinancialReceipt[], count: 0, page: 1, pageSize };
+    const { data, error, count } = ids
+      ? await queryReceipts(client, property, {}).in("id", ids).order("effective_date", { ascending: false }).order("id", { ascending: false }).range(0, ids.length - 1)
+      : await queryReceipts(client, property, input.filters ?? {})
+        .order("effective_date", { ascending: false }).order("id", { ascending: false }).range((page - 1) * pageSize, page * pageSize - 1);
     if (error) throw error;
     const receipts = (data as ReceiptRow[]).map(mapReceipt);
     if (receipts.length) {
