@@ -15,7 +15,7 @@ export async function POST(request: NextRequest) {
     const messages: Record<string, string> = {
       IDEMPOTENCY_CONFLICT: "Esta entrada já foi registrada. Feche a janela e atualize a lista antes de editar.",
       FINANCIAL_ACCOUNT_REQUIRED: "Cadastre e selecione uma conta ativa antes de registrar a entrada.",
-      FINANCIAL_ACCOUNT_METHOD_MISMATCH: "Selecione uma conta bancária para Pix/transferência ou um caixa para dinheiro.",
+      FINANCIAL_ACCOUNT_METHOD_MISMATCH: "Selecione uma conta bancária para Pix ou transferência.",
       RECEIPT_BEFORE_OPENING_DATE: "A data do recebimento é anterior à abertura da conta.",
     };
     return noStore({ error: messages[code] ?? "Não foi possível confirmar o registro. Tente novamente nesta janela para evitar duplicidade." }, 503);

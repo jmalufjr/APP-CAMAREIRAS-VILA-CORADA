@@ -118,3 +118,13 @@ it("manages the settlement inside its own lot", () => {
     expect(html).toContain('/lotes?lote=98000000-0000-4000-8000-000000000001">Gerenciar lote');
   }
 });
+
+it("dinheiro na reserva aparece conciliado e com a forma Dinheiro, mesmo quando veio da Stays; cartão continua a conciliar", () => {
+  const html = (over: Partial<FinancialReceipt>) => renderToStaticMarkup(createElement(FinancialReceiptsManager, { receipts: [statementReceipt(over)], reservationReference: "AB12C", collectionMode: "direct" }));
+  for (const over of [{ method: "cash", status: "reconciled" }, { method: "other", description: "Dinheiro (Stays)" }] as const) {
+    expect(html(over)).toContain("Conciliada");
+    expect(html(over)).toContain("Dinheiro · Banco do Brasil");
+    expect(html(over)).not.toContain("A conciliar");
+  }
+  expect(html({ method: "other", description: "Consumo · cartão de crédito · conta 1" })).toContain("A conciliar");
+});
