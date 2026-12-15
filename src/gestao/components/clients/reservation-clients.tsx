@@ -75,6 +75,7 @@ export function ReservationClients({ reference, slots, clients, readOnly, fallba
     </> : null}
     <p className={styles.foot}>Corrigir aqui vale para o cadastro do cliente e para as próximas notas. A Stays nunca troca o que foi corrigido.</p>
 
+    {/* Dentro de #gestao-root, e não no body: as cores do tema do site (data-tema) só valem dentro dele. */}
     {editing && (current || editing.kind === "slot") && typeof document !== "undefined" ? createPortal(<div className={`${formStyles.dialogBack} ${styles.vars}`} role="presentation"
       onClick={event => { if (event.target === event.currentTarget) setEditing(null); }}>
       <div className={formStyles.dialogBox} role="dialog" aria-modal="true" aria-label={current ? `Cadastro de ${current.name}` : "Pessoa da reserva"}>
@@ -83,7 +84,7 @@ export function ReservationClients({ reference, slots, clients, readOnly, fallba
             reservation={{ reference, title: editing.titular ? "Titular da reserva" : `Hóspede ${editing.number}` }}
             onCancel={() => setEditing(null)} onSaved={() => setEditing(null)}/> : null}
       </div>
-    </div>, document.body) : null}
+    </div>, document.getElementById("gestao-root") ?? document.body) : null}
   </div>;
 }
 
