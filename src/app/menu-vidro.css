@@ -6,7 +6,8 @@
  */
 .menu-vidro,
 .menu-vidro-gaveta,
-.menu-vidro-barra {
+.menu-vidro-barra,
+.vidro-tons {
   --mv-tinta: color-mix(in srgb, var(--sidebar) 50%, transparent);
   --mv-fio: color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);
   --mv-passar: linear-gradient(rgb(255 255 255 / 0.6), rgb(255 255 255 / 0.25));
@@ -24,7 +25,7 @@
   --mv-fiscal: #b07a22;
   --mv-mola: linear(0, 0.06, 0.22 8%, 0.62 22%, 0.86 34%, 0.97 46%, 1.012 58%, 1.014 68%, 1.004 84%, 1);
 }
-:is(.dark, .dark-blue) :is(.menu-vidro, .menu-vidro-gaveta, .menu-vidro-barra) {
+:is(.dark, .dark-blue) :is(.menu-vidro, .menu-vidro-gaveta, .menu-vidro-barra, .vidro-tons) {
   --mv-passar: linear-gradient(rgb(255 255 255 / 0.14), rgb(255 255 255 / 0.05));
   --mv-passar-borda: rgb(255 255 255 / 0.2);
   --mv-pastilha: linear-gradient(rgb(255 255 255 / 0.22), rgb(255 255 255 / 0.1));
@@ -38,6 +39,40 @@
   --mv-luz-fraca: rgb(255 255 255 / 0.12);
   --mv-contorno: rgb(0 0 0 / 0.25);
   --mv-sombra: 18px 0 48px -16px rgb(0 0 0 / 0.6), 4px 0 14px -6px rgb(0 0 0 / 0.35);
+}
+
+/*
+ * O mesmo vidro nos botões, filtros e barras de uma tela: a classe .vidro-tons entra no elemento de fora e o CSS da tela
+ * usa os tons daqui (--mv-*, --vd-*). Só em controles: lista e tabela continuam com fundo firme, para ler bem.
+ */
+.vidro-tons {
+  --vd-marca: var(--primary-foreground);
+  --vd-trilho: color-mix(in srgb, var(--foreground) 7%, transparent);
+  --vd-trilho-sombra: inset 0 1px 3px rgb(43 20 20 / 0.12);
+  --vd-borda: color-mix(in srgb, var(--foreground) 15%, transparent);
+  --vd-borda-forte: color-mix(in srgb, var(--foreground) 34%, transparent);
+  --vd-campo: linear-gradient(rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.6));
+  --vd-campo-sombra: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 1px 2px rgb(43 20 20 / 0.06);
+  --vd-alto-sombra: inset 0 1px 0 rgb(255 255 255 / 1), 0 2px 4px rgb(43 20 20 / 0.06), 0 8px 18px -8px rgb(43 20 20 / 0.26);
+  --vd-botao-luz: linear-gradient(rgb(255 255 255 / 0.2), rgb(255 255 255 / 0) 60%);
+  --vd-botao-sombra: inset 0 1px 0 rgb(255 255 255 / 0.28), 0 6px 14px -6px rgb(43 20 20 / 0.5);
+  --vd-barra: color-mix(in srgb, var(--card) 66%, transparent);
+  --vd-barra-sombra: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 18px 40px -14px rgb(43 20 20 / 0.36), 0 3px 10px rgb(43 20 20 / 0.08);
+  --vd-painel-sombra: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 14px 34px -20px rgb(43 20 20 / 0.28);
+}
+:is(.dark, .dark-blue) .vidro-tons {
+  --vd-trilho: rgb(0 0 0 / 0.2);
+  --vd-trilho-sombra: inset 0 1px 3px rgb(0 0 0 / 0.28);
+  --vd-borda: rgb(255 255 255 / 0.18);
+  --vd-borda-forte: rgb(255 255 255 / 0.45);
+  --vd-campo: linear-gradient(rgb(255 255 255 / 0.13), rgb(255 255 255 / 0.06));
+  --vd-campo-sombra: inset 0 1px 0 rgb(255 255 255 / 0.1), 0 1px 2px rgb(0 0 0 / 0.14);
+  --vd-alto-sombra: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 8px 18px -8px rgb(0 0 0 / 0.5);
+  --vd-botao-luz: linear-gradient(rgb(255 255 255 / 0.4), rgb(255 255 255 / 0) 60%);
+  --vd-botao-sombra: inset 0 1px 0 rgb(255 255 255 / 0.6), 0 8px 16px -8px rgb(0 0 0 / 0.5);
+  --vd-barra: color-mix(in srgb, var(--card) 62%, transparent);
+  --vd-barra-sombra: inset 0 1px 0 rgb(255 255 255 / 0.2), 0 18px 40px -12px rgb(0 0 0 / 0.6);
+  --vd-painel-sombra: inset 0 1px 0 rgb(255 255 255 / 0.1), 0 16px 34px -20px rgb(0 0 0 / 0.5);
 }
 
 /* ---- O vidro -------------------------------------------------------------------------------------------------- */

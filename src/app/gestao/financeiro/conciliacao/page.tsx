@@ -22,7 +22,7 @@ export default async function ReconciliationPage({ searchParams }: { searchParam
     const [accounts, cookieStore, raw] = await Promise.all([listBankAccounts().catch(() => null), cookies(), searchParams]);
     const initial = parseReconciliationQuery(raw, (accounts ?? []).map(account => account.id));
     const readOnly = getBoundSessionIdentity(cookieStore.getAll())?.readOnly === true;
-    return <section className={`financialWorkspace financeAreaWorkspace ${styles.workspace}`}>
+    return <section className={`financialWorkspace financeAreaWorkspace vidro-tons ${styles.workspace}`}>
       <PagePerformanceReporter routeKey="financial_receipts"/>
       <FinancialAreaHeading active="receipts" eyebrow="Financeiro" title="Conciliação bancária" description="Compare o extrato do banco com as entradas do Vila Corada, sem duplicar dinheiro."/>
       <nav className={styles.sectionNav} aria-label="Áreas financeiras"><Link href={gestaoPath("/financeiro/transacoes")}>Transações</Link><span aria-current="page">Conciliação</span></nav>

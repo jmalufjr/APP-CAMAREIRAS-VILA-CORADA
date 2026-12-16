@@ -4,10 +4,10 @@
 .workspace :global(.financeAreaHeadingCopy p) { color: #99713b; margin-bottom: .32rem; }
 .workspace :global(.financeAreaHeadingCopy h1) { color: #482132; font-size: clamp(1.8rem, 3.2vw, 2.5rem); line-height: 1.05; }
 .workspace :global(.financeAreaHeadingCopy > span) { color: #786a64; font-size: .72rem; margin-top: .32rem; }
-.sectionNav { align-items: center; display: flex; gap: .3rem; margin: -.2rem 0 .85rem; }
-.sectionNav a, .sectionNav span { border: 1px solid transparent; border-radius: .5rem; color: #715c63; font-size: .68rem; font-weight: 750; min-height: 2.75rem; padding: .72rem .95rem; text-decoration: none; }
-.sectionNav span { background: #4c2538; color: #fffaf5; }
-.sectionNav a:hover { background: #f5eee7; border-color: #e6d8cc; }
+.sectionNav { align-items: center; background: var(--vd-trilho); border-radius: .85rem; box-shadow: var(--vd-trilho-sombra); display: flex; gap: .2rem; margin: -.2rem 0 .95rem; padding: .22rem; width: max-content; }
+.sectionNav a, .sectionNav span { border: 1px solid transparent; border-radius: .68rem; color: #715c63; font-size: .68rem; font-weight: 750; min-height: 2.75rem; padding: .78rem 1rem; text-decoration: none; transition: background-color .16s ease, color .16s ease; }
+.sectionNav span { background: var(--mv-pastilha); border-color: var(--mv-pastilha-borda); box-shadow: var(--mv-pastilha-sombra); color: #482132; }
+.sectionNav a:hover { background: var(--mv-passar); border-color: var(--mv-passar-borda); color: #482132; }
 .sectionNav a:focus-visible { outline: 3px solid #b99655; outline-offset: 2px; }
 .notice { align-items: baseline; background: #fff8e8; border: 1px solid #ead8ae; display: flex; gap: .65rem; margin-bottom: .8rem; padding: .7rem .9rem; }
 .notice strong { color: #805d24; font-size: .67rem; white-space: nowrap; }
