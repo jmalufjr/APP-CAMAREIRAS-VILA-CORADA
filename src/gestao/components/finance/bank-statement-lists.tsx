@@ -15,7 +15,6 @@ function OpenLink({ href, label, children }: { href: string; label: string; chil
     {children}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true"><path d="M9 5h10v10M19 5 6 18"/></svg></Link>;
 }
 const receiptHref = (id: string) => `/financeiro/transacoes?receiptId=${encodeURIComponent(id)}`;
-const entryHref = (id: string) => `/financeiro/transacoes?entryId=${encodeURIComponent(id)}`;
 const ReservationLink = ({ reference }: { reference: string }) =>
   <OpenLink href={`/reservas/${encodeURIComponent(reference)}`} label={`Reserva ${reference}, abrir`}>Reserva {reference}</OpenLink>;
 
@@ -97,6 +96,7 @@ export function BankEntryRow({ entry, pick, selectable, readOnly, busy, describe
     <b className={styles.amount} data-sign={credit ? "credit" : "debit"}>{signedMoney(entry.amountCents)}</b>
   </>;
   const matched = entry.situation === "matched";
+  const codes = reservationCodes(entry.reservationReference), canReclassify = categorized && !readOnly && !entry.refundOf;
   return <li className={styles.row} data-picked={pick.picked} data-situation={entry.situation} data-flow={pick.picked ? flow : undefined}>
     {selectable && !matched ? <label className={styles.rowMain} data-blocked={!pick.allowed}>
       <input type="checkbox" checked={pick.picked} disabled={!pick.allowed || busy} onChange={onToggle}
@@ -104,19 +104,18 @@ export function BankEntryRow({ entry, pick, selectable, readOnly, busy, describe
       {body}
     </label> : <div className={styles.rowMain} data-static="true"><span className={styles.rowMark} data-done={matched} aria-hidden="true">{matched ? "✓" : ""}</span>{body}</div>}
     {matched ? <div className={styles.rowFoot}>
-      <OpenLink href={entryHref(entry.id)} label={`Abrir transação ${title}, ${signedMoney(entry.amountCents)}`}>Abrir transação</OpenLink>
+      {entry.receipts.length === 1 ? <OpenLink href={receiptHref(entry.receipts[0].id)} label={`Abrir transação ${title}, ${signedMoney(entry.amountCents)}`}>Abrir transação</OpenLink> : null}
       <span>Ligada a {entry.receipts.length ? entry.receipts.map((receipt, index) => <span key={receipt.id} title={money(receipt.amountCents)}>{index ? ", " : ""}
         <OpenLink href={receiptHref(receipt.id)} label={`${receipt.code}, abrir transação`}>{receipt.code}</OpenLink></span>) : "entrada do sistema"}
         {entry.groupSize > 1 ? ` · junto com ${entry.groupSize === 2 ? "outra entrada do banco" : `outras ${entry.groupSize - 1} entradas do banco`}` : ""}
-        {entry.refunds.length ? <em> · já descontada a devolução de {entry.refunds.map((refund, index) => <span key={refund.id}>{index ? ", " : ""}<OpenLink href={entryHref(refund.id)}
-          label={`Devolução de ${money(Math.abs(refund.amountCents))}, abrir transação`}>{money(Math.abs(refund.amountCents))} em {shortDate(refund.postedOn)}</OpenLink></span>)}</em> : null}
+        {entry.refunds.length ? <em> · já descontada a devolução de {entry.refunds.map((refund, index) => <span key={refund.id}>{index ? ", " : ""}{money(Math.abs(refund.amountCents))} em {shortDate(refund.postedOn)}</span>)}</em> : null}
         {entry.differenceCents !== 0 ? <em> · diferença aceita de {signedMoney(entry.differenceCents)}</em> : null}</span>
       {!readOnly ? <button type="button" className={styles.rowAction} disabled={busy} onClick={onUndo}>Desfazer</button> : null}
     </div> : null}
-    {!matched ? <div className={styles.rowFoot} data-align="end">
-      <OpenLink href={entryHref(entry.id)} label={`Abrir transação ${title}, ${signedMoney(entry.amountCents)}`}>Abrir transação</OpenLink>
-      {reservationCodes(entry.reservationReference).map(code => <ReservationLink key={code} reference={code}/>)}
-      {categorized && !readOnly && !entry.refundOf ? <>
+    {/* Movimento do banco ainda sem par não tem transação para abrir: o que não veio do sistema só existe aqui. */}
+    {!matched && (codes.length || canReclassify) ? <div className={styles.rowFoot} data-align="end">
+      {codes.map(code => <ReservationLink key={code} reference={code}/>)}
+      {canReclassify ? <>
         <button type="button" className={styles.rowAction} disabled={busy} onClick={onReclassify}>Mudar</button>
         <button type="button" className={styles.rowAction} disabled={busy} onClick={onUnclassify}>Tirar classificação</button>
       </> : null}

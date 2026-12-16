@@ -73,7 +73,12 @@ describe("linhas da conciliação", () => {
   it("toda transação abre em outra aba, com a reserva junto", () => {
     const bank = renderToStaticMarkup(<ul><BankEntryRow entry={entry({ id: "e9", reservationReference: "AB12C" })} pick={entryPickState("credit", entry({ id: "e9" }), [], 0)}
       selectable readOnly busy={false} onToggle={noop} onUndo={noop} onReclassify={noop} onUnclassify={noop}/></ul>);
-    for (const text of ["entryId=e9", "Abrir transação", "/reservas/AB12C", 'target="_blank"']) expect(bank).toContain(text);
+    for (const text of ["/reservas/AB12C", 'target="_blank"']) expect(bank).toContain(text);
+    // Movimento do banco sem par não existe em Transações; o conciliado abre a entrada do sistema.
+    expect(bank).not.toContain("/financeiro/transacoes");
+    const matched = renderToStaticMarkup(<ul><BankEntryRow entry={entry({ id: "e7", situation: "matched", receipts: [{ id: "r7", code: "REC-7", amountCents: 100 }] })} pick={entryPickState("credit", entry({ id: "e7" }), [], 0)}
+      selectable readOnly busy={false} onToggle={noop} onUndo={noop} onReclassify={noop} onUnclassify={noop}/></ul>);
+    for (const text of ["receiptId=r7", "Abrir transação"]) expect(matched).toContain(text);
     const free = renderToStaticMarkup(<ul><BankEntryRow entry={entry({ id: "e8", reservationReference: "AB12C, AB13D/Suite 3" })} pick={entryPickState("credit", entry({ id: "e8" }), [], 0)}
       selectable readOnly busy={false} onToggle={noop} onUndo={noop} onReclassify={noop} onUnclassify={noop}/></ul>);
     expect([...free.matchAll(/reservas\/([^"]+)"/g)].map(match => match[1])).toEqual(["AB12C", "AB13D"]);

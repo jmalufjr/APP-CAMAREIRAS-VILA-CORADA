@@ -17,7 +17,7 @@ vi.mock("@supabase/supabase-js", () => ({ createClient: () => ({
   },
 }) }));
 
-import { listReceiptIdsByFilter, getStatementMovement, listReceiptOverview, listStatementMovements, transactionsSummary } from "./transactions-overview.server";
+import { listReceiptOverview, listStatementMovements, listTransactions, transactionsSummary } from "./transactions-overview.server";
 
 const queue = (table: string, ...results: { data?: unknown; error?: unknown; count?: number }[]) => { mock.results[table] = [...(mock.results[table] ?? []), ...results]; };
 const stepsOf = (table: string) => mock.calls.find(call => call.table === table)?.steps ?? [];
@@ -126,27 +126,6 @@ describe("listStatementMovements", () => {
   });
 });
 
-describe("getStatementMovement", () => {
-  it("lê um movimento da propriedade pelo id; inexistente devolve null", async () => {
-    queue("bank_statement_entries", { data: { id: "e1", account_id: "bank", posted_on: "2026-08-04", amount_cents: -4000, description: "Boleto · CELPE", document_number: "77",
-      bank_type: null, matched_at: null, category_code: null, category_note: null, reservation_reference: null, difference_cents: 0 } });
-    queue("financial_accounts", accounts);
-    expect(await getStatementMovement("e1")).toMatchObject({ id: "e1", accountName: "Banco do Brasil", amountCents: -4000, situation: "open" });
-    expect(stepsOf("bank_statement_entries")).toEqual(expect.arrayContaining([["eq", "property_id", "property"], ["eq", "id", "e1"]]));
-    queue("properties", { data: { id: "property" } }); queue("bank_statement_entries", { data: null });
-    expect(await getStatementMovement("nao-existe")).toBeNull();
-  });
-  it("conciliado traz a entrada do sistema a que está ligado", async () => {
-    queue("bank_statement_entries", { data: { id: "e2", account_id: "bank", posted_on: "2026-08-04", amount_cents: 4000, description: "Pix", document_number: null,
-      bank_type: null, matched_at: "2026-08-05T10:00:00Z", category_code: null, category_note: null, reservation_reference: null, difference_cents: 0 } });
-    queue("financial_accounts", accounts);
-    queue("bank_statement_matches", { data: [{ receipt_id: "r1" }] });
-    queue("financial_receipts", { data: [{ id: "r1", receipt_code: "REC-1", amount_cents: 4000 }] });
-    expect(await getStatementMovement("e2")).toMatchObject({ situation: "matched", receipts: [{ id: "r1", code: "REC-1", amountCents: 4000 }] });
-    expect(stepsOf("bank_statement_matches")).toEqual(expect.arrayContaining([["eq", "entry_id", "e2"], ["is", "revoked_at", null]]));
-  });
-});
-
 describe("listReceiptOverview", () => {
   it("devolve tipo, reserva e situação no extrato de cada entrada", async () => {
     queue("financial_receipts", { data: [{ id: "r1", method: "pix", account_id: "bank" }, { id: "r2", method: "other", account_id: "cash" }] });
@@ -162,39 +141,35 @@ describe("listReceiptOverview", () => {
   });
 });
 
-describe("listReceiptIdsByFilter", () => {
+describe("listTransactions", () => {
   const rows = [
     { id: "r1", receipt_code: "REC-1", description: "Depósito João", amount_cents: 50000, method: "pix", account_id: "bank", status: "unmatched" },
     { id: "r2", receipt_code: "REC-2", description: null, amount_cents: 30000, method: "bank_transfer", account_id: "bank", status: "reconciled" },
     { id: "r3", receipt_code: "REC-3", description: "Balcão", amount_cents: 8000, method: "cash", account_id: "cash", status: "unmatched" },
     { id: "r4", receipt_code: "REC-4", description: "Estornada", amount_cents: 2000, method: "pix", account_id: "bank", status: "cancelled" },
   ];
-  it("separa com extrato, sem extrato e dinheiro, sem as canceladas", async () => {
-    for (const [state, expected] of [["with", ["r2"]], ["without", ["r1"]], ["cash", ["r3"]]] as const) {
-      mock.calls.length = 0; mock.results = {};
-      queue("properties", { data: { id: "property" } });
-      queue("financial_receipts", { data: rows });
-      queue("bank_statement_matches", { data: [{ receipt_id: "r2" }] });
-      queue("financial_accounts", accounts);
-      expect(await listReceiptIdsByFilter({ dateFrom: "2026-08-01", dateTo: "2026-08-31", bankStates: [state] })).toEqual(expected);
-    }
-    expect(stepsOf("financial_receipts")).toEqual(expect.arrayContaining([["gte", "effective_date", "2026-08-01"], ["lte", "effective_date", "2026-08-31"]]));
-  });
-  it("só com busca mantém a ordem da lista e não consulta o extrato", async () => {
+  it("diz a situação de cada uma, na ordem da lista", async () => {
     queue("financial_receipts", { data: rows });
-    expect(await listReceiptIdsByFilter({ search: "joao", method: "pix" })).toEqual(["r1"]);
+    queue("bank_statement_matches", { data: [{ receipt_id: "r2" }] });
+    queue("financial_accounts", accounts);
+    expect(await listTransactions({ dateFrom: "2026-08-01", dateTo: "2026-08-31" })).toEqual([{ id: "r1", cents: 50000, state: "without" }, { id: "r2", cents: 30000, state: "with" },
+      { id: "r3", cents: 8000, state: "cash" }, { id: "r4", cents: 2000, state: "cancelled" }]);
+    expect(stepsOf("financial_receipts")).toEqual(expect.arrayContaining([["gte", "effective_date", "2026-08-01"], ["lte", "effective_date", "2026-08-31"]]));
+    expect(mock.calls.some(call => call.table === "bank_statement_entries")).toBe(false);
+  });
+  it("forma e busca por descrição ou valor", async () => {
+    queue("financial_receipts", { data: rows });
+    expect((await listTransactions({ search: "joao", method: "pix" })).map(row => row.id)).toEqual(["r1"]);
     expect(stepsOf("financial_receipts")).toContainEqual(["eq", "method", "pix"]);
-    expect(mock.calls.some(call => call.table === "bank_statement_matches")).toBe(false);
-    mock.calls.length = 0; mock.results = {};
     queue("properties", { data: { id: "property" } }); queue("financial_receipts", { data: rows });
-    expect(await listReceiptIdsByFilter({ search: "20,00" })).toEqual(["r4"]);
+    expect((await listTransactions({ search: "20,00" })).map(row => row.id)).toEqual(["r4"]);
   });
   it("busca também pelo hóspede e pelo código da reserva, como na Conciliação", async () => {
     queue("financial_receipts", { data: rows });
     queue("reservation_receivables", { data: [{ reservation_external_id: "x1", guest_name: "Mária de Souza" }] });
     queue("stay_charges", { data: [] }, { data: [{ id: "ch1" }] });
     queue("receipt_distributions", { data: [{ receipt_id: "r2" }] });
-    expect(await listReceiptIdsByFilter({ search: "Maria Souza" })).toEqual(["r2"]);
+    expect((await listTransactions({ search: "Maria Souza" })).map(row => row.id)).toEqual(["r2"]);
     expect(mock.calls.find(call => call.table === "reservation_receivables")?.steps).toContainEqual(["ilike", "guest_name", "%m_r__%s__z_%"]);
     expect(mock.calls.find(call => call.table === "stay_charges")?.steps).toContainEqual(["ilike", "reservation_reference", "%Maria Souza%"]);
   });

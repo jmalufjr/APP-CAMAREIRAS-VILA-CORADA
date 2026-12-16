@@ -1,14 +1,14 @@
 import "server-only";
 import { PENDING_CREDIT_CATEGORIES, cleanSearch, isPendingCategory, receiptBankState, searchesText, type BankSituation, type ReceiptBankState } from "./bank-entry-situation";
 import {
-  BANK_ENTRY_COLUMNS, bankCategoryLabels, bankEntrySearchFilter, bankReadError, bankScope, deductedRefunds, mapBankEntry, matchedReceiptIds,
-  readAllRows, readByIds, receiptContexts, refundedCredits, receiptIdsByReservationSearch, type BankDb, type BankEntry, type BankEntryRow, type ReceiptContext,
+  BANK_ENTRY_COLUMNS, bankCategoryLabels, bankEntrySearchFilter, bankReadError, bankScope, mapBankEntry, matchedReceiptIds, readAllRows, readByIds,
+  receiptContexts, receiptIdsByReservationSearch, refundedCredits, type BankDb, type BankEntry, type BankEntryRow, type ReceiptContext,
 } from "./bank-statements.server";
 import {
   RECEIPT_KIND_LABELS, buildBreakdown, receiptKind, resolvedShare,
   type BreakdownLine, type MoneyLine, type ReceiptKind, type ResolvedShare,
 } from "./transaction-classification";
-import { receiptMatchesSearch } from "./transactions-view";
+import { receiptMatchesSearch, type TransactionState } from "./transactions-view";
 
 /** Período da tela de Transações: datas AAAA-MM-DD já validadas; sem data = sem limite daquele lado. */
 export type TransactionPeriod = { dateFrom?: string | null; dateTo?: string | null };
@@ -125,29 +125,9 @@ export async function transactionsSummary(period: TransactionPeriod = {}): Promi
 }
 
 export type StatementMovementKind = "out" | "statement_only";
-/** Um movimento do extrato pelo id, em qualquer situação. null = não existe nesta propriedade. */
-export async function getStatementMovement(entryId: string): Promise<StatementMovement | null> {
-  const { db, property } = await bankScope();
-  const { data, error } = await db.from("bank_statement_entries").select(BANK_ENTRY_COLUMNS).eq("property_id", property).eq("id", entryId).maybeSingle();
-  if (error) throw bankReadError(error);
-  if (!data) return null;
-  const [labels, accounts] = await Promise.all([bankCategoryLabels(db), accountKinds(db, property)]);
-  const row = data as unknown as BankEntryRow;
-  let receipts: BankEntry["receipts"] = [];
-  if (row.matched_at) {
-    const matches = await db.from("bank_statement_matches").select("receipt_id").eq("property_id", property).eq("entry_id", row.id).is("revoked_at", null).limit(100);
-    if (matches.error) throw bankReadError(matches.error);
-    const linked = await db.from("financial_receipts").select("id,receipt_code,amount_cents").eq("property_id", property)
-      .in("id", (matches.data ?? []).map(match => match.receipt_id)).order("receipt_code");
-    if (linked.error) throw bankReadError(linked.error);
-    receipts = (linked.data ?? []).map(receipt => ({ id: receipt.id, code: receipt.receipt_code, amountCents: Number(receipt.amount_cents) }));
-  }
-  const [refunds, refundedFrom] = await Promise.all([deductedRefunds(db, property, row.matched_at ? [row.id] : []), refundedCredits(db, property, [row])]);
-  return { ...mapBankEntry(row, labels, { receipts, refunds: refunds.get(row.id) ?? [], refundOf: row.refund_of_entry_id ? refundedFrom.get(row.refund_of_entry_id) ?? null : null }), accountId: row.account_id, accountName: accounts.get(row.account_id)?.name ?? "Conta bancária" };
-}
 export type StatementMovement = BankEntry & { accountId: string; accountName: string };
 /**
- * Movimentos do extrato para a tela de Transações, em todas as contas bancárias (ou em uma só):
+ * Movimentos do extrato em todas as contas bancárias (ou em uma só):
  *   - "out": saídas (débitos); situation escolhe em aberto, classificadas ou todas;
  *   - "statement_only": créditos não ligados a entrada do sistema ("Só no extrato"); situation separa os pendentes dos que não precisam.
  * category aceita o código da categoria ou "sem_classificacao" (só para saídas).
@@ -218,39 +198,28 @@ export async function listReceiptOverview(receiptIds: readonly string[]): Promis
 }
 
 /**
- * Ids das entradas do sistema do período que passam nos filtros que a listagem comum não sabe aplicar: situação no
- * extrato ("Conciliada", "Pendente", "Dinheiro") e busca por código, descrição, valor, código da reserva ou nome do
- * hóspede (a mesma busca da coluna "No sistema" da Conciliação). Lê o período inteiro e
- * devolve na ordem da lista (mais recentes primeiro); quem chama corta a página.
- * Com filtro de situação, entradas canceladas ficam de fora.
+ * As entradas do sistema do período, com o valor e a situação de cada uma ("with" ligada ao extrato, "without" pendente,
+ * "cash" não passa no banco da pousada, "cancelled"), na ordem da lista (mais recentes primeiro). A busca vale para código,
+ * descrição, valor, código da reserva ou nome do hóspede (a mesma da coluna "No sistema" da Conciliação). Lê o período
+ * inteiro: quem chama soma as abas e corta a página.
  */
-export async function listReceiptIdsByFilter(input: TransactionPeriod & {
-  /** Situações aceitas. Vazio ou ausente = todas. */
-  bankStates?: readonly ReceiptBankState[] | null; search?: string | null; method?: string | null; status?: string | null;
-}): Promise<string[]> {
+export async function listTransactions(input: TransactionPeriod & { search?: string | null; method?: string | null }): Promise<{ id: string; cents: number; state: TransactionState }[]> {
   const { db, property } = await bankScope();
   type Row = { id: string; receipt_code: string; description: string | null; amount_cents: number | string; method: string; account_id: string; status: string };
-  const text = cleanSearch(input.search ?? "");
-  const states = input.bankStates?.length ? input.bankStates : null;
+  const search = input.search ?? "", text = cleanSearch(search);
   const [rows, matched, accounts, byReservation] = await Promise.all([
     readAllRows<Row>((from, to) => {
       let query = db.from("financial_receipts").select("id,receipt_code,description,amount_cents,method,account_id,status").eq("property_id", property);
       if (input.dateFrom) query = query.gte("effective_date", input.dateFrom);
       if (input.dateTo) query = query.lte("effective_date", input.dateTo);
       if (input.method) query = query.eq("method", input.method);
-      if (input.status) query = query.eq("status", input.status);
       return query.order("effective_date", { ascending: false }).order("id", { ascending: false }).range(from, to);
     }),
-    states ? matchedReceiptIds(db, property) : Promise.resolve(new Set<string>()),
-    states ? accountKinds(db, property) : Promise.resolve(new Map<string, { name: string; kind: string }>()),
-    text.length >= 3 && searchesText(input.search ?? "") ? receiptIdsByReservationSearch(db, property, text) : Promise.resolve(new Set<string>()),
+    matchedReceiptIds(db, property),
+    accountKinds(db, property),
+    text.length >= 3 && searchesText(search) ? receiptIdsByReservationSearch(db, property, text) : Promise.resolve(new Set<string>()),
   ]);
-  return rows.filter(row => {
-    if (states) {
-      if (row.status === "cancelled") return false;
-      if (!states.includes(receiptBankState({ method: row.method, description: row.description, matched: matched.has(row.id), accountKind: accounts.get(row.account_id)?.kind ?? null }))) return false;
-    }
-    return byReservation.has(row.id)
-      || receiptMatchesSearch({ code: row.receipt_code, description: row.description, amountCents: Number(row.amount_cents) }, input.search ?? "");
-  }).map(row => row.id);
+  return rows.filter(row => byReservation.has(row.id) || receiptMatchesSearch({ code: row.receipt_code, description: row.description, amountCents: Number(row.amount_cents) }, search))
+    .map(row => ({ id: row.id, cents: Number(row.amount_cents), state: row.status === "cancelled" ? "cancelled"
+      : receiptBankState({ method: row.method, description: row.description, matched: matched.has(row.id), accountKind: accounts.get(row.account_id)?.kind ?? null }) }));
 }

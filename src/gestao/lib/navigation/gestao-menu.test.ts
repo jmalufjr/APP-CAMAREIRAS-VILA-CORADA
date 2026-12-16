@@ -26,6 +26,7 @@ describe("subitens de Gestão no menu do sistema principal", () => {
       "Financeiro: Contas -> /gestao/financeiro/contas",
       "Financeiro: Transações -> /gestao/financeiro/transacoes",
       "Financeiro: Conciliação bancária -> /gestao/financeiro/conciliacao",
+      "Financeiro: Relatório financeiro -> /gestao/financeiro/relatorio",
       "Fiscal: Visão geral -> /gestao/fiscal",
       "Fiscal: Emitir notas -> /gestao/fiscal/emissao",
       "Fiscal: Notas emitidas -> /gestao/fiscal/emitidas",

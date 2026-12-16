@@ -1,0 +1,27 @@
+/* Relatório financeiro: números do período e quebra por categoria. Mesma linguagem de Transações e Conciliação. */
+.screen{display:grid;gap:1.4rem;min-width:0;color:#392a34}
+.figures{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));overflow:hidden;border:1px solid var(--vd-borda);border-radius:6px;background:#fffdf9;box-shadow:var(--vd-painel-sombra)}
+.figures article{display:grid;align-content:start;gap:.3rem;min-width:0;padding:1.15rem 1.25rem 1.2rem}
+.figures article+article{border-left:1px solid var(--vd-borda)}
+.figures span{display:flex;align-items:center;gap:.4rem;min-height:1.05rem;color:#5b4d54;font-size:.78rem;font-weight:700}
+.figures svg{width:1.05rem;height:1.05rem}
+.figures strong{color:#522b40;font-size:clamp(1.3rem,2.3vw,1.75rem);font-weight:600;line-height:1.15;letter-spacing:-.02em;font-variant-numeric:lining-nums tabular-nums;white-space:nowrap}
+.figures [data-tone=in] strong,.figures [data-flow-arrow=in]{color:#286045}
+.figures [data-tone=out] strong{color:#a5343a}
+.figures [data-flow-arrow=out]{color:#c0282d}
+/* Nos temas escuros a troca automática deixaria a seta rosada; hsl() fica de fora dela. */
+:global(:is(.dark,.dark-blue)) .figures [data-flow-arrow=out]{color:hsl(0 100% 70%)}
+.figures small{color:#72636a;font-size:.76rem;line-height:1.45;font-variant-numeric:tabular-nums}
+.note{margin:-.4rem 0 0;color:#72636a;font-size:.8rem;line-height:1.5}
+.breakdowns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.25rem}
+.unavailable{display:grid;place-items:center;min-height:6rem;margin:0;padding:1.25rem;border:1px solid var(--vd-borda);border-radius:6px;background:#fffdf9;color:#72636a;font-size:.84rem;text-align:center}
+@media(max-width:1020px){
+  .figures{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .figures article:nth-child(3){border-left:0}
+  .figures article:nth-child(n+3){border-top:1px solid var(--vd-borda)}
+  .breakdowns{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:680px){
+  .figures article{padding:.85rem .9rem .95rem}
+  .figures strong{font-size:clamp(1.05rem,5vw,1.3rem)}
+}

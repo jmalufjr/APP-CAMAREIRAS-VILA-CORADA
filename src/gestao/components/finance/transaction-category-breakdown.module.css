@@ -6,13 +6,9 @@
 .breakdown header strong { color: #286045; font-size: 1.05rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .breakdown[data-tone="out"] header strong { color: #a5343a; }
 .breakdown ol { list-style: none; margin: 0; padding: 0; }
-.breakdown li > a, .breakdown li > div { align-items: center; color: #422c38; column-gap: .9rem; display: grid; grid-template-columns: minmax(0, 1fr) minmax(3rem, var(--barra, 5.5rem)) 3rem minmax(6.6rem, auto); min-height: 3.1rem; padding: .5rem 1.1rem; text-decoration: none; }
+.breakdown li { align-items: center; color: #422c38; column-gap: .9rem; display: grid; grid-template-columns: minmax(0, 1fr) minmax(3rem, 5.5rem) 3rem minmax(6.6rem, auto); min-height: 3.1rem; padding: .5rem 1.1rem; }
 .breakdown li + li, .breakdown details { border-top: 1px solid #eee6dd; }
-.breakdown li > a { transition: background-color .16s ease; }
-.breakdown li > a:hover { background: #f9f5f1; }
-.breakdown li > a:hover b { text-decoration: underline; text-underline-offset: .2rem; }
-.breakdown :is(a, summary):focus-visible { outline: 3px solid #b99655; outline-offset: -3px; }
-.breakdown li[data-active="true"] > a { background: #f5eee7; box-shadow: inset 3px 0 #482132; }
+.breakdown summary:focus-visible { outline: 3px solid #b99655; outline-offset: -3px; }
 .label { min-width: 0; }
 .label b { font-size: .82rem; font-weight: 700; overflow-wrap: anywhere; }
 .label small { color: #786a64; display: block; font-size: .7rem; margin-top: .1rem; }
@@ -31,7 +27,7 @@
 .breakdown summary b { color: #786a64; font-variant-numeric: tabular-nums; font-weight: 600; margin-left: auto; }
 .empty { color: #786a64; font-size: .8rem; line-height: 1.5; margin: 0; padding: 1rem 1.1rem 1.1rem; }
 @media (max-width: 560px) {
-  .breakdown li > a, .breakdown li > div { column-gap: .6rem; grid-template-columns: minmax(0, 1fr) 3rem minmax(5.8rem, auto); padding: .55rem .9rem; row-gap: .4rem; }
+  .breakdown li { column-gap: .6rem; grid-template-columns: minmax(0, 1fr) 3rem minmax(5.8rem, auto); padding: .55rem .9rem; row-gap: .4rem; }
   .bar { grid-column: 1 / -1; grid-row: 2; height: .3rem; }
 }
 @media (prefers-reduced-motion: reduce) { .breakdown summary::before { transition: none; } }

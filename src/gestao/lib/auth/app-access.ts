@@ -79,7 +79,7 @@ export function pagesForPath(pathname: string): readonly AppPageKey[] {
   if (pathname.startsWith("/hospedagem/receita") || pathname.startsWith("/api/hospedagem/receita")) return ["lodging_revenue"];
   if (pathname.startsWith("/hospedagem/despesas")) return ["lodging_expenses"];
   if (pathname.startsWith("/hospedagem/indices")) return ["lodging_indices"];
-  if (pathname.startsWith("/financeiro/transacoes") || pathname.startsWith("/financeiro/conciliacao") || pathname.startsWith("/financeiro/contas-a-receber") || pathname.startsWith("/api/financeiro/recebimentos") || pathname.startsWith("/api/financeiro/extratos")) return ["financial_receipts"];
+  if (pathname.startsWith("/financeiro/transacoes") || pathname.startsWith("/financeiro/conciliacao") || pathname.startsWith("/financeiro/relatorio") || pathname.startsWith("/financeiro/contas-a-receber") || pathname.startsWith("/api/financeiro/recebimentos") || pathname.startsWith("/api/financeiro/extratos")) return ["financial_receipts"];
   if (pathname.startsWith("/financeiro/contas") || pathname.startsWith("/api/financeiro/contas")) return ["financial_accounts"];
   if (pathname.startsWith("/bar/pdv")) return ["bar_pdv"];
   if (pathname.startsWith("/bar/receita")) return ["bar_revenue"];

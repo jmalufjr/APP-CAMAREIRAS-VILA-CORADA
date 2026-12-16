@@ -95,7 +95,6 @@ it("labels each entry with its bank statement situation, guest and reservation",
     },
   }));
   expect(html).toMatch(/data-bank="without"[^>]*>Pendente</);
-  expect(html).toContain("Entradas do sistema");
   expect(html).not.toContain("Extrato de transações");
   expect(html).toMatch(/data-bank="cash" title="Não passa no banco">Dinheiro</);
   expect(html).toMatch(/data-bank="with"[^>]*>Conciliada</);
