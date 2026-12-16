@@ -5,7 +5,9 @@ import { listFinancialAccounts, listFinancialAccountMovements } from "@/gestao/l
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Contas · Vila Corada" };
 export default async function FinancialAccountsPage({ searchParams }: { searchParams: Promise<{ account?: string }> }) {
-  const store = await listFinancialAccounts();
+  const loaded = await listFinancialAccounts();
+  // Banco primeiro: é a conta que a tela abre por padrão. As demais seguem em ordem alfabética.
+  const store = { ...loaded, accounts: [...loaded.accounts].sort((a, b) => Number(b.kind === "bank") - Number(a.kind === "bank")) };
   const accountId = (await searchParams).account;
   const selected = store.accounts.find(account => account.id === accountId) ?? store.accounts[0] ?? null;
   const movements = selected ? await listFinancialAccountMovements(selected.id) : { state: "connected" as const, movements: [] };

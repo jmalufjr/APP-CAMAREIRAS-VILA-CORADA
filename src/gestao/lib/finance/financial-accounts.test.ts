@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseFinancialAccountInput, validateFinancialAccountInput } from "./financial-accounts";
+import { accountAcceptsMethod, parseFinancialAccountInput, validateFinancialAccountInput } from "./financial-accounts";
 
 const bank = { id: null, requestId: "b5c0e241-9e16-41dc-9a4a-728178a243c0", expectedRevision: 0,
   name: "Conta principal", kind: "bank", bankCode: "001", bankName: "Banco de teste", agency: "0001",
@@ -28,6 +28,12 @@ describe("cadastro de contas", () => {
     expect(validateFinancialAccountInput({ ...bank, pixKey: "a" })).toEqual({
       input: null, error: "A chave Pix deve ter pelo menos 3 caracteres ou ficar em branco.",
     });
+  });
+  it("a conta do cartão só recebe cartão, e a Conta da Érika recebe qualquer método", () => {
+    const methods = ["bank_transfer", "pix", "cash", "credit_card", "debit_card", "other"] as const;
+    expect(methods.filter(method => accountAcceptsMethod("card", method))).toEqual(["credit_card", "debit_card"]);
+    expect(methods.filter(method => accountAcceptsMethod("cash", method))).toEqual(["cash", "other"]);
+    expect(methods.every(method => accountAcceptsMethod("other", method) && accountAcceptsMethod("bank", method))).toBe(true);
   });
   it("não mistura caixa e banco", () => {
     expect(parseFinancialAccountInput({ ...bank, kind: "cash" })).toBeNull();

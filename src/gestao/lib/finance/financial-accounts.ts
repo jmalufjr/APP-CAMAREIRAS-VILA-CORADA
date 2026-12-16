@@ -1,7 +1,18 @@
+import { isCardMethod, type FinancialReceiptMethod } from "./financial-receipts";
 import { isUuid } from "./receipt-distributions";
 
-/** other = fora do banco da pousada (conta "Outros", onde fica a Conta da Érika). Não tem dados bancários nem extrato. */
-export type FinancialAccountKind = "bank" | "cash" | "other";
+/**
+ * A conta diz onde o dinheiro caiu; o método (financialReceiptMethods) diz como a pessoa pagou.
+ * other = fora do banco da pousada ("Conta da Érika" e "Outros"): a entrada já nasce conciliada. card = cartão, provisória até
+ * termos os dados da maquininha e as taxas: a entrada fica pendente. Nenhuma das duas tem dados bancários nem extrato.
+ */
+export type FinancialAccountKind = "bank" | "cash" | "other" | "card";
+/** A conta aceita este método? Mesma regra de gestao.resolve_financial_receipt_account (migração 21). */
+export function accountAcceptsMethod(kind: FinancialAccountKind, method: FinancialReceiptMethod) {
+  if (kind === "card") return isCardMethod(method);
+  if (kind === "cash") return method === "cash" || method === "other";
+  return true;
+}
 export type FinancialAccount = {
   id: string; name: string; kind: FinancialAccountKind; bankCode: string | null; bankName: string | null;
   agency: string | null; accountNumber: string | null; accountDigit: string | null;
@@ -34,7 +45,7 @@ export function validateFinancialAccountInput(value: unknown): AccountValidation
   if ((row.id !== null && !isUuid(row.id)) || !isUuid(row.requestId)
     || !Number.isSafeInteger(row.expectedRevision) || Number(row.expectedRevision) < 0) return invalid("A sessão do formulário expirou. Feche e abra o cadastro novamente.");
   if (typeof row.name !== "string" || row.name.trim().length < 2 || row.name.trim().length > 80) return invalid("Informe um nome de exibição com 2 a 80 caracteres.");
-  if (!["bank", "cash", "other"].includes(String(row.kind))) return invalid("Selecione conta bancária, caixa ou outros.");
+  if (!["bank", "cash", "other", "card"].includes(String(row.kind))) return invalid("Selecione conta bancária, caixa, cartão ou outros.");
   if (!validDate(row.openingDate)) return invalid("Informe uma data válida para o saldo inicial.");
   if (!Number.isSafeInteger(row.openingBalanceCents) || Math.abs(Number(row.openingBalanceCents)) > Number.MAX_SAFE_INTEGER) return invalid("Informe um saldo inicial válido.");
   if (typeof row.active !== "boolean") return invalid("Informe se a conta está ativa.");
@@ -49,7 +60,7 @@ export function validateFinancialAccountInput(value: unknown): AccountValidation
     if (!holderDocument || !/^\d{11}(\d{3})?$/.test(holderDocument)) return invalid("Informe CPF com 11 dígitos ou CNPJ com 14 dígitos.");
     if (pixKey === undefined || (pixKey !== null && pixKey.length < 3)) return invalid("A chave Pix deve ter pelo menos 3 caracteres ou ficar em branco.");
   }
-  if (row.kind !== "bank" && [bankCode, bankName, agency, accountNumber, accountDigit, accountType, holderName, holderDocument, pixKey].some(value => value !== null)) return invalid("Caixa e outros não devem conter dados bancários. Selecione conta bancária para informá-los.");
+  if (row.kind !== "bank" && [bankCode, bankName, agency, accountNumber, accountDigit, accountType, holderName, holderDocument, pixKey].some(value => value !== null)) return invalid("Caixa, cartão e outros não devem conter dados bancários. Selecione conta bancária para informá-los.");
   return { input: { id: row.id as string | null, requestId: row.requestId as string, expectedRevision: Number(row.expectedRevision),
     name: row.name.trim(), kind: row.kind as FinancialAccountKind, bankCode: bankCode!, bankName: bankName!,
     agency: agency!, accountNumber: accountNumber!, accountDigit: accountDigit!, accountType: accountType as FinancialAccountInput["accountType"],

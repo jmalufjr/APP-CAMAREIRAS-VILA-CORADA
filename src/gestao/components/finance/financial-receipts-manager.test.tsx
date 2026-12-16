@@ -119,13 +119,23 @@ it("manages the settlement inside its own lot", () => {
   }
 });
 
-it("Conta da Érika aparece com o próprio nome e já resolvida, sem esperar o banco", () => {
+it("Pix na Conta da Érika aparece com o nome da conta e já resolvido, sem esperar o banco", () => {
   const html = renderToStaticMarkup(createElement(FinancialReceiptsManager, {
-    statementView: true, receipts: [statementReceipt({ method: "erika_account", status: "reconciled" })],
+    statementView: true, receipts: [statementReceipt({ method: "pix", financialAccount: "Conta da Érika", status: "reconciled" })],
     statementInfo: { r1: { bankState: "cash", kindLabel: "Hospedagem direta", guestName: null, reservations: [], reservationCount: 0 } },
   }));
   expect(html).toMatch(/data-bank="cash" title="Não passa no banco">Conta da Érika</);
   expect(html).not.toContain(">Dinheiro<");
+});
+
+it("cartão de crédito aparece pendente e sem atalho para o extrato do banco", () => {
+  const html = renderToStaticMarkup(createElement(FinancialReceiptsManager, {
+    statementView: true, openReceiptId: "r1", receipts: [statementReceipt({ method: "credit_card", financialAccount: "Cartão de crédito" })],
+    statementInfo: { r1: { bankState: "without", accountKind: "card", kindLabel: "Hospedagem direta", guestName: null, reservations: [], reservationCount: 0 } },
+  }));
+  expect(html).toMatch(/data-bank="without"[^>]*>Pendente</);
+  expect(html).toContain("fica pendente até termos os dados da maquininha");
+  expect(html).not.toContain("Conciliar no extrato</a>");
 });
 
 it("dinheiro na reserva aparece conciliado e com a forma Dinheiro, mesmo quando veio da Stays; cartão continua a conciliar", () => {

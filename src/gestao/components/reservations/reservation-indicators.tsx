@@ -91,7 +91,7 @@ export function ReservationReceiptIndicators({receipt,statement,inactive}:{recei
     :"Não foi possível ler as cobranças desta reserva agora.";
   const statementTitle=coverage===undefined||coverage===null?"Não foi possível conferir o extrato do banco agora."
     :coverage==="all"?"Todo recebimento pelo banco desta reserva já está ligado ao extrato."
-    :coverage==="cash"?"Recebido em dinheiro ou na Conta da Érika: não aparece no extrato do banco."
+    :coverage==="cash"?"Recebido em dinheiro ou em conta fora do banco da pousada: não aparece no extrato do banco."
     :`${coverage==="some"?"Parte do recebimento":"O recebimento"} ainda não foi ligado ao extrato do banco${missing.length?`: ${missing.slice(0,6).join(", ")}${missing.length>6?` e mais ${missing.length-6}`:""}`:""}. Resolva em Financeiro › Conciliação.`;
   return <>
     {receipt?<ReservationIndicator kind="receipt" label="Recebimento" value={RESERVATION_RECEIPT_LABELS[receipt]} title={receiptTitle}

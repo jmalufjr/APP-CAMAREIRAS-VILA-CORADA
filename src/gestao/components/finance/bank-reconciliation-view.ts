@@ -186,7 +186,7 @@ export function receiptPickState(receipt: ReceiptLike, entryCount: number, recei
   const picked = isPicked(receipts, receipt.id);
   if (picked) return { picked, allowed: true, reason: null };
   if (receipt.matched) return { picked, allowed: false, reason: "Já ligada a outro movimento do banco." };
-  if (receipt.bankState === "cash") return { picked, allowed: false, reason: "Recebida em dinheiro ou na Conta da Érika: não passa pelo banco e não precisa de extrato." };
+  if (receipt.bankState === "cash") return { picked, allowed: false, reason: "Recebida em dinheiro ou em conta fora do banco da pousada: não passa pelo banco e não precisa de extrato." };
   if (canSelectMore("receipt", entryCount, receipts.length)) return { picked, allowed: true, reason: null };
   return { picked, allowed: false, reason: receipts.length >= MATCH_MAX_RECEIPTS ? RECEIPT_LIMIT : MANY_ENTRIES };
 }

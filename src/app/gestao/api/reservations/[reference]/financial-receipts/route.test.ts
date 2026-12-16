@@ -13,11 +13,11 @@ const request = (payload: unknown) => new NextRequest("https://example.invalid/a
   { method: "POST", body: JSON.stringify(payload) });
 
 beforeEach(() => { mock.identity = { username: "qa", readOnly: false, pageAccess: ["reservations", "financial_receipts"] }; mock.create.mockReset(); });
-it("creates an already distributed receipt, pending reconciliation", async () => {
+it("creates an already distributed receipt", async () => {
   mock.create.mockResolvedValue("a0000000-0000-4000-8000-000000000002");
   const response = await POST(request(body), context);
   expect(response.status).toBe(201);
-  expect(await response.json()).toMatchObject({ distributed: true, reconciliation: "pending" });
+  expect(await response.json()).toMatchObject({ distributed: true });
   expect(mock.create).toHaveBeenCalledWith("QA-RESERVATION", expect.objectContaining({ amountCents: 2000 }), "qa");
 });
 it("rejects read-only access and missing request id before writing", async () => {

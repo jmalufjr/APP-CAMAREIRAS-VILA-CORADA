@@ -59,7 +59,11 @@ describe("entrada do sistema × extrato", () => {
     expect(receiptBankState({ method: "other", matched: false, accountKind: "cash" })).toBe("cash");
     expect(receiptBankState({ method: "other", matched: false })).toBe("without");
     expect(receiptBankState({ method: "cash", matched: true })).toBe("with");
-    expect(receiptBankState({ method: "erika_account", matched: false, accountKind: "bank" })).toBe("cash");
+    // A conta decide: Pix na Conta da Érika (fora do banco) já está resolvido; cartão na conta do cartão espera.
+    expect(receiptBankState({ method: "pix", matched: false, accountKind: "other" })).toBe("cash");
+    expect(receiptBankState({ method: "credit_card", matched: false, accountKind: "other" })).toBe("cash");
+    expect(receiptBankState({ method: "credit_card", matched: false, accountKind: "card" })).toBe("without");
+    expect(receiptBankState({ method: "debit_card", matched: false, accountKind: "bank" })).toBe("without");
   });
 });
 

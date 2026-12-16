@@ -3,7 +3,8 @@ export const financialReceiptMethods = {
   bank_transfer: "Transferência bancária",
   pix: "Pix",
   cash: "Dinheiro",
-  erika_account: "Conta da Érika",
+  credit_card: "Cartão de crédito",
+  debit_card: "Cartão de débito",
   other: "Outro",
 } as const;
 
@@ -17,8 +18,7 @@ export const financialReceiptStatuses = {
 } as const;
 
 export type FinancialReceiptMethod = keyof typeof financialReceiptMethods;
-/** Formas que não caem na conta bancária da pousada: já nascem conciliadas, sem esperar extrato (migrações 17 e 19). */
-export const isOffBankMethod = (method: string) => method === "cash" || method === "erika_account";
+export const isCardMethod = (method: string) => method === "credit_card" || method === "debit_card";
 export type FinancialReceiptStatus = keyof typeof financialReceiptStatuses;
 
 export type FinancialReceipt = {

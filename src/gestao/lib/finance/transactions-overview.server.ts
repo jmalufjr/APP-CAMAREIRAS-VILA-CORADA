@@ -189,7 +189,7 @@ export async function listStatementMovements(input: TransactionPeriod & {
 
 export type ReceiptOverview = ReceiptContext & { bankState: ReceiptBankState; kindLabel: string;
   /** Conta em que a entrada foi lançada (para abrir a Conciliação já nela). */
-  accountId: string | null };
+  accountId: string | null; accountKind: string | null };
 /**
  * Para uma página de entradas do sistema: reservas e hóspede, lote de OTA, tipo e situação no extrato
  * ("Conciliada", "Pendente" ou "Dinheiro"). Ids desconhecidos ou de outra propriedade ficam de fora.
@@ -211,7 +211,7 @@ export async function listReceiptOverview(receiptIds: readonly string[]): Promis
   for (const row of receipts) {
     const context = contexts.get(row.id);
     if (!context) continue;
-    overview[row.id] = { ...context, kindLabel: RECEIPT_KIND_LABELS[context.kind], accountId: row.account_id ?? null,
+    overview[row.id] = { ...context, kindLabel: RECEIPT_KIND_LABELS[context.kind], accountId: row.account_id ?? null, accountKind: accounts.get(row.account_id)?.kind ?? null,
       bankState: receiptBankState({ method: row.method, description: row.description, matched: matched.has(row.id), accountKind: accounts.get(row.account_id)?.kind ?? null }) };
   }
   return overview;

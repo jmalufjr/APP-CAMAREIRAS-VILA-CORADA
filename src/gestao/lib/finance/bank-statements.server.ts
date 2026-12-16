@@ -44,7 +44,7 @@ export type ReceiptContext = {
 };
 export type ReceiptCandidate = {
   id: string; code: string; date: string; amountCents: number; description: string; status: string;
-  /** Forma de recebimento: bank_transfer | pix | cash | erika_account | other. */
+  /** Forma de recebimento: bank_transfer | pix | cash | credit_card | debit_card | other. */
   method: string;
   matched: boolean; bankState: ReceiptBankState;
   reservations: ReceiptReservation[]; reservationCount: number; guestName: string | null;

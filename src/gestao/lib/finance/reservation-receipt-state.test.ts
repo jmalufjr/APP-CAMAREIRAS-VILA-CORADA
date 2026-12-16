@@ -37,7 +37,7 @@ describe("reservationBankCoverage", () => {
   it("dinheiro não conta como falta de extrato", () => {
     expect(reservationBankCoverage([link({ method: "cash", accountKind: "cash" })])).toBe("cash");
     expect(reservationBankCoverage([link({ method: "other", accountKind: "cash" })])).toBe("cash");
-    expect(reservationBankCoverage([link({ method: "erika_account" })])).toBe("cash");
+    expect(reservationBankCoverage([link({ method: "pix", accountKind: "other" })])).toBe("cash");
     expect(reservationBankCoverage([link({ method: "cash", accountKind: "cash" }), link({ matched: true })])).toBe("all");
     expect(reservationBankCoverage([link({ method: "cash", accountKind: "cash" }), link({})])).toBe("none");
   });

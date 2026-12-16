@@ -9,8 +9,6 @@
  * Os limites abaixo espelham gestao.match_bank_statement_group e gestao.categorize_bank_statement_entry.
  */
 
-import { isOffBankMethod } from "./financial-receipts";
-
 export type BankDirection = "credit" | "debit";
 export const BANK_DIRECTIONS: readonly BankDirection[] = ["credit", "debit"];
 export const BANK_DIRECTION_LABELS: Record<BankDirection, string> = { credit: "Entradas", debit: "Saídas" };
@@ -75,11 +73,13 @@ export function isCashReceipt(receipt: { method: string; description?: string | 
 }
 /**
  * Dinheiro nunca aparece no extrato: recebido em dinheiro (ver isCashReceipt) ou lançado em conta que não é bancária (caixa).
- * O mesmo vale para a Conta da Érika, que não é da pousada. A comprovação já foi feita na mão, então não fica pendente. Uma entrada já ligada a um crédito é sempre "Conciliada".
+ * O mesmo vale para a Conta da Érika e a Outros, que não são da pousada. A comprovação já foi feita na mão, então não fica pendente. Uma entrada já ligada a um crédito é sempre "Conciliada".
  */
 export function receiptBankState(receipt: { method: string; description?: string | null; matched: boolean; accountKind?: string | null }): ReceiptBankState {
   if (receipt.matched) return "with";
-  if (isCashReceipt(receipt) || isOffBankMethod(receipt.method) || (receipt.accountKind != null && receipt.accountKind !== "bank")) return "cash";
+  if (isCashReceipt(receipt)) return "cash";
+  // Conta do cartão: o dinheiro ainda vai cair no banco, já sem a taxa. Fica pendente até haver os dados da maquininha.
+  if (receipt.accountKind != null && receipt.accountKind !== "bank" && receipt.accountKind !== "card") return "cash";
   return "without";
 }
 
