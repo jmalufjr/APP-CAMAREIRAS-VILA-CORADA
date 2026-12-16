@@ -30,6 +30,9 @@ import {
   ChevronDown,
   CalendarDays,
   X,
+  BedDouble,
+  Wallet,
+  ReceiptText,
 } from "lucide-react";
 import { GESTAO_MENU_LABEL, GESTAO_MENU_PREFIX, activeChildHref, gestaoMenuItemsFor } from "@/gestao/lib/navigation/gestao-menu";
 
@@ -45,6 +48,8 @@ interface NavItem {
   href: string;
   label: string;
   icon: React.ElementType;
+  // Movimento do ícone ao passar o mouse (menu-vidro.css). Sem valor, ele só cresce um pouco.
+  gesto?: "gira" | "balanca" | "abre" | "encaixa";
   // Uso diário mais frequente no fluxo de trabalho do admin — recebe um
   // leve realce visual no menu para se destacar dos demais itens.
   frequent?: boolean;
@@ -87,7 +92,7 @@ const adminNav: NavItem[] = [
   {
     href: "/contabil",
     label: "Módulo gerencial",
-    icon: BookOpen,
+    icon: BookOpen, gesto: "abre",
     matchPrefixes: [
       "/contabil",
       "/compras",
@@ -98,11 +103,11 @@ const adminNav: NavItem[] = [
       "/dashboard/avaliacoes",
     ],
   },
-  { href: "/sincronizacao", label: "Sincronização", icon: RefreshCw },
+  { href: "/sincronizacao", label: "Sincronização", icon: RefreshCw, gesto: "gira" },
   { href: "/tradutor", label: "Tradutor", icon: Languages },
-  { href: "/integracao", label: "Integração", icon: Plug, matchPrefixes: ["/integracao", "/dashboard/api-tokens", "/dashboard/email-envio"] },
+  { href: "/integracao", label: "Integração", icon: Plug, gesto: "encaixa", matchPrefixes: ["/integracao", "/dashboard/api-tokens", "/dashboard/email-envio"] },
   { href: "/usuarios", label: "Usuários", icon: Users },
-  { href: "/questoes-respostas", label: "Questões e Respostas", icon: HelpCircle },
+  { href: "/questoes-respostas", label: "Questões e Respostas", icon: HelpCircle, gesto: "balanca" },
   ...(gestaoChildren.length > 0
     ? [{ href: GESTAO_MENU_PREFIX, label: GESTAO_MENU_LABEL, icon: Hotel, matchPrefixes: [GESTAO_MENU_PREFIX], children: gestaoChildren }]
     : []),
@@ -112,22 +117,22 @@ const gerenteNav: NavItem[] = [
   adminNav[0], // Resumo executivo
   adminNav[1], // Módulo operacional
   adminNav[2], // Módulo gerencial
-  { href: "/sincronizacao", label: "Sincronização", icon: RefreshCw },
+  { href: "/sincronizacao", label: "Sincronização", icon: RefreshCw, gesto: "gira" },
   { href: "/tradutor", label: "Tradutor", icon: Languages },
 ];
 
 const camareiraNav: NavItem[] = [
   { href: "/tarefas", label: "Minhas suítes", icon: ClipboardList },
-  { href: "/mesas", label: "Mesas do café", icon: Coffee },
+  { href: "/mesas", label: "Mesas do café", icon: Coffee, gesto: "balanca" },
   { href: "/chegadas-saidas", label: "Chegadas & saídas", icon: CalendarClock },
-  { href: "/comanda", label: "Comandas de Bar da Piscina", icon: Martini },
-  { href: "/bar-piscina", label: "Consumo total por suíte", icon: Wine },
+  { href: "/comanda", label: "Comandas de Bar da Piscina", icon: Martini, gesto: "balanca" },
+  { href: "/bar-piscina", label: "Consumo total por suíte", icon: Wine, gesto: "balanca" },
   { href: "/tradutor", label: "Tradutor", icon: Languages },
   { href: "/escala", label: "Escala de Trabalho", icon: CalendarDays },
 ];
 
 const manutencaoNav: NavItem[] = [
-  { href: "/manutencao/ocorrencias", label: "Ocorrências de Manutenção", icon: Wrench },
+  { href: "/manutencao/ocorrencias", label: "Ocorrências de Manutenção", icon: Wrench, gesto: "balanca" },
   { href: "/manutencao/preventiva", label: "Manutenção Preventiva", icon: CalendarCheck2 },
 ];
 
@@ -178,6 +183,13 @@ function Seta({ expanded, size }: { expanded: boolean; size: number }) {
     />
   );
 }
+
+// Ícone e cor (menu-vidro.css) de cada seção da Gestão. Seção sem registro aqui fica sem ícone e com a cor do tema.
+const SECOES: Record<string, { icon: React.ElementType; tom: string }> = {
+  Hospedagem: { icon: BedDouble, tom: "hospedagem" },
+  Financeiro: { icon: Wallet, tom: "financeiro" },
+  Fiscal: { icon: ReceiptText, tom: "fiscal" },
+};
 
 const TEMPO_DOBRA = 280;
 
@@ -274,9 +286,10 @@ function NavSection({
 }) {
   const temAtivo = items.some((child) => child.href === activeHref);
   const expanded = aberta || !titulo;
+  const visual = titulo ? SECOES[titulo] : undefined;
 
   return (
-    <div>
+    <div data-tom={visual?.tom}>
       {titulo && (
         <button
           type="button"
@@ -288,12 +301,13 @@ function NavSection({
             temAtivo && "font-semibold"
           )}
         >
+          {visual && <visual.icon size={15} strokeWidth={1.75} className="menu-vidro-icone menu-vidro-icone-secao" />}
           <span className="flex-1">{titulo}</span>
           <Seta expanded={expanded} size={14} />
         </button>
       )}
-      <Dobra aberta={expanded} id={idDaLista(chave)} className={cn("space-y-0.5 py-0.5", titulo && "pl-3")}>
-        {items.map((child) => {
+      <Dobra aberta={expanded} id={idDaLista(chave)} className="menu-vidro-ramo space-y-0.5 py-0.5">
+        {items.map((child, ordem) => {
           const active = child.href === activeHref;
           return (
             <Link
@@ -305,9 +319,11 @@ function NavSection({
               onClick={onNavigate}
               aria-current={active ? "page" : undefined}
               data-ativo={active ? "true" : undefined}
-              className="menu-vidro-item block px-3 py-1.5 text-[13px]"
+              style={{ "--ordem": ordem } as React.CSSProperties}
+              className="menu-vidro-item menu-vidro-folha block py-1.5 pl-7 pr-3 text-[13px]"
             >
               {active && <Pastilha />}
+              <span aria-hidden="true" className="menu-vidro-marcador" />
               {child.label}
             </Link>
           );
@@ -352,11 +368,11 @@ function NavGroup({
         )}
       >
         {groupActive && !expanded && <Pastilha />}
-        <item.icon size={18} strokeWidth={1.75} />
+        <item.icon size={18} strokeWidth={1.75} className="menu-vidro-icone" data-gesto={item.gesto} />
         <span className="flex-1">{item.label}</span>
         <Seta expanded={expanded} size={16} />
       </button>
-      <Dobra aberta={expanded} id={idDaLista(item.href)} className="mt-0.5 ml-5 border-l border-(--mv-fio) pl-2">
+      <Dobra aberta={expanded} id={idDaLista(item.href)} className="mt-0.5 space-y-0.5 pl-4">
         {sections.map((section) => (
           <NavSection
             key={section ?? ""}
@@ -450,7 +466,7 @@ function SidebarContent({
                 className="menu-vidro-item flex items-center gap-3 px-3 py-2.5 text-sm"
               >
                 {active && <Pastilha />}
-                <item.icon size={18} strokeWidth={1.75} />
+                <item.icon size={18} strokeWidth={1.75} className="menu-vidro-icone" data-gesto={item.gesto} />
                 <span className="flex-1">{item.label}</span>
                 {item.frequent && !active && (
                   <span className="size-1.5 shrink-0 rounded-full bg-sidebar-primary/55" />
@@ -470,7 +486,7 @@ function SidebarContent({
               type="submit"
               className="menu-vidro-item w-full flex items-center gap-3 px-3 py-2.5 text-sm"
             >
-              <LogOut size={18} strokeWidth={1.75} />
+              <LogOut size={18} strokeWidth={1.75} className="menu-vidro-icone" data-gesto="sai" />
               Sair
             </button>
           </form>

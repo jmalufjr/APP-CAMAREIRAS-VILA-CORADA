@@ -17,6 +17,10 @@
   --mv-luz-fraca: rgb(255 255 255 / 0.35);
   --mv-contorno: rgb(43 20 20 / 0.14);
   --mv-sombra: 18px 0 48px -18px rgb(43 20 20 / 0.35), 4px 0 14px -6px rgb(43 20 20 / 0.16);
+  --mv-destaque: var(--primary);
+  --mv-hospedagem: #a8434e;
+  --mv-financeiro: #3c7d5a;
+  --mv-fiscal: #b07a22;
   --mv-mola: linear(0, 0.06, 0.22 8%, 0.62 22%, 0.86 34%, 0.97 46%, 1.012 58%, 1.014 68%, 1.004 84%, 1);
 }
 :is(.dark, .dark-blue) :is(.menu-vidro, .menu-vidro-gaveta, .menu-vidro-barra) {
@@ -24,6 +28,10 @@
   --mv-pastilha: linear-gradient(rgb(255 255 255 / 0.22), rgb(255 255 255 / 0.1));
   --mv-pastilha-borda: rgb(255 255 255 / 0.3);
   --mv-pastilha-sombra: 0 1px 2px rgb(0 0 0 / 0.2), 0 6px 14px -6px rgb(0 0 0 / 0.4);
+  --mv-destaque: #e8b85c;
+  --mv-hospedagem: #f0a5ac;
+  --mv-financeiro: #8fd3ab;
+  --mv-fiscal: #e8b85c;
   --mv-luz: rgb(255 255 255 / 0.42);
   --mv-luz-fraca: rgb(255 255 255 / 0.12);
   --mv-contorno: rgb(0 0 0 / 0.25);
@@ -213,6 +221,112 @@
   outline-offset: -2px;
 }
 
+/* ---- Ícones: um movimento curto ao passar o mouse, cada um com o seu ------------------------------------------- */
+
+.menu-vidro-icone {
+  flex-shrink: 0;
+  transition:
+    transform 420ms var(--mv-mola),
+    color 160ms ease;
+}
+.menu-vidro-item:is(:hover, :focus-visible) .menu-vidro-icone {
+  color: var(--mv-destaque);
+  transform: scale(1.16);
+}
+.menu-vidro-item:is(:hover, :focus-visible) .menu-vidro-icone[data-gesto="gira"] {
+  transform: rotate(180deg);
+}
+.menu-vidro-item:is(:hover, :focus-visible) .menu-vidro-icone[data-gesto="abre"] {
+  transform: scale(1.24, 1.06);
+}
+.menu-vidro-item:is(:hover, :focus-visible) .menu-vidro-icone[data-gesto="encaixa"] {
+  transform: translateY(-2px) rotate(-12deg) scale(1.1);
+}
+.menu-vidro-item:is(:hover, :focus-visible) .menu-vidro-icone[data-gesto="sai"] {
+  transform: translateX(3px);
+}
+.menu-vidro-item:is(:hover, :focus-visible) .menu-vidro-icone[data-gesto="balanca"] {
+  animation: menu-vidro-balanca 520ms ease;
+}
+@keyframes menu-vidro-balanca {
+  25% {
+    transform: rotate(-13deg) scale(1.1);
+  }
+  55% {
+    transform: rotate(9deg) scale(1.14);
+  }
+  80% {
+    transform: rotate(-4deg) scale(1.16);
+  }
+}
+
+/* ---- Subpáginas: bolinhas na cor da seção, presas a uma linha que sai do ícone dela ----------------------------- */
+
+[data-tom="hospedagem"] {
+  --mv-tom: var(--mv-hospedagem);
+}
+[data-tom="financeiro"] {
+  --mv-tom: var(--mv-financeiro);
+}
+[data-tom="fiscal"] {
+  --mv-tom: var(--mv-fiscal);
+}
+.menu-vidro-item .menu-vidro-icone-secao {
+  color: var(--mv-tom);
+}
+.menu-vidro-item:is(:hover, :focus-visible) .menu-vidro-icone-secao {
+  color: var(--mv-tom);
+}
+.menu-vidro-ramo {
+  position: relative;
+  margin-left: 8px;
+}
+/* A linha passa pelo centro das bolinhas e some no fim. */
+.menu-vidro-ramo::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 14px 11px;
+  width: 1px;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--mv-tom, currentColor) 55%, transparent), var(--mv-fio));
+}
+.menu-vidro-marcador {
+  position: absolute;
+  top: 50%;
+  left: 8px;
+  width: 7px;
+  height: 7px;
+  margin-top: -3.5px;
+  border-radius: 99px;
+  background: var(--mv-tom, currentColor);
+  transition:
+    transform 320ms var(--mv-mola),
+    box-shadow 200ms ease;
+}
+.menu-vidro-folha:is(:hover, :focus-visible) .menu-vidro-marcador {
+  transform: scale(1.25);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mv-tom, currentColor) 28%, transparent);
+}
+/* Na tela atual a bolinha vira um traço em pé. */
+.menu-vidro-folha[data-ativo="true"] .menu-vidro-marcador {
+  height: 15px;
+  margin-top: -7.5px;
+  left: 9px;
+  width: 5px;
+  transform: none;
+  box-shadow: none;
+}
+/* Seção aberta pelo clique: os itens entram um depois do outro. */
+[data-desliza] > .menu-vidro-ramo > .menu-vidro-folha {
+  animation: menu-vidro-entra 260ms ease backwards;
+  animation-delay: calc(var(--ordem) * 28ms + 40ms);
+}
+@keyframes menu-vidro-entra {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+}
+
 /* Grupo ou seção que abre e fecha deslizando (o tempo é o mesmo de TEMPO_DOBRA, no componente). */
 .menu-vidro-dobra {
   display: grid;
@@ -271,5 +385,6 @@
   .menu-vidro *,
   .menu-vidro-dobra {
     transition: none !important;
+    animation: none !important;
   }
 }

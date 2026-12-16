@@ -73,7 +73,7 @@ describe("menu do sistema principal com a area ligada", () => {
     for (const item of hospedagem) expect(html).toContain(`>${item.label}</a>`);
     expect([...html.matchAll(/aria-current="page"/g)]).toHaveLength(1);
     expect(html).toMatch(/<a href="\/gestao\/reservas\/mapa"[^>]*aria-current="page"/);
-    const secao = (nome: string) => html.match(new RegExp(`<button[^>]*aria-expanded="(true|false)"[^>]*><span[^>]*>${nome}</span>`))?.[1];
+    const secao = (nome: string) => html.match(new RegExp(`<button[^>]*aria-expanded="(true|false)"[^>]*><svg(?:(?!</button>).)*</svg><span[^>]*>${nome}</span>`))?.[1];
     expect([secao("Hospedagem"), secao("Financeiro"), secao("Fiscal")]).toEqual(["true", "false", "false"]);
   });
 
