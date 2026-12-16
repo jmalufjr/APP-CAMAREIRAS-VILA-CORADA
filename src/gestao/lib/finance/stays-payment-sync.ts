@@ -193,7 +193,7 @@ export type BatchProof = { decision: "receive"; credit: BankCredit } | { decisio
 /**
  * Prova no banco dos lotes que a Stays já dá como pagos, na mesma ordem da entrada. Só recebe com um único crédito do
  * valor exato, perto da data do repasse e não disputado por outro lote; na dúvida, confere à mão. Expedia nunca sai
- * sozinha: o repasse dela tem ISS e é conferido pelo dono.
+ * sozinha: a comissão dela é informada à mão e o repasse é conferido pelo dono.
  */
 export function proveBatches(ready: readonly BatchReady[], bank: BankCredits): BatchProof[] {
   const found = ready.map(entry => {
@@ -207,7 +207,7 @@ export function proveBatches(ready: readonly BatchReady[], bank: BankCredits): B
     const { same, near } = found[index]!;
     const paid = `A Stays dá o repasse de ${money(entry.amountCents)} como concluído em ${entry.date}`;
     const byHand = "Não foi dada baixa: confira o lote na página Lotes.";
-    if (entry.batch.channel === "expedia") return { decision: "review", motivo: `${paid}. Lote da Expedia não recebe baixa automática: confira o crédito no banco e o ISS.` };
+    if (entry.batch.channel === "expedia") return { decision: "review", motivo: `${paid}. Lote da Expedia não recebe baixa automática: confira o crédito no banco e a comissão.` };
     if (near.length === 1 && claims.get(near[0]!.id) === 1) return { decision: "receive", credit: near[0]! };
     if (near.length) return { decision: "review", motivo: `${paid}, mas há mais de uma combinação possível com os créditos do banco desse valor. ${byHand}` };
     if (same.length) return { decision: "review", motivo: `${paid}, mas o crédito desse valor no banco é de ${same.map(credit => credit.postedOn).join(", ")}, longe dessa data. ${byHand}` };

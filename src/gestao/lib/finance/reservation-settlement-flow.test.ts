@@ -44,9 +44,9 @@ it("uses a manually saved commission before the lot and blocks stale previews", 
     commissionOrigin: "unavailable", commissionCents: null, expectedCents: null,
   });
 });
-it("reconstructs Expedia gross and never deducts the commission twice", () => {
-  expect(reservationSettlementFlow(book, consumption, "ota", "expedia", 1500)).toMatchObject({ grossCents: 10500, otaNetCents: 9000, expectedCents: 12000 });
-  expect(reservationSettlementFlow(book, consumption, "ota", "expedia", null)).toMatchObject({ grossCents: null, otaNetCents: 9000, expectedCents: 12000 });
+it("Expedia: a comissão dá a hospedagem e o ISS, e o líquido da Stays não muda", () => {
+  expect(reservationSettlementFlow(book, consumption, "ota", "expedia", 1500)).toMatchObject({ grossCents: 10071, issCents: 429, otaNetCents: 9000, expectedCents: 12000 });
+  expect(reservationSettlementFlow(book, consumption, "ota", "expedia", null)).toMatchObject({ grossCents: null, issCents: null, otaNetCents: 9000, expectedCents: 12000 });
 });
 it("keeps unknown and invalid commissions unresolved", () => {
   expect(reservationSettlementFlow(book, consumption, "ota", "booking", null).expectedCents).toBeNull();

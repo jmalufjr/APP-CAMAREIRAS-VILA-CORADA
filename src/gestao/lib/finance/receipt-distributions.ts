@@ -9,7 +9,7 @@ export type StayCharge = {
   amountCents: number; distributedCents: number; competenceDate: string; sourceVersion: string | null;
   source: "stays" | "manual" | "consumption_api"; sourceKey?: string; status: "active" | "cancelled"; revision: number;
   sourceAmountCents?: number | null; sourceItems?: ConsumptionChargeItem[] | null; localItems?: ConsumptionChargeItem[] | null;
-  settlement?: { batchId: string; title: string; status: "open" | "received"; channel?: string; sourceCents: number; grossCents: number; commissionCents: number; netCents: number; commissionConfirmed?: boolean };
+  settlement?: { batchId: string; title: string; status: "open" | "received"; channel?: string; sourceCents: number; grossCents: number; commissionCents: number; issCents?: number; netCents: number; commissionConfirmed?: boolean };
 };
 export type ConsumptionChargeItem = { id: string; category: "minibar" | "pool_bar"; description: string; quantity: number; totalCents: number; serviceChargeCents?: number };
 export type ImportedConsumptionEditInput = { chargeId: string; expectedRevision: number; requestId: string;

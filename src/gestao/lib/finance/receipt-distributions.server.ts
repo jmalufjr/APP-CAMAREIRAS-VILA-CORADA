@@ -48,13 +48,13 @@ export async function listStayCharges(reservationExternalId: string) {
     const charges = (data as ChargeRow[]).map(mapCharge);
     if (charges.length) {
       const { data: items, error: batchError } = await client.from("ota_settlement_items")
-        .select("charge_id,source_cents,gross_cents,commission_cents,commission_confirmed,net_cents,batch:ota_settlement_batches(id,title,status,channel,automation_key)")
+        .select("charge_id,source_cents,gross_cents,commission_cents,iss_cents,commission_confirmed,net_cents,batch:ota_settlement_batches(id,title,status,channel,automation_key)")
         .eq("property_id", property).eq("active", true).in("charge_id", charges.map(c => c.id));
       if (batchError) return { state: "unavailable" as const };
-      for (const item of (items ?? []) as unknown as { charge_id: string; source_cents: number; gross_cents: number; commission_cents: number; commission_confirmed: boolean; net_cents: number; batch: { id: string; title: string; status: "open" | "received"; channel: string; automation_key: string | null } }[]) {
+      for (const item of (items ?? []) as unknown as { charge_id: string; source_cents: number; gross_cents: number; commission_cents: number; iss_cents: number; commission_confirmed: boolean; net_cents: number; batch: { id: string; title: string; status: "open" | "received"; channel: string; automation_key: string | null } }[]) {
         const charge = charges.find(c => c.id === item.charge_id);
         if (charge) charge.settlement = { batchId: item.batch.id, title: batchDisplayTitle(item.batch.title, item.batch.automation_key), status: item.batch.status, channel: item.batch.channel,
-          sourceCents: Number(item.source_cents), grossCents: Number(item.gross_cents), commissionCents: Number(item.commission_cents), netCents: Number(item.net_cents), commissionConfirmed: item.commission_confirmed };
+          sourceCents: Number(item.source_cents), grossCents: Number(item.gross_cents), commissionCents: Number(item.commission_cents), issCents: Number(item.iss_cents), netCents: Number(item.net_cents), commissionConfirmed: item.commission_confirmed };
       }
     }
     return { state: "connected" as const, charges };
@@ -115,15 +115,15 @@ export async function listVisibleStayCharges(reservationExternalIds: readonly st
     if (charges.length) {
       const itemPages = await Promise.all(Array.from({ length: Math.ceil(charges.length / 100) }, (_, page) =>
         client.from("ota_settlement_items")
-          .select("charge_id,source_cents,gross_cents,commission_cents,commission_confirmed,net_cents,batch:ota_settlement_batches(id,title,status,channel,automation_key)", { count: "exact" })
+          .select("charge_id,source_cents,gross_cents,commission_cents,iss_cents,commission_confirmed,net_cents,batch:ota_settlement_batches(id,title,status,channel,automation_key)", { count: "exact" })
           .eq("property_id", property).eq("active", true).in("charge_id", charges.slice(page * 100, (page + 1) * 100).map(charge => charge.id))));
       if (itemPages.some(page => page.error || page.count !== page.data?.length)) throw new Error("BATCH_ITEMS_INCOMPLETE");
       const byId = new Map(charges.map(charge => [charge.id, charge]));
-      for (const item of itemPages.flatMap(page => page.data ?? []) as unknown as { charge_id: string; source_cents: number; gross_cents: number; commission_cents: number; commission_confirmed: boolean; net_cents: number; batch: { id: string; title: string; status: "open" | "received"; channel: string; automation_key: string | null } }[]) {
+      for (const item of itemPages.flatMap(page => page.data ?? []) as unknown as { charge_id: string; source_cents: number; gross_cents: number; commission_cents: number; iss_cents: number; commission_confirmed: boolean; net_cents: number; batch: { id: string; title: string; status: "open" | "received"; channel: string; automation_key: string | null } }[]) {
         const charge = byId.get(item.charge_id);
         if (charge) charge.settlement = { batchId: item.batch.id, title: batchDisplayTitle(item.batch.title, item.batch.automation_key), status: item.batch.status,
           channel: item.batch.channel, sourceCents: Number(item.source_cents), grossCents: Number(item.gross_cents),
-          commissionCents: Number(item.commission_cents), netCents: Number(item.net_cents), commissionConfirmed: item.commission_confirmed };
+          commissionCents: Number(item.commission_cents), issCents: Number(item.iss_cents), netCents: Number(item.net_cents), commissionConfirmed: item.commission_confirmed };
       }
     }
     const grouped = new Map<string, StayCharge[]>();

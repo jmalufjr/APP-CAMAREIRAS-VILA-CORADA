@@ -60,10 +60,10 @@ export function ReservationCommissionEditor({ reference, channel, lodgingCents, 
     {open ? <FinanceDialog compact title="Comissão da hospedagem" busy={busy} onClose={() => { if (!busy) setOpen(false); }}>
       <form className={styles.form} onSubmit={save}>
         <p className={styles.intro}>Valor manual desta reserva de {otaChannels[channel]}. Ele será sugerido ao incluir a hospedagem no lote; não altera a Stays nem cria recebimento.</p>
-        <div className={styles.source}><span>Hospedagem da reserva</span><strong>{money(lodgingCents)}</strong></div>
+        <div className={styles.source}><span>{channel === "expedia" ? "Líquido da Stays, que cai na conta" : "Hospedagem da reserva"}</span><strong>{money(lodgingCents)}</strong></div>
         <div className={styles.fields}><label>Comissão da OTA (R$)<input autoFocus required type="number" inputMode="decimal" min="0" step="0.01" value={amount} onChange={event => setAmount(event.target.value)}/></label></div>
         {commissionCents !== null && !preview ? <p role="alert" className={styles.error}>A comissão deve deixar um repasse positivo para a hospedagem.</p> : null}
-        {preview ? <div className={styles.preview}>{channel === "expedia" ? <span>Bruto recomposto <strong>{money(preview.grossCents)}</strong></span> : null}<span>Repasse previsto da hospedagem <strong>{money(preview.netCents)}</strong></span></div> : null}
+        {preview ? <div className={styles.preview}>{channel === "expedia" ? <><span>Hospedagem <strong>{money(preview.grossCents)}</strong></span><span>ISS <strong>{money(preview.issCents)}</strong></span></> : null}<span>Repasse previsto da hospedagem <strong>{money(preview.netCents)}</strong></span></div> : null}
         {manual && manual.lodgingCents !== lodgingCents ? <p className={styles.hint}>A hospedagem mudou desde a última edição. Confirme o novo valor de comissão antes de criar o lote.</p> : null}
         {error ? <p role="alert" className={styles.error}>{error}</p> : null}
         <footer><button type="button" disabled={busy} onClick={() => setOpen(false)}>Cancelar</button><button className={styles.primary} type="submit" disabled={busy || !preview}>{busy ? "Salvando…" : "Salvar comissão"}</button></footer>

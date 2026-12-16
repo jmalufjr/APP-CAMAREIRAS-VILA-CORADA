@@ -9,30 +9,30 @@ export type OtaBatch = { id: string; title: string; channel: OtaChannel; automat
 export type BatchInput = {
   id: string | null; requestId: string; expectedVersion: number; action: "save" | "receive" | "reverse" | "cancel";
   reason: string; title: string; channel: OtaChannel; expectedDate: string | null;
-  items: { reference: string; commissionCents: number; sourceCents: number; commissionConfirmed: boolean; issCents?: number }[];
+  items: { reference: string; commissionCents: number; sourceCents: number; commissionConfirmed: boolean }[];
   receiptId: string | null; effectiveDate: string; account: string;
 };
 const date = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)
   && Number.isFinite(Date.parse(v + "T12:00:00Z")) && new Date(v + "T12:00:00Z").toISOString().slice(0, 10) === v;
+/** ISS que a Expedia repassa: 5% sobre (hospedagem − comissão). Como líquido = (hospedagem − comissão) × 1,05, sai do líquido. */
+export const expediaIssCents = (netCents: number) => Math.round(netCents / 21);
 /**
- * Valores de uma hospedagem no lote. Booking, Airbnb e Decolar: a Stays traz o bruto e a comissão sai dele.
- * Expedia: a Stays traz o líquido; a comissão recompõe o bruto, e o ISS (só Expedia) soma ao líquido no repasse.
- * repasse = o que cai na conta = líquido + ISS.
+ * Valores de uma hospedagem no lote; netCents é sempre o que cai na conta.
+ * Booking, Airbnb e Decolar: a Stays traz a hospedagem e a comissão sai dela.
+ * Expedia: a Stays já traz o líquido, e líquido = hospedagem − comissão + ISS. Com a comissão, a hospedagem e o ISS saem da conta.
  */
-export function batchAmounts(sourceCents: number, commissionCents: number, channel: OtaChannel, issCents = 0) {
-  const grossCents = channel === "expedia" ? sourceCents + commissionCents : sourceCents;
-  const netCents = grossCents - commissionCents;
-  const transferCents = netCents + issCents;
-  if (![sourceCents, commissionCents, grossCents, netCents, issCents, transferCents].every(Number.isSafeInteger) || sourceCents <= 0 || commissionCents < 0 || netCents <= 0
-    || issCents < 0 || (issCents > 0 && channel !== "expedia")) throw new Error("INVALID_BATCH_AMOUNT");
-  return { grossCents, netCents, transferCents };
+export function batchAmounts(sourceCents: number, commissionCents: number, channel: OtaChannel) {
+  const issCents = channel === "expedia" ? expediaIssCents(sourceCents) : 0;
+  const netCents = channel === "expedia" ? sourceCents : sourceCents - commissionCents;
+  const grossCents = netCents - issCents + commissionCents;
+  if (![sourceCents, commissionCents, grossCents, netCents, issCents].every(Number.isSafeInteger) || sourceCents <= 0 || commissionCents < 0
+    || netCents <= 0) throw new Error("INVALID_BATCH_AMOUNT");
+  return { grossCents, netCents, issCents };
 }
+/** net é o repasse que cai na conta; o ISS da Expedia já está dentro dele. */
 export function batchTotals(items: readonly (Pick<BatchLine, "gross_cents" | "commission_cents" | "net_cents"> & { iss_cents?: number })[]) {
-  return items.reduce((sum, item) => {
-    const iss = item.iss_cents ?? 0;
-    return { gross: sum.gross + item.gross_cents, commission: sum.commission + item.commission_cents, net: sum.net + item.net_cents,
-      iss: sum.iss + iss, transfer: sum.transfer + item.net_cents + iss };
-  }, { gross: 0, commission: 0, net: 0, iss: 0, transfer: 0 });
+  return items.reduce((sum, item) => ({ gross: sum.gross + item.gross_cents, commission: sum.commission + item.commission_cents,
+    net: sum.net + item.net_cents, iss: sum.iss + (item.iss_cents ?? 0) }), { gross: 0, commission: 0, net: 0, iss: 0 });
 }
 export function parseBatchInput(value: unknown): BatchInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -49,10 +49,9 @@ export function parseBatchInput(value: unknown): BatchInput | null {
         || !Number.isSafeInteger(item.sourceCents) || item.sourceCents <= 0
         || !Number.isSafeInteger(item.commissionCents) || item.commissionCents < 0
         || (item.commissionConfirmed !== undefined && typeof item.commissionConfirmed !== "boolean")
-        || (item.issCents !== undefined && (!Number.isSafeInteger(item.issCents) || item.issCents < 0 || (item.issCents > 0 && row.channel !== "expedia")))
         || items.some(i => i.reference === item.reference)) return null;
       items.push({ reference: item.reference, commissionCents: item.commissionCents, sourceCents: item.sourceCents,
-        commissionConfirmed: item.commissionConfirmed === true, ...(item.issCents === undefined ? {} : { issCents: item.issCents }) });
+        commissionConfirmed: item.commissionConfirmed === true });
     }
   }
   if (row.action === "receive" && (row.receiptId !== null || !date(row.effectiveDate)
@@ -68,9 +67,9 @@ export function batchError(code: string) {
   if (/BATCH_CHARGE_UNAVAILABLE/.test(code)) return "Reserva indisponível, de outro canal ou com dinheiro já distribuído. Revise a reserva antes de incluí-la inteira no lote.";
   if (/BATCH_COMMISSION_PENDING/.test(code)) return "Há comissão a conferir neste lote. Informe ou confirme a comissão de cada reserva antes de registrar o recebimento.";
   if (/CHARGE_COMPOSITION_UNAVAILABLE/.test(code)) return "A Stays não separou hospedagem e extras. Confira a composição da reserva antes de criar o lote.";
-  if (/BATCH_RECEIPT_MISMATCH/.test(code)) return "A entrada deve estar ativa, sem distribuições, em transferência bancária e ter exatamente o valor do repasse do lote (líquido + ISS). Confira valor e conta.";
+  if (/BATCH_RECEIPT_MISMATCH/.test(code)) return "A entrada deve estar ativa, sem distribuições, em transferência bancária e ter exatamente o líquido do lote. Confira valor e conta.";
   if (/BATCH_REOPEN_RECEIPT/.test(code)) return "Reabra a conferência da entrada em Contas a receber antes de desfazer a baixa do lote.";
-  if (/BATCH_EMPTY|INVALID_BATCH_AMOUNT/.test(code)) return "Inclua reservas e confira as comissões. O líquido de cada reserva deve ser positivo, e ISS só existe na Expedia.";
+  if (/BATCH_EMPTY|INVALID_BATCH_AMOUNT/.test(code)) return "Inclua reservas e confira as comissões. O líquido de cada reserva deve ser positivo.";
   if (/BATCH_NOT_OPEN/.test(code)) return "Este lote não está aberto. Desfaça a baixa para editar ou excluir.";
   return "Não foi possível concluir a operação. Atualize os dados e tente novamente; nenhuma baixa parcial será mantida.";
 }

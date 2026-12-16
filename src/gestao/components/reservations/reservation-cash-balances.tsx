@@ -25,7 +25,7 @@ export function ReservationCashBalances({ reservation, charges, available }: { r
       </tbody></table>
       {settlement ? <p className={styles.hint}>{settlement.commissionConfirmed === false
         ? `Comissão a conferir. ${settlement.channel === "expedia" ? `Líquido informado: ${money(settlement.netCents)}.` : "Líquido ainda indefinido."}`
-        : `Bruto ${money(settlement.grossCents)} − comissão ${money(settlement.commissionCents)} = líquido ${money(settlement.netCents)}.`} <Link href={gestaoPath(batchHref(settlement.batchId))}>Lote: {settlement.title}</Link> · {settlement.status === "received" ? "Repasse recebido" : "A receber"}. A comissão não é dinheiro recebido nem dívida do hóspede.</p> : null}
+        : `Bruto ${money(settlement.grossCents)} − comissão ${money(settlement.commissionCents)}${settlement.issCents ? ` + ISS ${money(settlement.issCents)}` : ""} = líquido ${money(settlement.netCents)}.`} <Link href={gestaoPath(batchHref(settlement.batchId))}>Lote: {settlement.title}</Link> · {settlement.status === "received" ? "Repasse recebido" : "A receber"}. A comissão não é dinheiro recebido nem dívida do hóspede.</p> : null}
       <p className={styles.hint}>{changed ? "O valor da reserva mudou na Stays. Revise a composição do lote ou as distribuições anteriores antes de continuar." : settlement ? "Composição e baixa gerenciadas em Lotes. A conferência bancária é feita em Transações." : status === "paid" ? "Hospedagem coberta pelos recebimentos distribuídos." : status === "partial" ? "Hospedagem parcialmente recebida." : direct ? "Nenhum recebimento foi distribuído para a hospedagem." : "O pagamento do hóspede à OTA não confirma dinheiro em conta. Organize o repasse e a comissão em Lotes."}</p>
     </>}
   </section>;

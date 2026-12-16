@@ -96,7 +96,7 @@ export async function mutateOtaBatch(input: BatchInput, actor: string) {
     savedItems = data!.items.filter((i: { active: boolean }) => i.active);
     desired = data!.items.filter((i: { active: boolean }) => i.active).map((i: { charge: { reservation_reference: string }; commission_cents: number; source_cents: number }) => ({ reference: i.charge.reservation_reference, commissionCents: Number(i.commission_cents), sourceCents: Number(i.source_cents), commissionConfirmed: false }));
   }
-  const items: { charge_id: string; source_cents: number; commission_cents: number; commission_confirmed: boolean; iss_cents?: number }[] = [];
+  const items: { charge_id: string; source_cents: number; commission_cents: number; commission_confirmed: boolean }[] = [];
   if ((input.action === "save" || input.action === "receive") && desired.length) {
     const source = await getStaysHospitalitySnapshot();
     if (source.state !== "connected" || !source.complete) throw new Error("BATCH_CHARGE_UNAVAILABLE");
@@ -112,14 +112,12 @@ export async function mutateOtaBatch(input: BatchInput, actor: string) {
       const effectiveCents = split.lodgingCents;
       if (book && book.sourceKey !== pricingSourceKey(reservation)) throw new Error("BATCH_CHARGE_CHANGED");
       if (effectiveCents !== line.sourceCents) throw new Error("BATCH_CHARGE_CHANGED");
-      batchAmounts(effectiveCents, line.commissionCents, channel, line.issCents ?? 0);
+      batchAmounts(effectiveCents, line.commissionCents, channel);
       const snapshot = staysChargeSnapshot(reservation, listing.internalName, source.syncedAt);
       const { data: id, error } = await client.rpc("prepare_stays_charge", { target_property: property, snapshot, actor_name: actor });
       if (error || !id) fail(error);
       if (input.action === "receive" && !savedItems.some(i => i.charge_id === id && Number(i.source_cents) === effectiveCents)) throw new Error("BATCH_CHARGE_CHANGED");
-      items.push({ charge_id: id as string, source_cents: effectiveCents, commission_cents: line.commissionCents, commission_confirmed: line.commissionConfirmed,
-        // Sem issCents o banco mantém o ISS que a reserva já tinha neste lote.
-        ...(line.issCents === undefined ? {} : { iss_cents: line.issCents }) });
+      items.push({ charge_id: id as string, source_cents: effectiveCents, commission_cents: line.commissionCents, commission_confirmed: line.commissionConfirmed });
     }
   }
   const { data, error } = await client.rpc("mutate_ota_batch_reviewed", { target_property: property, target_batch: input.id, expected_version: input.expectedVersion,

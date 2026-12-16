@@ -17,6 +17,8 @@ export type ReservationSettlementFlow = {
   commissionOrigin: "batch" | "manual" | "stays" | "missing" | "stale" | "unavailable" | "not_applicable";
   staleCommission: boolean;
   grossCents: number | null;
+  /** Só na Expedia: hospedagem − comissão + ISS = líquido. */
+  issCents: number | null;
   otaNetCents: number | null;
   expectedCents: number | null;
   batchStatus: "open" | "received" | null;
@@ -39,24 +41,26 @@ export function reservationSettlementFlow(book: PriceBook, charges: readonly Sta
   const commissionOrigin = mode !== "ota" ? "not_applicable" : batch ? batch.commissionConfirmed === false ? "missing" : "batch" : !commissionReadAvailable ? "unavailable"
     : staleCommission ? "stale" : manualCommission ? "manual" : commissionCents === null ? "missing" : "stays";
   let grossCents: number | null = null;
+  let issCents: number | null = null;
   let otaNetCents: number | null = null;
   if (mode === "direct") { grossCents = book.totalCents; otaNetCents = book.totalCents; }
   else if (mode === "ota" && batch) {
     // Once saved, the batch is authoritative. Never recompute a received
     // amount from a later Stays price; surface the difference for review.
     grossCents = batch.commissionConfirmed === false && channel === "expedia" ? null : batch.grossCents;
+    issCents = batch.commissionConfirmed === false ? null : batch.issCents ?? 0;
     otaNetCents = batch.commissionConfirmed === false && channel !== "expedia" ? null : batch.netCents;
   } else if (mode === "ota" && otaEligible && channel && commissionCents !== null) {
     try {
       const amounts = batchAmounts(lodgingCents, commissionCents, channel);
-      grossCents = amounts.grossCents; otaNetCents = amounts.netCents;
+      grossCents = amounts.grossCents; issCents = amounts.issCents; otaNetCents = amounts.netCents;
     } catch { /* Invalid source/commission is a review item, never an invented net. */ }
   }
   // Expedia already reports the net. Missing commission prevents gross
   // reconstruction, but must not erase the known net from the preview.
   if (mode === "ota" && otaEligible && channel === "expedia" && commissionCents === null) otaNetCents = lodgingCents;
   return { mode, lodgingCents, undifferentiatedStaysBase, extrasCents, directCents, otaEligible, sourceCents: lodgingCents, consumptionCents,
-    commissionCents, commissionOrigin, staleCommission, grossCents, otaNetCents,
+    commissionCents, commissionOrigin, staleCommission, grossCents, issCents, otaNetCents,
     expectedCents: otaNetCents === null ? null : otaNetCents + (mode === "ota" ? directCents : consumptionCents),
     batchStatus: batch?.status ?? null, staleBatch: !!batch && batch.sourceCents !== lodgingCents };
 }

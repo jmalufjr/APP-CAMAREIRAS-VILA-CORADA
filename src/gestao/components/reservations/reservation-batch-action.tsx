@@ -118,7 +118,7 @@ export function ReservationBatchAction({ reference, channel, batchId }: { refere
         {loading ? <p role="status">Consultando lotes e valores atuais…</p> : <>
           <p className={styles.intro}>Só a hospedagem desta reserva entra no lote de {otaChannels[channel]}. Extras e consumo são recebidos diretamente pela pousada.</p>
           {option ? <>
-            <div className={styles.source}><span>Hospedagem da reserva <b>{reference}</b></span><strong>{money(amount)}</strong></div>
+            <div className={styles.source}><span>{channel === "expedia" ? "Líquido da Stays" : "Hospedagem"} da reserva <b>{reference}</b></span><strong>{money(amount)}</strong></div>
             {!option.batchId ? <fieldset className={styles.choices} disabled={busy}>
               <legend>O que deseja fazer?</legend>
               <label><input type="radio" name="batch-mode" checked={mode === "new"} onChange={() => { setMode("new"); setChosenId(""); retry.current = null; }}/><span><b>Criar lote novo</b><small>Começar um repasse com esta hospedagem.</small></span></label>
@@ -132,8 +132,8 @@ export function ReservationBatchAction({ reference, channel, batchId }: { refere
               {!existingChoices.length ? <p className={styles.hint}>Nenhum lote aberto deste canal. Selecione “Criar lote novo”.</p> : null}
             </div>}
             <div className={styles.fields}><label>Comissão desta hospedagem (R$)<input required type="number" inputMode="decimal" min="0" step="0.01" value={commission} onChange={event => setCommission(event.target.value)} placeholder="Informe inclusive quando for zero"/></label></div>
-            <p className={styles.hint}>{channel === "expedia" ? "Expedia: a base informada já é líquida; a comissão recompõe o bruto, sem novo desconto." : "Confira se a comissão sugerida corresponde somente à hospedagem. Ela não reduz extras e consumo."}</p>
-            <div className={styles.preview}><span>Repasse desta hospedagem <strong>{net === null ? "Revise a comissão" : money(net)}</strong></span>{selectedTotals && projectedTotals ? <><span>Lote atual <strong>{money(selectedTotals.net)}</strong></span><span>Lote após salvar <strong>{money(projectedTotals.net)}</strong></span></> : null}</div>
+            <p className={styles.hint}>{channel === "expedia" ? "Expedia: a Stays já traz o líquido que cai na conta. Informe só a comissão; a hospedagem e o ISS são calculados." : "Confira se a comissão sugerida corresponde somente à hospedagem. Ela não reduz extras e consumo."}</p>
+            <div className={styles.preview}>{channel === "expedia" && previewAmount ? <><span>Hospedagem <strong>{money(previewAmount.grossCents)}</strong></span><span>ISS <strong>{money(previewAmount.issCents)}</strong></span></> : null}<span>Repasse desta hospedagem <strong>{net === null ? "Revise a comissão" : money(net)}</strong></span>{selectedTotals && projectedTotals ? <><span>Lote atual <strong>{money(selectedTotals.net)}</strong></span><span>Lote após salvar <strong>{money(projectedTotals.net)}</strong></span></> : null}</div>
           </> : null}
         </>}
         {error ? <p role="alert" className={styles.error}>{error}</p> : null}
