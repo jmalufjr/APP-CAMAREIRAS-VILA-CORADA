@@ -12,7 +12,7 @@ import { gestaoPath } from "@/gestao/lib/base-path";
 import styles from "./transactions-screen.module.css";
 
 const money = (value: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value / 100);
-const FLOWS = [["in", "Entradas", "O que a pousada recebeu"], ["out", "Saídas", "O que a pousada pagou"]] as const;
+const FLOWS = [["all", "both", "Tudo", "Entradas e saídas juntas"], ["in", "in", "Entradas", "O que a pousada recebeu"], ["out", "out", "Saídas", "O que a pousada pagou"]] as const;
 const TABS = [[null, "all", "Todas"], ["pending", "pending", "Pendentes"], ["done", "done", "Conciliadas"]] as const;
 
 /**
@@ -45,6 +45,7 @@ export function TransactionsScreen({ query, today, totals, receipts, page, pages
   const filters = single ? null : <>
     {/* A chave refaz os campos quando os filtros mudam por um link (ex.: Limpar filtros), senão eles guardariam o valor antigo. */}
     <Form key={JSON.stringify(query)} className={styles.filters} action={gestaoPath("/financeiro/transacoes")} scroll={false}>
+      {query.flow === "in" ? <input type="hidden" name="flow" value="in"/> : null}
       {query.situation ? <input type="hidden" name="situation" value={query.situation}/> : null}
       <label className={styles.search}><span className={styles.srOnly}>Buscar</span><input name="q" type="search" maxLength={80} defaultValue={query.search} placeholder="Hóspede, reserva, código ou valor"/></label>
       <button type="submit" className={styles.secondary}>Buscar</button>
@@ -59,10 +60,11 @@ export function TransactionsScreen({ query, today, totals, receipts, page, pages
     {filterCount || query.situation === "cancelled" ? <p className={styles.filterNote}>
       {query.situation === "cancelled" ? <><span>Mostrando as canceladas.</span><Link href={href({ situation: null })} scroll={false}>Voltar para todas</Link></> : null}
       {filterCount ? <Link href={href({ method: null, search: "", ...(query.month ? {} : { dateFrom: null, dateTo: null }) })} scroll={false}>Limpar filtros</Link> : null}</p> : null}
+    {query.flow === "all" && receipts !== null ? <p className={styles.flowNote}>Por enquanto só há entradas: as saídas aparecem aqui quando o lançamento delas existir.</p> : null}
   </>;
 
-  const flows = single ? null : <nav className={styles.flows} aria-label="Entradas ou saídas">{FLOWS.map(([flow, label, hint]) =>
-    <Link key={flow} href={href({ flow })} scroll={false} aria-current={query.flow === flow ? "page" : undefined}><FlowArrow flow={flow}/><span><b>{label}</b><small>{hint}</small></span></Link>)}</nav>;
+  const flows = single ? null : <nav className={styles.flows} aria-label="Entradas ou saídas">{FLOWS.map(([flow, arrow, label, hint]) =>
+    <Link key={flow} href={href({ flow })} scroll={false} aria-current={query.flow === flow ? "page" : undefined}><FlowArrow flow={arrow}/><span><b>{label}</b><small>{hint}</small></span></Link>)}</nav>;
 
   if (query.flow === "out") return <div className={styles.screen}>
     <FinancePeriodHero title="Transações" description="O que foi lançado no sistema, conciliado ou não." today={today} period={null} hrefFor={href}/>

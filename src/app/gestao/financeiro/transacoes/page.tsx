@@ -18,11 +18,12 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
     const readOnly = getBoundSessionIdentity(cookieStore.getAll())?.readOnly === true;
     const query = parseTransactionsQuery(raw);
 
-    // Uma transação só (link da Conciliação ou entrada recém-registrada): sem abas, período nem filtros.
     // Saídas ainda não são lançadas no sistema: nada a ler.
     if (query.flow === "out") return <section className={`financialWorkspace financeAreaWorkspace vidro-tons ${area.workspace}`}><PagePerformanceReporter routeKey="financial_receipts"/>
       <TransactionsScreen query={query} today={currentFortalezaDate()} totals={null} receipts={[]} page={1} pages={1} accounts={accountStore.accounts} canEdit={false}/>
     </section>;
+    // Uma transação só (link da Conciliação ou entrada recém-registrada): sem abas, período nem filtros.
+    // Tudo e Entradas leem o mesmo, até existirem saídas lançadas para juntar em Tudo.
     const rows = query.receiptId ? [] : await listTransactions(query).catch(() => null);
     const shown = (rows ?? []).filter(row => inSituation(row.state, query.situation));
     const { page, pages } = clampPage(query.page, shown.length, TRANSACTIONS_PAGE);

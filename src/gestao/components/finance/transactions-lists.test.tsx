@@ -21,11 +21,19 @@ describe("TransactionsScreen", () => {
     expect(html.match(/aria-current="page"/g)).toHaveLength(2);
     expect(html).toContain("/financeiro/transacoes?month=2026-11&amp;flow=out");
   });
+  it("abre em Tudo, com o aviso de que só há entradas; Entradas separa e guarda o lado na busca", () => {
+    const current = (html: string) => [...html.matchAll(/<a\b[^>]*aria-current="page"[^>]*>.*?<b>(.*?)<\/b>/g)].map(match => match[1]);
+    const all = render({}), entries = render({ flow: "in" });
+    expect(current(all)).toEqual(["Tudo", "Todas"]); expect(current(entries)).toEqual(["Entradas", "Todas"]);
+    expect(current(render({ flow: "out" }))).toEqual(["Saídas"]);
+    expect(all).toContain("Por enquanto só há entradas"); expect(entries).not.toContain("Por enquanto só há entradas");
+    expect(all).not.toContain('name="flow"'); expect(entries).toContain('name="flow" value="in"');
+    expect(all).toContain("Nova entrada"); expect(entries).toContain("Nova entrada");
+  });
   it("saídas: a aba existe, diz que o lançamento ainda não está disponível e leva ao extrato", () => {
     const html = render({ flow: "out", month: "2026-11" }, { totals: null });
     for (const text of ["Nenhuma saída lançada", "ainda não está disponível", "/financeiro/conciliacao?direction=debit&amp;month=2026-11"]) expect(html).toContain(text);
     for (const text of ["Nova entrada", "Pendentes", "Nenhuma transação"]) expect(html).not.toContain(text);
-    expect(html).toMatch(/aria-current="page"[^>]*href="[^"]*flow=out"|href="[^"]*flow=out"[^>]*aria-current="page"|aria-current="page"[^>]*>.*Saídas/);
   });
   it("uma transação só, e leitura que falhou", () => {
     const html = render({ receiptId: "0b0e3f0a-6a55-4d0c-9a51-3c1f1f3d2a10" }, { totals: null, pages: 1 });

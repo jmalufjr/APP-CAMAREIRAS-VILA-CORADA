@@ -20,8 +20,11 @@ export type PeriodQuery = {
   /** Mês rápido (AAAA-MM). Quando existe, dateFrom e dateTo são o primeiro e o último dia dele. */
   month: string | null; dateFrom: string | null; dateTo: string | null;
 };
-/** "in" = entradas; "out" = saídas. Saída ainda não é lançada no sistema: a aba existe, e fica vazia. */
-export type TransactionsFlow = "in" | "out";
+/**
+ * "all" = entradas e saídas juntas (como a tela abre); "in" = entradas; "out" = saídas. Saída ainda não é lançada no
+ * sistema: a aba dela existe, e fica vazia; em "all" só há entradas.
+ */
+export type TransactionsFlow = "all" | "in" | "out";
 export type TransactionsQuery = PeriodQuery & {
   flow: TransactionsFlow;
   situation: TransactionsSituation | null; method: string | null; search: string;
@@ -47,13 +50,13 @@ export function parsePeriod(raw: RawSearch): PeriodQuery {
 
 /** Lê a URL. Filtro inválido é ignorado. */
 export function parseTransactionsQuery(raw: RawSearch): TransactionsQuery {
-  const base: TransactionsQuery = { flow: "in", month: null, dateFrom: null, dateTo: null, situation: null, method: null, search: "", receiptId: null, registered: false, page: 1 };
+  const base: TransactionsQuery = { flow: "all", month: null, dateFrom: null, dateTo: null, situation: null, method: null, search: "", receiptId: null, registered: false, page: 1 };
   if (UUID.test(one(raw.receiptId))) return { ...base, receiptId: one(raw.receiptId), registered: one(raw.registered) === "1" };
-  // Nas saídas não há o que filtrar ainda; o período só é guardado para a volta às entradas.
+  // Nas saídas não há o que filtrar ainda; o período só é guardado para a volta às outras abas.
   if (one(raw.flow) === "out") return { ...base, flow: "out", ...parsePeriod(raw) };
   // status=cancelled vem de links antigos.
   const situation = one(raw.situation) || (one(raw.status) === "cancelled" ? "cancelled" : "");
-  return { ...base, ...parsePeriod(raw), situation: Object.hasOwn(SITUATIONS, situation) ? SITUATIONS[situation] : null,
+  return { ...base, flow: one(raw.flow) === "in" ? "in" : "all", ...parsePeriod(raw), situation: Object.hasOwn(SITUATIONS, situation) ? SITUATIONS[situation] : null,
     method: Object.hasOwn(financialReceiptMethods, one(raw.method)) ? one(raw.method) : null,
     search: one(raw.q).trim().slice(0, 80), page: pageNumber(one(raw.page)) };
 }
@@ -80,6 +83,7 @@ export function transactionsHref(query: TransactionsQuery, change: Partial<Trans
   if (next.receiptId) return `/financeiro/transacoes?receiptId=${next.receiptId}${next.registered ? "&registered=1" : ""}`;
   const params = periodParams(next);
   if (next.flow === "out") { params.set("flow", "out"); return withParams("/financeiro/transacoes", params); }
+  if (next.flow === "in") params.set("flow", "in");
   if (next.situation) params.set("situation", next.situation);
   if (next.method) params.set("method", next.method);
   if (next.search) params.set("q", next.search);
