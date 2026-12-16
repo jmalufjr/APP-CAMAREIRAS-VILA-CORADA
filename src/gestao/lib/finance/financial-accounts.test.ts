@@ -31,6 +31,9 @@ describe("cadastro de contas", () => {
   });
   it("não mistura caixa e banco", () => {
     expect(parseFinancialAccountInput({ ...bank, kind: "cash" })).toBeNull();
+    expect(parseFinancialAccountInput({ ...bank, kind: "other" })).toBeNull();
+    expect(parseFinancialAccountInput({ ...bank, kind: "other", name: "Outros", bankCode: null, bankName: null, agency: null, accountNumber: null,
+      accountDigit: null, accountType: null, holderName: null, holderDocument: null, pixKey: null })).toMatchObject({ kind: "other", name: "Outros" });
     expect(parseFinancialAccountInput({ ...bank, kind: "cash", bankCode: null, bankName: null,
       agency: null, accountNumber: null, accountDigit: null, accountType: null,
       holderName: null, holderDocument: null, pixKey: null })).not.toBeNull();

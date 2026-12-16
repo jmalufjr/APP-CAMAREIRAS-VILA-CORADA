@@ -18,7 +18,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     if (/receipt_distribution_amount_check|BATCH_LOCKED/.test(message)) return noStore({ error: distributionErrorMessage(message) }, 409);
     const accountMessages: Record<string, string> = {
       FINANCIAL_ACCOUNT_REQUIRED: "Selecione uma conta ativa cadastrada.",
-      FINANCIAL_ACCOUNT_METHOD_MISMATCH: "Pix e transferência exigem conta bancária.",
+      FINANCIAL_ACCOUNT_METHOD_MISMATCH: "Pix e transferência exigem conta bancária. Conta da Érika fica na conta Outros: atualize a página e tente de novo.",
       RECEIPT_BEFORE_OPENING_DATE: "A data é anterior à abertura da conta.",
       ACCOUNT_CHANGE_DISTRIBUTED: "Esta entrada já está distribuída. Estorne a distribuição antes de trocar a conta.",
     };

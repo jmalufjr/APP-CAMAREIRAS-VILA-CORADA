@@ -113,10 +113,14 @@ export function FinancialReceiptsManager({ receipts, accounts = [], available = 
   const createUnavailable = !available ? "Atualize a reserva antes de registrar uma entrada." : collectionMode === "ota"
     ? "A hospedagem da OTA é recebida pelo lote. Não há extras ou consumo pendentes para receber diretamente."
     : "Não há cobrança direta pendente nesta reserva.";
-  const eligibleAccounts = accounts.filter(account => (account.active || account.name === draft.account) && (isOffBankMethod(draft.method) || draft.method === "other" || account.kind === "bank") && draft.effectiveDate >= account.openingDate);
-  /** Conta já escolhida ao trocar a forma. Dinheiro vai para o caixa, se houver um; sem caixa, para a conta principal. */
+  /** Conta da Érika só na conta "Outros"; Pix e transferência só em banco; dinheiro em caixa ou banco; "Outro" em qualquer uma. */
+  const accepts = (method: FinancialReceiptMethod, kind: FinancialAccountChoice["kind"]) => method === "other" ? true
+    : method === "erika_account" ? kind === "other" : method === "cash" ? kind !== "other" : kind === "bank";
+  const eligibleAccounts = accounts.filter(account => (account.active || account.name === draft.account) && accepts(draft.method, account.kind) && draft.effectiveDate >= account.openingDate);
+  /** Conta já escolhida ao trocar a forma. Conta da Érika vai para "Outros". Dinheiro vai para o caixa, se houver um; sem caixa, para a conta principal. */
   const accountFor = (method: FinancialReceiptMethod) => {
     const usable = accounts.filter(account => account.active && draft.effectiveDate >= account.openingDate);
+    if (method === "erika_account") return usable.find(account => account.kind === "other")?.name ?? "";
     const bank = usable.find(account => account.kind === "bank");
     return (method === "cash" ? usable.find(account => account.kind === "cash") ?? bank : bank)?.name ?? "";
   };
@@ -171,16 +175,16 @@ export function FinancialReceiptsManager({ receipts, accounts = [], available = 
                 const method = event.target.value as FinancialReceiptMethod;
                 setDraft({ ...draft, method, account: accountFor(method) });
               }}>{Object.entries(financialReceiptMethods).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-              <div className="financeAccountField">
+              {draft.method === "erika_account" ? selectedAccount ? <p className="wide" role="status">Esta entrada fica na conta <strong>{selectedAccount.name}</strong>, fora do Banco do Brasil, e já entra como conciliada. Não precisa escolher banco.</p> : null : <div className="financeAccountField">
                 <label><span>Conta financeira</span><select required value={draft.account} onChange={event => setDraft({ ...draft, account: event.target.value })}>
                   <option value="">Selecione uma conta</option>
-                  {eligibleAccounts.map(account => <option key={account.id} value={account.name}>{account.kind === "cash" ? `Caixa · ${account.name}` : `${account.bankName || "Banco não informado"} · ${account.name}`}</option>)}
+                  {eligibleAccounts.map(account => <option key={account.id} value={account.name}>{account.kind === "cash" ? `Caixa · ${account.name}` : account.kind === "other" ? `Fora do banco · ${account.name}` : `${account.bankName || "Banco não informado"} · ${account.name}`}</option>)}
                 </select></label>
                 {selectedAccount ? <div className="financeAccountSelected">
-                  {isBancoDoBrasil(selectedAccount) ? <BancoDoBrasilBrand /> : <span className="financeAccountGlyph" aria-hidden="true">{selectedAccount.kind === "cash" ? "Cx" : "B"}</span>}
-                  <span>{selectedAccount.kind === "cash" ? "Caixa" : selectedAccount.bankName || "Banco não informado"}<small>{selectedAccount.name}</small></span>
+                  {isBancoDoBrasil(selectedAccount) ? <BancoDoBrasilBrand /> : <span className="financeAccountGlyph" aria-hidden="true">{selectedAccount.kind === "cash" ? "Cx" : selectedAccount.kind === "other" ? "O" : "B"}</span>}
+                  <span>{selectedAccount.kind === "cash" ? "Caixa" : selectedAccount.kind === "other" ? "Fora do banco" : selectedAccount.bankName || "Banco não informado"}<small>{selectedAccount.name}</small></span>
                 </div> : null}
-              </div>
+              </div>}
               {eligibleAccounts.length === 0 ? <p className="wide">Não há conta compatível com o método e a data. <Link href={gestaoPath("/financeiro/contas")}>Cadastre uma conta</Link> antes de registrar a entrada.</p> : null}
               <label className="wide"><span>Observação (opcional)</span><textarea rows={3} maxLength={200} value={draft.description} onChange={event => setDraft({ ...draft, description: event.target.value })}/></label>
             </> : <p className="wide">Esta entrada será cancelada e mantida no histórico. Nenhum lançamento de hospedagem será alterado.</p>}
