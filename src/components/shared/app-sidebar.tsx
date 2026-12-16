@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { signOutAction } from "@/lib/actions/auth";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { ThemeToggle } from "@/components/shared/theme-toggle";
 import { BrandLogo } from "@/components/shared/brand-logo";
+import { LenteDeVidro } from "@/components/shared/lente-de-vidro";
 import {
   LayoutDashboard,
   Coffee,
@@ -136,11 +137,11 @@ function showActiveSubitem(node: HTMLAnchorElement | null) {
   node?.scrollIntoView?.({ block: "nearest" });
 }
 
-// O que a pessoa abriu ou fechou nesta visita (grupo ou seção). Fica fora do componente porque o menu é desenhado de
+// O que a pessoa abriu ou fechou nesta visita (grupo). Fica fora do componente porque o menu é desenhado de
 // novo ao trocar de área; sem isto, tudo voltaria ao padrão a cada troca. No servidor fica sempre vazio.
 const abertos = new Map<string, boolean>();
 
-// Aberto ou fechado de um grupo ou seção: vale o clique da pessoa; sem clique, vale o padrão.
+// Aberto ou fechado de um grupo: vale o clique da pessoa; sem clique, vale o padrão.
 function useAbreFecha(chave: string, padrao: boolean) {
   const [manual, setManual] = useState<boolean | null>(() => abertos.get(chave) ?? null);
   const expanded = manual ?? padrao;
@@ -149,6 +150,21 @@ function useAbreFecha(chave: string, padrao: boolean) {
     setManual(!expanded);
   };
   return [expanded, toggle] as const;
+}
+
+// Seção aberta de cada grupo: uma por vez, abrir outra fecha a anterior. Vale o clique da pessoa (null = fechou todas)
+// até a tela atual passar para outra seção; aí volta a valer a seção da tela.
+const secoesAbertas = new Map<string, { secao: string | null; naTelaDe: string | null }>();
+
+function useSecaoAberta(grupo: string, secaoAtual: string | null) {
+  const [clique, setClique] = useState(() => secoesAbertas.get(grupo) ?? null);
+  const aberta = clique && clique.naTelaDe === secaoAtual ? clique.secao : secaoAtual;
+  const alternar = (secao: string) => {
+    const novo = { secao: aberta === secao ? null : secao, naTelaDe: secaoAtual };
+    secoesAbertas.set(grupo, novo);
+    setClique(novo);
+  };
+  return [aberta, alternar] as const;
 }
 
 const idDaLista = (chave: string) => `nav-group-${chave.replace(/[^a-z0-9]+/gi, "-")}`;
@@ -163,22 +179,100 @@ function Seta({ expanded, size }: { expanded: boolean; size: number }) {
   );
 }
 
-// Seção dentro de um grupo (ex.: Gestão › Financeiro). Começa aberta só a seção da tela atual.
+const TEMPO_DOBRA = 280;
+
+// Lista que desliza ao abrir e ao fechar. Fechada, sai da página (os links dela não existem).
+function Dobra({ aberta, id, className, children }: { aberta: boolean; id: string; className?: string; children: React.ReactNode }) {
+  // Já nasceu aberta (tela atual, troca de área): aparece pronta, sem deslizar.
+  const [desliza] = useState(!aberta);
+  const [montada, setMontada] = useState(aberta);
+  if (aberta && !montada) setMontada(true);
+  const ref = useRef<HTMLDivElement>(null);
+
+  // Aberta pelo clique perto do fim do menu: rola o necessário para a lista aparecer inteira.
+  useEffect(() => {
+    if (!aberta || !desliza) return;
+    const espera = setTimeout(() => ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }), TEMPO_DOBRA);
+    return () => clearTimeout(espera);
+  }, [aberta, desliza]);
+
+  useEffect(() => {
+    if (aberta || !montada) return;
+    const espera = setTimeout(() => setMontada(false), TEMPO_DOBRA);
+    return () => clearTimeout(espera);
+  }, [aberta, montada]);
+
+  if (!montada) return null;
+  return (
+    <div ref={ref} className="menu-vidro-dobra" data-aberta={aberta} data-desliza={desliza || undefined} inert={!aberta}>
+      <div id={id} className={className}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// Onde estava a pastilha do item atual, para a próxima sair dali. Fora do componente porque o menu é desenhado de novo
+// ao trocar de área.
+let ultimaPastilha: { x: number; y: number; largura: number; altura: number } | null = null;
+
+// Pastilha de vidro atrás do item atual. Ao trocar de tela, desliza do item antigo até o novo.
+function Pastilha() {
+  const ref = useRef<HTMLSpanElement>(null);
+
+  useLayoutEffect(() => {
+    const pastilha = ref.current;
+    const lista = pastilha?.closest(".menu-vidro-lista");
+    if (!pastilha || !lista) return;
+    const medir = () => {
+      const a = pastilha.getBoundingClientRect();
+      const b = lista.getBoundingClientRect();
+      return { x: a.left - b.left, y: a.top - b.top + lista.scrollTop, largura: a.width, altura: a.height };
+    };
+    const agora = medir();
+    const antes = ultimaPastilha;
+    if (agora.largura > 0) ultimaPastilha = agora;
+    if (antes && agora.largura > 0 && antes.y !== agora.y && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      pastilha.animate(
+        [
+          {
+            transform: `translate(${antes.x - agora.x}px, ${antes.y - agora.y}px)`,
+            width: `${antes.largura}px`,
+            height: `${antes.altura}px`,
+          },
+          { transform: "none", width: `${agora.largura}px`, height: `${agora.altura}px` },
+        ],
+        { duration: 420, easing: "cubic-bezier(0.3, 1.25, 0.4, 1)" }
+      );
+    }
+    return () => {
+      // O item pode ter mudado de lugar (seção aberta ou fechada acima dele) desde que a pastilha apareceu.
+      if (pastilha.isConnected) ultimaPastilha = medir();
+    };
+  }, []);
+
+  return <span ref={ref} aria-hidden="true" className="menu-vidro-pastilha" />;
+}
+
+// Seção dentro de um grupo (ex.: Gestão › Financeiro). Começa aberta só a da tela atual, e fica uma aberta por vez.
 function NavSection({
   chave,
   titulo,
   items,
   activeHref,
+  aberta,
+  onToggle,
   onNavigate,
 }: {
   chave: string;
   titulo?: string;
   items: readonly NavChild[];
   activeHref: string | null;
+  aberta: boolean;
+  onToggle: () => void;
   onNavigate?: () => void;
 }) {
   const temAtivo = items.some((child) => child.href === activeHref);
-  const [aberta, toggle] = useAbreFecha(chave, temAtivo);
   const expanded = aberta || !titulo;
 
   return (
@@ -188,9 +282,9 @@ function NavSection({
           type="button"
           aria-expanded={expanded}
           aria-controls={idDaLista(chave)}
-          onClick={toggle}
+          onClick={onToggle}
           className={cn(
-            "menu-vidro-item flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-[13px]",
+            "menu-vidro-item flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px]",
             temAtivo && "font-semibold"
           )}
         >
@@ -198,28 +292,27 @@ function NavSection({
           <Seta expanded={expanded} size={14} />
         </button>
       )}
-      {expanded && (
-        <div id={idDaLista(chave)} className={cn("space-y-0.5 py-0.5", titulo && "pl-3")}>
-          {items.map((child) => {
-            const active = child.href === activeHref;
-            return (
-              <Link
-                key={child.href}
-                href={child.href}
-                // Sem pré-carregamento: abrir o grupo não dispara um pedido por subitem.
-                prefetch={false}
-                ref={active ? showActiveSubitem : undefined}
-                onClick={onNavigate}
-                aria-current={active ? "page" : undefined}
-                data-ativo={active ? "true" : undefined}
-                className="menu-vidro-item block rounded-md px-3 py-1.5 text-[13px]"
-              >
-                {child.label}
-              </Link>
-            );
-          })}
-        </div>
-      )}
+      <Dobra aberta={expanded} id={idDaLista(chave)} className={cn("space-y-0.5 py-0.5", titulo && "pl-3")}>
+        {items.map((child) => {
+          const active = child.href === activeHref;
+          return (
+            <Link
+              key={child.href}
+              href={child.href}
+              // Sem pré-carregamento: abrir o grupo não dispara um pedido por subitem.
+              prefetch={false}
+              ref={active ? showActiveSubitem : undefined}
+              onClick={onNavigate}
+              aria-current={active ? "page" : undefined}
+              data-ativo={active ? "true" : undefined}
+              className="menu-vidro-item block px-3 py-1.5 text-[13px]"
+            >
+              {active && <Pastilha />}
+              {child.label}
+            </Link>
+          );
+        })}
+      </Dobra>
     </div>
   );
 }
@@ -242,6 +335,8 @@ function NavGroup({
   const children = item.children ?? [];
   const activeHref = activeChildHref(pathname, children.map((child) => child.href));
   const sections = [...new Set(children.map((child) => child.section))];
+  const secaoAtual = children.find((child) => child.href === activeHref)?.section ?? null;
+  const [secaoAberta, alternarSecao] = useSecaoAberta(item.href, secaoAtual);
 
   return (
     <div>
@@ -252,28 +347,29 @@ function NavGroup({
         onClick={toggle}
         data-ativo={groupActive && !expanded ? "true" : undefined}
         className={cn(
-          "menu-vidro-item w-full flex items-center gap-3 rounded-md px-3 py-2.5 text-sm text-left",
+          "menu-vidro-item w-full flex items-center gap-3 px-3 py-2.5 text-sm text-left",
           groupActive && "font-semibold"
         )}
       >
+        {groupActive && !expanded && <Pastilha />}
         <item.icon size={18} strokeWidth={1.75} />
         <span className="flex-1">{item.label}</span>
         <Seta expanded={expanded} size={16} />
       </button>
-      {expanded && (
-        <div id={idDaLista(item.href)} className="mt-0.5 ml-5 border-l border-sidebar-border pl-2">
-          {sections.map((section) => (
-            <NavSection
-              key={section ?? ""}
-              chave={`${item.href}:${section ?? ""}`}
-              titulo={section}
-              items={children.filter((child) => child.section === section)}
-              activeHref={activeHref}
-              onNavigate={onNavigate}
-            />
-          ))}
-        </div>
-      )}
+      <Dobra aberta={expanded} id={idDaLista(item.href)} className="mt-0.5 ml-5 border-l border-(--mv-fio) pl-2">
+        {sections.map((section) => (
+          <NavSection
+            key={section ?? ""}
+            chave={`${item.href}:${section ?? ""}`}
+            titulo={section}
+            items={children.filter((child) => child.section === section)}
+            activeHref={activeHref}
+            aberta={section === secaoAberta}
+            onToggle={() => alternarSecao(section ?? "")}
+            onNavigate={onNavigate}
+          />
+        ))}
+      </Dobra>
     </div>
   );
 }
@@ -299,12 +395,13 @@ function SidebarContent({
 
   return (
     <>
+      <LenteDeVidro ligada={!fechado} />
       <span className="menu-vidro-logo">
-        <BrandLogo size={62} className="shrink-0" />
+        <BrandLogo size={50} className="shrink-0" />
       </span>
 
       <div className="menu-vidro-conteudo" inert={fechado}>
-        <div className="flex h-16 shrink-0 items-center pl-12 pr-2 border-b border-sidebar-border">
+        <div className="flex h-16 shrink-0 items-center pl-12 pr-2 border-b border-(--mv-fio)">
           <div className="min-w-0 flex-1">
             <p className="font-heading text-base leading-none text-primary whitespace-nowrap">Vila Corada</p>
             <p className="text-[10px] text-muted-foreground tracking-wide mt-1">CAMAREIRAS</p>
@@ -313,7 +410,7 @@ function SidebarContent({
             <button
               type="button"
               aria-label="Fechar menu"
-              className="menu-vidro-item grid size-11 shrink-0 place-items-center rounded-md"
+              className="menu-vidro-item grid size-11 shrink-0 place-items-center"
               onClick={onClose}
             >
               <X size={20} strokeWidth={1.75} />
@@ -321,7 +418,7 @@ function SidebarContent({
           )}
         </div>
 
-        <nav aria-label="Menu principal" className="menu-vidro-lista flex-1 min-h-0 overflow-y-auto px-2 py-3 space-y-0.5">
+        <nav aria-label="Menu principal" className="menu-vidro-lista flex-1 min-h-0 overflow-y-auto pl-2 pr-4 pt-3 space-y-0.5">
           {items.map((item) => {
             const matches = (href: string) => pathname === href || pathname.startsWith(href + "/");
             // Se outro item do mesmo menu tem um caminho mais específico que
@@ -350,8 +447,9 @@ function SidebarContent({
                 onClick={onNavigate}
                 aria-current={active ? "page" : undefined}
                 data-ativo={active ? "true" : undefined}
-                className="menu-vidro-item flex items-center gap-3 rounded-md px-3 py-2.5 text-sm"
+                className="menu-vidro-item flex items-center gap-3 px-3 py-2.5 text-sm"
               >
+                {active && <Pastilha />}
                 <item.icon size={18} strokeWidth={1.75} />
                 <span className="flex-1">{item.label}</span>
                 {item.frequent && !active && (
@@ -362,7 +460,7 @@ function SidebarContent({
           })}
         </nav>
 
-        <div className="shrink-0 border-t border-sidebar-border px-2 pb-3 pt-2">
+        <div className="shrink-0 border-t border-(--mv-fio) px-2 pb-3 pt-2">
           <div className="mb-1 flex items-center justify-between pl-3 pr-1">
             <p className="min-w-0 truncate text-xs text-muted-foreground">{userName}</p>
             <ThemeToggle className="size-8" />
@@ -370,7 +468,7 @@ function SidebarContent({
           <form action={signOutAction}>
             <button
               type="submit"
-              className="menu-vidro-item w-full flex items-center gap-3 rounded-md px-3 py-2.5 text-sm"
+              className="menu-vidro-item w-full flex items-center gap-3 px-3 py-2.5 text-sm"
             >
               <LogOut size={18} strokeWidth={1.75} />
               Sair
@@ -392,7 +490,7 @@ const ESPERA_FECHAR = 220;
 // debaixo do mouse. No servidor fica sempre false.
 let abertoAgora = false;
 
-// Tirinha no canto da tela grande. Com o mouse em cima, abre para o lado, por cima da página (que não se mexe); ao
+// Tirinha de vidro no canto da tela grande. Com o mouse em cima, abre para o lado, por cima da página (que não se mexe); ao
 // tirar, fecha. Também abre com um toque (tela grande sem mouse) ou com Enter pelo teclado.
 function TirinhaLateral({ role, userName }: { role: Role; userName: string }) {
   const [aberto, setAberto] = useState(() => abertoAgora);
@@ -499,7 +597,7 @@ export function AppSidebar({ role, userName }: { role: Role; userName: string })
               <button
                 type="button"
                 aria-label="Abrir menu"
-                className="menu-vidro-item grid size-11 place-items-center rounded-md"
+                className="menu-vidro-item grid size-11 place-items-center"
               >
                 <Menu size={22} strokeWidth={1.75} />
               </button>
@@ -509,7 +607,7 @@ export function AppSidebar({ role, userName }: { role: Role; userName: string })
             side="left"
             showCloseButton={false}
             aria-label="Menu"
-            className="menu-vidro-gaveta border-0 gap-0 bg-(--mv-fundo) data-[side=left]:w-64 data-[side=left]:border-r-0"
+            className="menu-vidro-gaveta border-0 gap-0 bg-transparent shadow-none data-[side=left]:w-64 data-[side=left]:border-r-0"
           >
             <SidebarContent role={role} userName={userName} onClose={() => setOpen(false)} onNavigate={() => setOpen(false)} />
           </SheetContent>
