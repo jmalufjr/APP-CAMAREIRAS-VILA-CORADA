@@ -1,6 +1,8 @@
 import Form from "next/form";
 import Link from "next/link";
 import { FinancePeriodHero } from "./finance-period-hero";
+import { FlowArrow } from "./flow-arrow";
+import { reconciliationHref } from "./bank-reconciliation-view";
 import { FinancialReceiptsManager, type ReceiptStatementInfo } from "./financial-receipts-manager";
 import { financialReceiptMethods, type FinancialReceipt } from "@/gestao/lib/finance/financial-receipts";
 import type { FinancialAccountChoice } from "@/gestao/lib/finance/financial-accounts";
@@ -10,6 +12,7 @@ import { gestaoPath } from "@/gestao/lib/base-path";
 import styles from "./transactions-screen.module.css";
 
 const money = (value: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value / 100);
+const FLOWS = [["in", "Entradas", "O que a pousada recebeu"], ["out", "Saídas", "O que a pousada pagou"]] as const;
 const TABS = [[null, "all", "Todas"], ["pending", "pending", "Pendentes"], ["done", "done", "Conciliadas"]] as const;
 
 /**
@@ -58,8 +61,21 @@ export function TransactionsScreen({ query, today, totals, receipts, page, pages
       {filterCount ? <Link href={href({ method: null, search: "", ...(query.month ? {} : { dateFrom: null, dateTo: null }) })} scroll={false}>Limpar filtros</Link> : null}</p> : null}
   </>;
 
+  const flows = single ? null : <nav className={styles.flows} aria-label="Entradas ou saídas">{FLOWS.map(([flow, label, hint]) =>
+    <Link key={flow} href={href({ flow })} scroll={false} aria-current={query.flow === flow ? "page" : undefined}><FlowArrow flow={flow}/><span><b>{label}</b><small>{hint}</small></span></Link>)}</nav>;
+
+  if (query.flow === "out") return <div className={styles.screen}>
+    <FinancePeriodHero title="Transações" description="O que foi lançado no sistema, conciliado ou não." today={today} period={null} hrefFor={href}/>
+    {flows}
+    <div className={styles.reserved}><h2>Nenhuma saída lançada</h2>
+      <p>O lançamento de saídas ainda não está disponível no sistema. Quando estiver, o que a pousada pagar aparece aqui, pendente ou conciliado.</p>
+      <p>Por enquanto, o que saiu da conta está no extrato do banco.</p>
+      <Link className={styles.secondary} href={gestaoPath(reconciliationHref({ direction: "debit", month: query.month }))}>Ver as saídas do banco</Link></div>
+  </div>;
+
   return <div className={styles.screen}>
     <FinancePeriodHero title="Transações" description="O que foi lançado no sistema, conciliado ou não." today={today} period={single ? null : query} hrefFor={href}/>
+    {flows}
     <FinancialReceiptsManager receipts={receipts ?? []} accounts={accounts} available={canEdit && receipts !== null} statementView statementTabs={tabs} statementFilters={filters}
       statementInfo={statementInfo} openReceiptId={query.receiptId}/>
     {receipts === null ? <div className={styles.empty} role="status">As transações estão indisponíveis. Atualize a página para tentar novamente.</div>

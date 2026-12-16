@@ -5,7 +5,7 @@ const id = "0b0e3f0a-6a55-4d0c-9a51-3c1f1f3d2a10";
 
 describe("parseTransactionsQuery", () => {
   it("sem nada na URL mostra tudo, sem período", () => {
-    expect(parse({})).toEqual({ month: null, dateFrom: null, dateTo: null, situation: null, method: null, search: "", receiptId: null, registered: false, page: 1 });
+    expect(parse({})).toEqual({ flow: "in", month: null, dateFrom: null, dateTo: null, situation: null, method: null, search: "", receiptId: null, registered: false, page: 1 });
   });
   it("mês rápido vira primeiro e último dia e ignora de/até; de/até de um mês inteiro contam como ele", () => {
     expect(parsePeriod({ month: "2026-02", dateFrom: "2025-01-01" })).toEqual({ month: "2026-02", dateFrom: "2026-02-01", dateTo: "2026-02-28" });
@@ -56,6 +56,9 @@ describe("links", () => {
     expect(transactionsHref(parse({}))).toBe("/financeiro/transacoes");
     expect(transactionsHref(parse({ month: "2026-02", situation: "pending", method: "pix", q: "luz" }))).toBe("/financeiro/transacoes?month=2026-02&situation=pending&method=pix&q=luz");
     expect(transactionsHref(parse({ dateFrom: "2026-02-03" }))).toBe("/financeiro/transacoes?dateFrom=2026-02-03");
+    // Saídas: só o período vai junto; voltar às entradas traz ele de volta.
+    expect(transactionsHref(parse({ month: "2026-02", situation: "pending", q: "luz" }), { flow: "out" })).toBe("/financeiro/transacoes?month=2026-02&flow=out");
+    expect(transactionsHref(parse({ flow: "out", month: "2026-02", q: "luz" }), { flow: "in" })).toBe("/financeiro/transacoes?month=2026-02");
   });
   it("mudar filtro volta para a primeira página", () => {
     const query = parse({ page: "3", situation: "done" });

@@ -362,15 +362,15 @@ export function BankStatementBoard({ accounts, readOnly = false, initial, headin
             <span><b>{BANK_DIRECTION_LABELS[value]}</b><small>{open ? <><i>{plural(open.count, "pendente", "pendentes")}</i><i>{money(Math.abs(open.cents))}</i></> : "\u00a0"}</small></span></button>; })}
       </div>
       <p className={styles.helper}>{credit ? "Marque uma entrada de qualquer lado: a do outro lado, com o mesmo valor, vem sozinha. Confira e toque em Conciliar."
-        : "As saídas vêm só do extrato do banco: marque e dê uma categoria."}</p>
+        : "Por enquanto as saídas estão só no extrato do banco: marque e dê uma categoria."}</p>
     </> : null}
 
-    {statement && credit ? <div className={styles.paneSwitch} role="group" aria-label="Lado em exibição">
+    {statement ? <div className={styles.paneSwitch} role="group" aria-label="Lado em exibição">
       <button type="button" aria-pressed={pane === "bank"} onClick={() => setPane("bank")}>No banco{entries.length ? <i>{entries.length}</i> : null}</button>
       <button type="button" aria-pressed={pane === "system"} onClick={() => setPane("system")}>No sistema{receipts.length ? <i>{receipts.length}</i> : null}</button>
     </div> : null}
 
-    <div className={styles.workbench} data-columns={statement && credit ? 2 : 1} data-pane={pane}>
+    <div className={styles.workbench} data-columns={statement ? 2 : 1} data-pane={pane}>
       {statement ? <section ref={bankPane} tabIndex={-1} className={styles.pane} data-side="bank" aria-labelledby="bank-pane-title" aria-busy={listing.loading}>
         <header className={styles.paneHeader}>
           <span className={styles.paneIcon} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M4 9.5 12 4l8 5.5M5 20h14M6.5 10v7M10.5 10v7M13.5 10v7M17.5 10v7"/></svg></span>
@@ -450,7 +450,15 @@ export function BankStatementBoard({ accounts, readOnly = false, initial, headin
               readOnly={readOnly || !statement} busy={busy} describedBy={systemRule ? "system-rule" : undefined} onToggle={() => toggleReceipt(candidate)}/>)}
           </ul> : null}
         </ScrollList>
-      </section> : null}
+      </section> : <section className={styles.pane} data-side="system" aria-labelledby="system-pane-title">
+        {/* O lançamento de saídas ainda não existe: o lado do sistema fica reservado, sem números nem botões que não fazem nada. */}
+        <header className={styles.paneHeader}>
+          <span className={styles.paneIcon} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M6 3.5h12v17l-3-2-3 2-3-2-3 2zM9.5 8.5h5M9.5 12.5h5"/></svg></span>
+          <div><h2 id="system-pane-title">No sistema</h2>
+            <p>Transações de saída registradas · <Link className={styles.paneLink} href={gestaoPath(`/financeiro/transacoes?flow=out`)}>abrir Transações</Link></p></div>
+        </header>
+        <div className={styles.paneReserved}><p className={styles.empty}><b>Nenhuma saída lançada no sistema.</b> O lançamento de saídas ainda não está disponível. Quando estiver, elas aparecem aqui para conciliar com o que saiu do banco.</p></div>
+      </section>}
       {credit && plan.canMatch ? <PairCable key={`${entries[0].id}-${receipts[0].id}`} state={plan.kind === "exact" ? "linked" : "warn"}/> : null}
     </div>
 

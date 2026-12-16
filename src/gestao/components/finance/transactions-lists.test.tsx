@@ -16,9 +16,16 @@ describe("TransactionsScreen", () => {
   it("abas só do sistema, com quantidade e valor, e nada do extrato", () => {
     const html = render({ month: "2026-11", situation: "pending" });
     for (const text of ["Todas", "Pendentes", "Conciliadas", "R$ 200,00", "Nova entrada", "Ver canceladas (4)", "Página 1 de 3", "está tudo conciliado"]) expect(html).toContain(text);
-    for (const text of ["Saídas", "extrato", "Resultado", "por tipo", "view="]) expect(html).not.toContain(text);
+    for (const text of ["extrato", "Resultado", "por tipo", "view="]) expect(html).not.toContain(text);
     expect(html).toContain("/financeiro/transacoes?month=2026-11&amp;situation=done");
-    expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+    expect(html.match(/aria-current="page"/g)).toHaveLength(2);
+    expect(html).toContain("/financeiro/transacoes?month=2026-11&amp;flow=out");
+  });
+  it("saídas: a aba existe, diz que o lançamento ainda não está disponível e leva ao extrato", () => {
+    const html = render({ flow: "out", month: "2026-11" }, { totals: null });
+    for (const text of ["Nenhuma saída lançada", "ainda não está disponível", "/financeiro/conciliacao?direction=debit&amp;month=2026-11"]) expect(html).toContain(text);
+    for (const text of ["Nova entrada", "Pendentes", "Nenhuma transação"]) expect(html).not.toContain(text);
+    expect(html).toMatch(/aria-current="page"[^>]*href="[^"]*flow=out"|href="[^"]*flow=out"[^>]*aria-current="page"|aria-current="page"[^>]*>.*Saídas/);
   });
   it("uma transação só, e leitura que falhou", () => {
     const html = render({ receiptId: "0b0e3f0a-6a55-4d0c-9a51-3c1f1f3d2a10" }, { totals: null, pages: 1 });

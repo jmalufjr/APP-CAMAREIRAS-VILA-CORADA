@@ -230,6 +230,10 @@ label.rowMain[data-blocked=true]>:not(input){opacity:.55}
 .rowAction:disabled{opacity:.48;cursor:not-allowed}
 .empty{margin:.9rem;padding:1rem;border:1px dashed #d9c9bf;border-radius:var(--canto);background:#faf6f1;color:var(--muted);font-size:.8rem;line-height:1.5}
 .empty a{color:var(--plum);font-weight:750}
+/* Lado do sistema nas saídas: ocupa o lugar dos filtros e da lista, até existirem lançamentos. */
+.paneReserved{grid-row:2/-1;min-width:0;padding:.9rem}
+.paneReserved .empty{margin:0}
+.empty b{display:block;margin-bottom:.2rem;color:var(--ink)}
 .loadingRows{display:grid;gap:.6rem;padding:1rem 1.1rem}
 .loadingRows i{display:block;height:2.6rem;border-radius:var(--canto);background:#f1e9e5;animation:pulse 1.2s ease-in-out infinite}
 .loadingRows i:nth-of-type(2){animation-delay:.15s}
