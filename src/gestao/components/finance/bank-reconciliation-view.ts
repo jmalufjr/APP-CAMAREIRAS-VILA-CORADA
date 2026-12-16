@@ -57,7 +57,7 @@ export function debitProgress(debits: { open: Line; classified: Line; total: Lin
     segments: [{ key: "classified", percent: width(debits.classified.count, debits.total.count) }],
   };
 }
-/** Entradas do sistema: resolvido = ligadas ao banco ou recebidas em dinheiro (já confirmadas em mãos). */
+/** Entradas do sistema: resolvido = ligadas ao banco ou que não passam por ele (dinheiro e Conta da Érika). */
 export function receiptProgress(totals: { open: Line; matched: Line }): ProgressBar {
   const total = { count: totals.open.count + totals.matched.count, cents: totals.open.cents + totals.matched.cents };
   return creditProgress({ open: totals.open, matched: totals.matched, classified: { count: 0, cents: 0 }, total });
@@ -186,7 +186,7 @@ export function receiptPickState(receipt: ReceiptLike, entryCount: number, recei
   const picked = isPicked(receipts, receipt.id);
   if (picked) return { picked, allowed: true, reason: null };
   if (receipt.matched) return { picked, allowed: false, reason: "Já ligada a outro movimento do banco." };
-  if (receipt.bankState === "cash") return { picked, allowed: false, reason: "Recebida em dinheiro: não passa pelo banco e não precisa de extrato." };
+  if (receipt.bankState === "cash") return { picked, allowed: false, reason: "Recebida em dinheiro ou na Conta da Érika: não passa pelo banco e não precisa de extrato." };
   if (canSelectMore("receipt", entryCount, receipts.length)) return { picked, allowed: true, reason: null };
   return { picked, allowed: false, reason: receipts.length >= MATCH_MAX_RECEIPTS ? RECEIPT_LIMIT : MANY_ENTRIES };
 }

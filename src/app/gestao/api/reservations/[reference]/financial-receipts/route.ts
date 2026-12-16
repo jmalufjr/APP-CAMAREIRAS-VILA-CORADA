@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requestSessionIdentity } from "@/gestao/lib/auth/manual-transaction-request-auth.server";
-import { parseNewFinancialReceiptInput } from "@/gestao/lib/finance/financial-receipts";
+import { isOffBankMethod, parseNewFinancialReceiptInput } from "@/gestao/lib/finance/financial-receipts";
 import { createReservationFinancialReceipt } from "@/gestao/lib/finance/financial-receipts.server";
 
 const reply = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
@@ -15,7 +15,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!input?.requestId) return reply({ error: "Confira os dados da entrada antes de salvar." }, 400);
   try {
     const receiptId = await createReservationFinancialReceipt(reference, input, identity.username);
-    return reply({ receiptId, distributed: true, reconciliation: input.method === "cash" ? "reconciled" : "pending" }, 201);
+    return reply({ receiptId, distributed: true, reconciliation: isOffBankMethod(input.method) ? "reconciled" : "pending" }, 201);
   } catch (caught) {
     const code = caught instanceof Error ? caught.message : "";
     if (code === "RESERVATION_DIRECT_BALANCE_INSUFFICIENT") return reply({ error: "O valor excede os saldos diretos pendentes desta reserva. Confira hospedagem, extras e consumo." }, 409);

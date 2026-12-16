@@ -149,7 +149,7 @@ describe("selos de recebimento e extrato",()=>{
   });
   it("dinheiro e leitura indisponível nunca aparecem como sem extrato",()=>{
     const cash=renderToStaticMarkup(<ReservationIndicators {...base} receipt="full" statement={{coverage:"cash"}}/>);
-    expect(cash).toMatch(/data-tone="neutral"[^>]*aria-label="Extrato: Dinheiro \(sem extrato\)"/);
+    expect(cash).toMatch(/data-tone="neutral"[^>]*aria-label="Extrato: Não passa no banco"/);
     const failed=renderToStaticMarkup(<ReservationIndicators {...base} receipt="partial" statement={{coverage:null}}/>);
     expect(failed).toMatch(/data-tone="neutral"[^>]*aria-label="Extrato: Indisponível"/);
     const unknown=renderToStaticMarkup(<ReservationIndicators {...base} receipt="unknown"/>);

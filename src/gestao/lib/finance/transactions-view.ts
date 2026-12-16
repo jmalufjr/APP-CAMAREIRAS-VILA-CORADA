@@ -20,7 +20,7 @@ export const isGroupSituation = (value: string | null): value is GroupSituation 
 /** Saída não tem par no sistema: resolvida é a que já tem categoria. */
 export const DONE_LABELS: Record<TransactionsView, string> = { all: "Conciliadas ou resolvidas", in: "Conciliadas ou resolvidas", out: "Classificadas" };
 export const IN_SITUATION_LABELS: Record<InSituation, string> = {
-  with: "Conciliada com o banco", without: "Pendente no sistema", cash: "Dinheiro", statement_only: "Só no extrato",
+  with: "Conciliada com o banco", without: "Pendente no sistema", cash: "Não passa no banco", statement_only: "Só no extrato",
 };
 export const OUT_SITUATION_LABELS: Record<OutSituation, string> = { classified: "Classificada", open: "Pendente" };
 const isInSituation = (value: string): value is InSituation => Object.hasOwn(IN_SITUATION_LABELS, value);

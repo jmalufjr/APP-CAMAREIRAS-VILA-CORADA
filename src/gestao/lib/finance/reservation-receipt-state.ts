@@ -30,11 +30,11 @@ export function reservationReceiptState(input: { receivedCents: number; expected
 export type ReservationReceiptLink = { receiptId: string; code: string; cents: number; method: string; description?: string | null; accountKind: string | null; matched: boolean };
 /**
  * all = todo recebimento que passa pelo banco está no extrato; some = parte está; none = nada está;
- * cash = só dinheiro (nunca terá extrato); no_receipt = a reserva não tem recebimento.
+ * cash = só dinheiro ou Conta da Érika (nunca terá extrato); no_receipt = a reserva não tem recebimento.
  */
 export type ReservationBankCoverage = "all" | "some" | "none" | "cash" | "no_receipt";
 export const RESERVATION_BANK_LABELS: Record<ReservationBankCoverage, string> = {
-  all: "Com extrato", some: "Parte sem extrato", none: "Sem extrato", cash: "Dinheiro (sem extrato)", no_receipt: "Sem recebimento",
+  all: "Com extrato", some: "Parte sem extrato", none: "Sem extrato", cash: "Não passa no banco", no_receipt: "Sem recebimento",
 };
 export type StatementFilter = "com" | "sem";
 export const STATEMENT_FILTERS: readonly { value: StatementFilter; label: string; hint: string }[] = [

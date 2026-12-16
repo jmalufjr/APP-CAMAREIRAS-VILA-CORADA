@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { agingBucket, currentFortalezaDate, parseEditedFinancialReceiptInput, parseFinancialReceiptInput, parseNewFinancialReceiptInput, parseReceiptTransitionInput, registeredReceiptHref } from "./financial-receipts";
+import { agingBucket, currentFortalezaDate, isOffBankMethod, parseEditedFinancialReceiptInput, parseFinancialReceiptInput, parseNewFinancialReceiptInput, parseReceiptTransitionInput, registeredReceiptHref } from "./financial-receipts";
 
 describe("entradas financeiras", () => {
 
   it("aceita crédito manual em centavos e exige justificativa", () => {
     expect(parseFinancialReceiptInput({ effectiveDate: "2026-08-01", amountCents: 25_001, method: "bank_transfer", financialAccount: "Banco do Brasil", externalReference: "REF-1", description: "Repasse sintético", reason: "Registro conferido" })).toMatchObject({ amountCents: 25_001 });
     expect(parseFinancialReceiptInput({ effectiveDate: "2026-08-01", amountCents: 25_001, method: "bank_transfer", financialAccount: "Banco do Brasil", reason: "" })).toBeNull();
+  });
+
+  it("aceita a forma Conta da Érika e recusa forma desconhecida", () => {
+    const fields = { effectiveDate: "2026-12-15", amountCents: 12_500, financialAccount: "Conta Principal" };
+    expect(parseNewFinancialReceiptInput({ ...fields, method: "erika_account" })).toMatchObject({ method: "erika_account" });
+    expect(parseNewFinancialReceiptInput({ ...fields, method: "erica" })).toBeNull();
+    expect(["cash", "erika_account", "pix", "bank_transfer", "other"].filter(isOffBankMethod)).toEqual(["cash", "erika_account"]);
   });
 
   it("cria entrada com observacao opcional, sem pedir referencia ou justificativa", () => {

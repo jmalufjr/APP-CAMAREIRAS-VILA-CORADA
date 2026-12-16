@@ -59,6 +59,7 @@ describe("entrada do sistema × extrato", () => {
     expect(receiptBankState({ method: "other", matched: false, accountKind: "cash" })).toBe("cash");
     expect(receiptBankState({ method: "other", matched: false })).toBe("without");
     expect(receiptBankState({ method: "cash", matched: true })).toBe("with");
+    expect(receiptBankState({ method: "erika_account", matched: false, accountKind: "bank" })).toBe("cash");
   });
 });
 

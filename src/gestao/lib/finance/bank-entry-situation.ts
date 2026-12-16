@@ -5,9 +5,11 @@
  *   - Entrada: "Conciliada" (ligada a entradas do sistema) · "Não precisa conciliar" (categoria que não é recebimento de
  *     hóspede) · "Pendente" (sem categoria, ou com categoria que só diz o que parece ser e ainda espera a entrada do sistema).
  *   - Saída:   "Classificada" · "Pendente". Saída nunca é conciliada com entrada do sistema.
- * Entrada do sistema (recebimento): "Conciliada" (ligada ao extrato) · "Pendente" · "Dinheiro (não passa no banco)".
+ * Entrada do sistema (recebimento): "Conciliada" (ligada ao extrato) · "Pendente" · "Não passa no banco" (dinheiro e Conta da Érika).
  * Os limites abaixo espelham gestao.match_bank_statement_group e gestao.categorize_bank_statement_entry.
  */
+
+import { isOffBankMethod } from "./financial-receipts";
 
 export type BankDirection = "credit" | "debit";
 export const BANK_DIRECTIONS: readonly BankDirection[] = ["credit", "debit"];
@@ -57,9 +59,9 @@ export function situationFiltersFor(direction: BankDirection | null): readonly B
 // ---------------------------------------------------------------------------------------------------------------------
 export type ReceiptBankState = "with" | "without" | "cash";
 export const RECEIPT_BANK_LABELS: Record<ReceiptBankState, string> = {
-  with: "Conciliada", without: "Pendente", cash: "Dinheiro (não passa no banco)",
+  with: "Conciliada", without: "Pendente", cash: "Não passa no banco",
 };
-/** Filtro do lado "No sistema": a conciliar, conciliadas (ligadas ao banco ou recebidas em dinheiro), ou todas. */
+/** Filtro do lado "No sistema": a conciliar, conciliadas (ligadas ao banco ou que não passam por ele), ou todas. */
 export type ReceiptScope = "open" | "matched" | "all";
 export const RECEIPT_SCOPES: readonly ReceiptScope[] = ["open", "matched", "all"];
 export const RECEIPT_SCOPE_LABELS: Record<ReceiptScope, string> = { open: "Pendentes", matched: "Conciliadas", all: "Todas" };
@@ -73,11 +75,11 @@ export function isCashReceipt(receipt: { method: string; description?: string | 
 }
 /**
  * Dinheiro nunca aparece no extrato: recebido em dinheiro (ver isCashReceipt) ou lançado em conta que não é bancária (caixa).
- * A comprovação já foi feita na mão, então não fica pendente. Uma entrada já ligada a um crédito é sempre "Conciliada".
+ * O mesmo vale para a Conta da Érika, que não é da pousada. A comprovação já foi feita na mão, então não fica pendente. Uma entrada já ligada a um crédito é sempre "Conciliada".
  */
 export function receiptBankState(receipt: { method: string; description?: string | null; matched: boolean; accountKind?: string | null }): ReceiptBankState {
   if (receipt.matched) return "with";
-  if (isCashReceipt(receipt) || (receipt.accountKind != null && receipt.accountKind !== "bank")) return "cash";
+  if (isCashReceipt(receipt) || isOffBankMethod(receipt.method) || (receipt.accountKind != null && receipt.accountKind !== "bank")) return "cash";
   return "without";
 }
 

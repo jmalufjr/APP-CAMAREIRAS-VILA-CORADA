@@ -97,7 +97,7 @@ it("labels each entry with its bank statement situation, guest and reservation",
   expect(html).toMatch(/data-bank="without"[^>]*>Pendente</);
   expect(html).toContain("Entradas do sistema");
   expect(html).not.toContain("Extrato de transações");
-  expect(html).toMatch(/data-bank="cash" title="Dinheiro \(não passa no banco\)">Dinheiro</);
+  expect(html).toMatch(/data-bank="cash" title="Não passa no banco">Dinheiro</);
   expect(html).toMatch(/data-bank="with"[^>]*>Conciliada</);
   expect(html).toContain("Hospedagem direta · Maria Souza");
   expect(html).toContain("/reservas/AB12C");
@@ -117,6 +117,15 @@ it("manages the settlement inside its own lot", () => {
     const html = renderToStaticMarkup(createElement(FinancialReceiptsManager, { receipts: [receipt], accounts: [], statementView, openReceiptId: "r1" }));
     expect(html).toContain('/lotes?lote=98000000-0000-4000-8000-000000000001">Gerenciar lote');
   }
+});
+
+it("Conta da Érika aparece com o próprio nome e já resolvida, sem esperar o banco", () => {
+  const html = renderToStaticMarkup(createElement(FinancialReceiptsManager, {
+    statementView: true, receipts: [statementReceipt({ method: "erika_account", status: "reconciled" })],
+    statementInfo: { r1: { bankState: "cash", kindLabel: "Hospedagem direta", guestName: null, reservations: [], reservationCount: 0 } },
+  }));
+  expect(html).toMatch(/data-bank="cash" title="Não passa no banco">Conta da Érika</);
+  expect(html).not.toContain(">Dinheiro<");
 });
 
 it("dinheiro na reserva aparece conciliado e com a forma Dinheiro, mesmo quando veio da Stays; cartão continua a conciliar", () => {

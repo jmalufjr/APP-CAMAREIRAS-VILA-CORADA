@@ -329,7 +329,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial }: { ac
             </select></label>
           </div>
           {reference || systemTotals?.totals.cash.count ? <p className={styles.resultLine}>{reference ? <span>Da mais parecida com {money(reference.amountCents)} para a menos parecida.</span>
-            : <span>Em Conciliadas {systemTotals!.totals.cash.count === 1 ? "está" : "estão"} também {plural(systemTotals!.totals.cash.count, "recebida", "recebidas")} em dinheiro ({money(systemTotals!.totals.cash.cents)}): baixa feita em mãos, sem passar pelo banco.</span>}</p> : null}
+            : <span>Em Conciliadas {systemTotals!.totals.cash.count === 1 ? "está" : "estão"} também {plural(systemTotals!.totals.cash.count, "recebida", "recebidas")} em dinheiro ou na Conta da Érika ({money(systemTotals!.totals.cash.cents)}), sem passar pelo banco.</span>}</p> : null}
         </div>
         {systemRule ? <p className={styles.rule} id="system-rule" role="status">{systemRule}</p> : null}
         <ScrollList key={candidatesUrl} label="Entradas do sistema" shown={candidateRows.length} count={candidatesInfo?.count ?? 0}
