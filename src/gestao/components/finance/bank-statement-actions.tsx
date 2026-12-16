@@ -4,40 +4,38 @@ import { useId, useState, type FormEvent, type ReactNode } from "react";
 import type { BankCategory, BankEntry, ReceiptCandidate, RefundCandidate } from "@/gestao/lib/finance/bank-statements.server";
 import { CATEGORY_NOTE_MAX, isPendingCategory, type BankDirection } from "@/gestao/lib/finance/bank-entry-situation";
 import { FinanceDialog } from "./finance-dialog";
-import { classifyDraftError, money, plural, shortDate, signedMoney, type ClassifyDraft, type ReconciliationPane, type SelectionPlan } from "./bank-reconciliation-view";
+import { PairSearch, PairSummary, type PairFinder } from "./bank-pair-link";
+import { classifyDraftError, money, pairHint, plural, shortDate, signedMoney, type ClassifyDraft, type PairLink, type ReconciliationPane, type SelectionPlan } from "./bank-reconciliation-view";
 import styles from "./bank-statement-board.module.css";
 
 /**
  * Barra fixa no rodapé: soma dos dois lados, diferença e a ação possível agora.
  * Em tela estreita só um lado fica à vista: pane/onShowPane dão o botão que leva ao outro lado (escondido em tela larga).
  */
-export function SelectionBar({ direction, plan, entries, receipts, refunds = [], busy, pane, onShowPane, onMatch, onDeduct, onClassify, onClear, onDropEntry, onDropReceipt, onDropRefund }: {
+export function SelectionBar({ direction, plan, entries, receipts, refunds = [], busy, link = null, finder = null, onChoose, pane, onShowPane, onMatch, onDeduct, onClassify, onClear, onDropEntry, onDropReceipt, onDropRefund }: {
   direction: BankDirection; plan: SelectionPlan; entries: readonly BankEntry[]; receipts: readonly ReceiptCandidate[]; refunds?: readonly RefundCandidate[]; busy: boolean;
+  link?: PairLink | null; finder?: PairFinder | null; onChoose?: (id: string) => void;
   pane?: ReconciliationPane; onShowPane?: (pane: ReconciliationPane) => void;
   onMatch: () => void; onDeduct?: () => void; onClassify: () => void; onClear: () => void;
   onDropEntry: (entry: BankEntry) => void; onDropReceipt: (receipt: ReceiptCandidate) => void; onDropRefund?: (refund: RefundCandidate) => void;
 }) {
   const credit = direction === "credit";
-  const difference = plan.difference;
+  const ready = plan.canMatch || link?.outcome === null;
   return <section className={styles.selectionBar} aria-label="Seleção atual" data-state={plan.kind}>
-    <div className={styles.totals} aria-live="polite">
-      <span><small>{credit ? "Banco" : "Saídas marcadas"}</small><b>{money(Math.abs(plan.bank.cents))}</b><i>({plan.bank.count})</i></span>
-      {plan.refunds.count ? <span><small>Devolvido</small><b>{signedMoney(-plan.refunds.cents)}</b><i>({plan.refunds.count})</i></span> : null}
-      {credit ? <span><small>Sistema</small><b>{money(plan.system.cents)}</b><i>({plan.system.count})</i></span> : null}
-      {credit ? <span data-diff={difference ? difference.state : "pending"}><small>Diferença</small>
-        <b>{difference ? signedMoney(difference.differenceCents) : "—"}</b></span> : null}
-    </div>
-    <p className={styles.barHint} role="status">{plan.hint}</p>
+    {credit ? <PairSummary plan={plan} link={link} entries={entries} receipts={receipts}/> : <div className={styles.totals}>
+      <span><small>Saídas marcadas</small><b>{money(Math.abs(plan.bank.cents))}</b><i>({plan.bank.count})</i></span></div>}
+    <p className={styles.barHint} role="status">{pairHint(link, plan.kind, plan.bank.cents || plan.system.cents) ?? plan.hint}</p>
+    {finder && onChoose ? <PairSearch finder={finder} targetCents={plan.bank.cents || plan.system.cents} busy={busy} onChoose={onChoose}/> : null}
     <div className={styles.barActions}>
-      {plan.canMatch && plan.matchLabel ? <button type="button" className={styles.primary} disabled={busy} onClick={onMatch}>{busy ? "Gravando…" : plan.matchLabel}</button> : null}
+      {plan.canMatch && plan.matchLabel ? <button type="button" className={`${styles.primary} ${styles.confirm}`} disabled={busy} onClick={onMatch}>{busy ? "Gravando…" : plan.matchLabel}</button> : null}
       {plan.canDeduct && onDeduct ? <button type="button" className={styles.secondary} disabled={busy} onClick={onDeduct}>Descontar devolução</button> : null}
       {plan.canClassify ? <button type="button" className={credit ? styles.secondary : styles.primary} disabled={busy} onClick={onClassify}>
         Classificar {credit ? plural(plan.bank.count, "entrada do banco", "entradas do banco") : plural(plan.bank.count, "saída", "saídas")}</button> : null}
-      {credit && pane && onShowPane ? <button type="button" className={`${styles.secondary} ${styles.paneJump}`} disabled={busy}
+      {credit && pane && onShowPane && !ready ? <button type="button" className={`${styles.secondary} ${styles.paneJump}`} disabled={busy}
         onClick={() => onShowPane(pane === "bank" ? "system" : "bank")}>{pane === "bank" ? "Ver entradas do sistema" : "Voltar ao banco"}</button> : null}
       <button type="button" className={styles.ghost} disabled={busy} onClick={onClear}>Limpar seleção</button>
     </div>
-    <details className={styles.barList}>
+    {credit && entries.length + receipts.length + refunds.length < 3 ? null : <details className={styles.barList}>
       <summary>Ver o que está marcado</summary>
       <ul>
         {entries.map(entry => <li key={entry.id}><span><b>Banco</b> {shortDate(entry.postedOn)} · {entry.payerName ?? entry.description}</span>
@@ -47,7 +45,7 @@ export function SelectionBar({ direction, plan, entries, receipts, refunds = [],
         {receipts.map(receipt => <li key={receipt.id}><span><b>Sistema</b> {shortDate(receipt.date)} · {receipt.code}</span>
           <span>{money(receipt.amountCents)}<button type="button" disabled={busy} onClick={() => onDropReceipt(receipt)} aria-label={`Desmarcar entrada ${receipt.code}`}>Tirar</button></span></li>)}
       </ul>
-    </details>
+    </details>}
   </section>;
 }
 

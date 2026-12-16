@@ -6,7 +6,7 @@ import type { BankEntry, ReceiptCandidate } from "@/gestao/lib/finance/bank-stat
 import { RECEIPT_BANK_LABELS, bankDirection, reservationCodes, situationLabel } from "@/gestao/lib/finance/bank-entry-situation";
 import { financialReceiptMethods } from "@/gestao/lib/finance/financial-receipts";
 import { gestaoPath } from "@/gestao/lib/base-path";
-import { money, plural, shortDate, signedMoney, type PickState } from "./bank-reconciliation-view";
+import { monthName, money, plural, shortDate, signedMoney, type PickState } from "./bank-reconciliation-view";
 import styles from "./bank-statement-board.module.css";
 
 /** Abre em outra aba: o que está marcado, a busca e a página da Conciliação continuam como estavam. */
@@ -19,6 +19,12 @@ const entryHref = (id: string) => `/financeiro/transacoes?entryId=${encodeURICom
 const ReservationLink = ({ reference }: { reference: string }) =>
   <OpenLink href={`/reservas/${encodeURIComponent(reference)}`} label={`Reserva ${reference}, abrir`}>Reserva {reference}</OpenLink>;
 
+/** Dia em destaque, mês e ano embaixo. A data inteira fica para o leitor de tela e ao passar o mouse. */
+function RowDate({ value }: { value: string }) {
+  const month = monthName(value.slice(0, 7));
+  return <time className={styles.rowDate} dateTime={value} title={shortDate(value)}><span className={styles.srOnly}>{shortDate(value)}</span>
+    <b aria-hidden="true">{value.slice(8, 10)}</b><small aria-hidden="true">{month.slice(0, 3)} {value.slice(2, 4)}</small></time>;
+}
 /** Carregando, erro ou vazio de uma lista. Devolve null quando há linhas para mostrar. */
 export function ListStatus({ loading, failed, empty, loadingText, emptyContent, onRetry }: {
   loading: boolean; failed: boolean; empty: boolean; loadingText: string; emptyContent: ReactNode; onRetry: () => void;
@@ -33,9 +39,11 @@ export function ListStatus({ loading, failed, empty, loadingText, emptyContent, 
  * Lista de altura fixa que rola por dentro. Perto do fim, busca sozinha o que falta; o rodapé diz quanto já apareceu.
  * Quem usa passa `key` com a consulta: trocar de filtro começa do topo.
  */
-export function ScrollList({ label, shown, count, noun, hasMore, loadingMore, moreFailed, onMore, children }: {
+export function ScrollList({ label, shown, count, noun, hasMore, loadingMore, moreFailed, onMore, topKey = null, children }: {
   label: string; shown: number; count: number; noun: { one: string; many: string };
-  hasMore: boolean; loadingMore: boolean; moreFailed: boolean; onMore: () => void; children: ReactNode;
+  hasMore: boolean; loadingMore: boolean; moreFailed: boolean; onMore: () => void;
+  /** Linha trazida para o topo: quando muda, a lista rola até ela. */
+  topKey?: string | null; children: ReactNode;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
@@ -47,8 +55,11 @@ export function ScrollList({ label, shown, count, noun, hasMore, loadingMore, mo
     observer.observe(target);
     return () => observer.disconnect();
   }, [hasMore, loadingMore, moreFailed, onMore, shown]);
+  useEffect(() => {
+    if (topKey) scroller.current?.scrollTo({ top: 0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }, [topKey]);
   return <>
-    <div ref={scroller} className={styles.scroller} role="group" aria-label={label} tabIndex={0}>
+    <div ref={scroller} data-scroller className={styles.scroller} role="group" aria-label={label} tabIndex={0}>
       {children}
       {hasMore ? <div ref={end} className={styles.scrollEnd}>{moreFailed
         ? <span role="alert">Não foi possível carregar o restante. <button type="button" className={styles.linkButton} onClick={onMore}>Tentar de novo</button></span>
@@ -58,16 +69,19 @@ export function ScrollList({ label, shown, count, noun, hasMore, loadingMore, mo
   </>;
 }
 
+/** seeking = procurando o par desta linha; pulled = esta linha veio sozinha, como par da outra; linked = par fechado. */
+export type RowFlow = "seeking" | "pulled" | "linked";
+
 /** Linha do extrato do banco. Conciliada não tem caixa de marcar: mostra as entradas ligadas e o Desfazer. */
-export function BankEntryRow({ entry, pick, selectable, readOnly, busy, describedBy, onToggle, onUndo, onReclassify, onUnclassify }: {
-  entry: BankEntry; pick: PickState; selectable: boolean; readOnly: boolean; busy: boolean; describedBy?: string;
+export function BankEntryRow({ entry, pick, selectable, readOnly, busy, describedBy, flow, onToggle, onUndo, onReclassify, onUnclassify }: {
+  entry: BankEntry; pick: PickState; selectable: boolean; readOnly: boolean; busy: boolean; describedBy?: string; flow?: RowFlow;
   onToggle: () => void; onUndo: () => void; onReclassify: () => void; onUnclassify: () => void;
 }) {
   const credit = entry.amountCents > 0;
   const categorized = entry.situation !== "matched" && entry.categoryCode !== null;
   const title = entry.payerName ?? entry.description;
   const body = <>
-    <span className={styles.rowDate}>{shortDate(entry.postedOn)}</span>
+    <RowDate value={entry.postedOn}/>
     <span className={styles.rowBody}>
       <strong className={entry.payerName ? styles.payer : undefined}>{title}</strong>
       {entry.payerName ? <small>{entry.description}</small> : null}
@@ -83,7 +97,7 @@ export function BankEntryRow({ entry, pick, selectable, readOnly, busy, describe
     <b className={styles.amount} data-sign={credit ? "credit" : "debit"}>{signedMoney(entry.amountCents)}</b>
   </>;
   const matched = entry.situation === "matched";
-  return <li className={styles.row} data-picked={pick.picked} data-situation={entry.situation}>
+  return <li className={styles.row} data-picked={pick.picked} data-situation={entry.situation} data-flow={pick.picked ? flow : undefined}>
     {selectable && !matched ? <label className={styles.rowMain} data-blocked={!pick.allowed}>
       <input type="checkbox" checked={pick.picked} disabled={!pick.allowed || busy} onChange={onToggle}
         aria-describedby={!pick.allowed ? describedBy : undefined} title={pick.reason ?? undefined}/>
@@ -127,13 +141,13 @@ function reservationText(candidate: ReceiptCandidate): string | null {
 }
 
 /** Linha de entrada do sistema (recebimento) . Recebida em dinheiro já está resolvida: nunca tem caixa de marcar. */
-export function ReceiptRow({ candidate, pick, readOnly, busy, describedBy, onToggle }: {
-  candidate: ReceiptCandidate; pick: PickState; readOnly: boolean; busy: boolean; describedBy?: string; onToggle: () => void;
+export function ReceiptRow({ candidate, pick, readOnly, busy, describedBy, flow, onToggle }: {
+  candidate: ReceiptCandidate; pick: PickState; readOnly: boolean; busy: boolean; describedBy?: string; flow?: RowFlow; onToggle: () => void;
 }) {
   const near = proximityText(candidate);
   const reservation = reservationText(candidate);
   const body = <>
-    <span className={styles.rowDate}>{shortDate(candidate.date)}</span>
+    <RowDate value={candidate.date}/>
     <span className={styles.rowBody}>
       <strong>{candidate.code}{candidate.suggestion ? <span className={styles.suggestion}>Sugestão</span> : null}</strong>
       {reservation ? <small className={styles.guest}>{reservation}</small> : null}
@@ -145,7 +159,7 @@ export function ReceiptRow({ candidate, pick, readOnly, busy, describedBy, onTog
     </span>
     <b className={styles.amount}>{money(candidate.amountCents)}</b>
   </>;
-  return <li className={styles.row} data-picked={pick.picked} data-suggestion={candidate.suggestion}>
+  return <li className={styles.row} data-picked={pick.picked} data-suggestion={candidate.suggestion} data-flow={pick.picked ? flow : undefined}>
     {readOnly || candidate.bankState === "cash" ? <div className={styles.rowMain} data-static="true"><span className={styles.rowMark} aria-hidden="true"/>{body}</div>
       : <label className={styles.rowMain} data-blocked={!pick.allowed}>
         <input type="checkbox" checked={pick.picked} disabled={!pick.allowed || busy} onChange={onToggle}

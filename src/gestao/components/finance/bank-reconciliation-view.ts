@@ -4,7 +4,7 @@
  */
 import {
   BANK_DIRECTIONS, CLASSIFY_MAX_ENTRIES, MATCH_MAX_ENTRIES, MATCH_MAX_RECEIPTS, RESERVATION_REFERENCE_PATTERN, CATEGORY_NOTE_MAX,
-  canSelectMore, isPendingCategory, matchDifference, situationFiltersFor,
+  canSelectMore, isPendingCategory, matchDifference, proximity, samePerson, situationFiltersFor,
   type BankDirection, type BankSituation, type BankSituationFilter, type MatchDifference, type ReceiptBankState, type ReceiptScope,
 } from "@/gestao/lib/finance/bank-entry-situation";
 
@@ -199,6 +199,48 @@ export function sideRule(side: "entry" | "receipt", entryCount: number, receiptC
   if (canSelectMore(side, entryCount, receiptCount)) return null;
   if (side === "entry") return entryCount >= MATCH_MAX_ENTRIES ? ENTRY_LIMIT : `${MANY_RECEIPTS} Desmarque entradas em “No sistema” para juntar várias entradas do banco.`;
   return receiptCount >= MATCH_MAX_RECEIPTS ? RECEIPT_LIMIT : `${MANY_ENTRIES} Desmarque entradas em “No banco” para juntar várias entradas do sistema.`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Par automático: marcou de um lado, o outro lado é procurado sozinho
+// ---------------------------------------------------------------------------------------------------------------------
+/**
+ * side = lado em que a pessoa marcou. outcome: null = procurando; paired = o outro lado veio sozinho (ou foi escolhido
+ * entre os possíveis); choices = há mais de um possível; none = nenhum; failed = a busca falhou; manual = a pessoa
+ * marcou o outro lado por conta própria, e a tela não mexe mais na escolha dela.
+ */
+export type PairLink = { side: ReconciliationPane; outcome: null | "paired" | "choices" | "none" | "failed" | "manual"; optionIds: string[] };
+export type PairItem = { id: string; amountCents: number; date: string; names: readonly (string | null)[] };
+export const PAIR_MAX_OPTIONS = 4;
+/**
+ * Só vira par o que tem exatamente o mesmo valor e até 10 dias de distância. Havendo mais de um, decide o nome (hóspede =
+ * quem pagou); se o nome também não separa, ninguém é marcado: devolve os possíveis para a pessoa escolher.
+ * complete = false quando a busca não trouxe tudo: aí nunca marca sozinho.
+ */
+export function findPair(items: readonly PairItem[], reference: { amountCents: number; postedOn: string; names: readonly (string | null)[] }, complete = true): { pairId: string | null; optionIds: string[] } {
+  const options = items.map(item => ({ id: item.id, near: proximity(item, reference),
+    named: item.names.some(name => reference.names.some(other => samePerson(name, other))) }))
+    .filter(option => option.near.suggestion)
+    .sort((a, b) => Number(b.named) - Number(a.named) || a.near.dayDistance - b.near.dayDistance);
+  const named = options.filter(option => option.named);
+  const sure = !complete ? null : options.length === 1 ? options[0] : named.length === 1 ? named[0] : null;
+  return { pairId: sure?.id ?? null, optionIds: options.slice(0, PAIR_MAX_OPTIONS).map(option => option.id) };
+}
+/** Sem nenhuma de mesmo valor: as mais parecidas (dentro da diferença aceita, até 30 dias) para oferecer, nunca para marcar sozinho. */
+export function similarIds(items: readonly { id: string; amountCents: number; date: string }[], reference: { amountCents: number; postedOn: string }): string[] {
+  return items.filter(item => matchDifference([reference.amountCents], [item.amountCents]).state !== "over_limit" && proximity(item, reference).dayDistance <= 30)
+    .slice(0, 3).map(item => item.id);
+}
+/** Frase da barra enquanto o par é procurado. null = vale a frase normal da seleção. */
+export function pairHint(link: PairLink | null, kind: SelectionPlan["kind"], cents: number): string | null {
+  if (!link || link.outcome === "manual") return null;
+  const other = link.side === "bank" ? "No sistema" : "No banco";
+  if (link.outcome === "paired") return kind === "exact" ? "Encontramos o par: mesmo valor. Confira e confirme." : null;
+  if (link.outcome === null) return `Procurando ${money(cents)} em “${other}”…`;
+  if (link.outcome === "choices") return `Mais de uma pendente de ${money(cents)} em “${other}”. Qual é o par?`;
+  if (link.outcome === "failed") return `Não foi possível procurar o par sozinho agora. Procure aqui ou marque em “${other}”.`;
+  return link.side === "bank" ? `Nenhuma pendente de ${money(cents)} em “No sistema” perto desta data. Procure aqui ou, se não é de hóspede, classifique.`
+    : `Nenhuma pendente de ${money(cents)} em “No banco” perto desta data. Procure aqui, se o valor entrou diferente.`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

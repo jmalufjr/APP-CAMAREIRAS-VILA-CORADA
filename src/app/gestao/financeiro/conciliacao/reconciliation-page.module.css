@@ -1,10 +1,12 @@
-.workspace { --finance-plum: #482132; }
-.workspace :global(.financeAreaHeading) { background: transparent; border: 0; color: #482132; margin-bottom: .4rem; padding: .55rem 0 .75rem; }
+/* Esta tela usa as letras do site: Playfair nos títulos, Montserrat no texto. */
+.workspace { --finance-plum: #482132; --letra: var(--font-montserrat), ui-sans-serif, system-ui, sans-serif; --letra-titulo: var(--font-seasons), "Playfair Display", Georgia, serif; font-family: var(--letra); }
+.workspace :global(.financeAreaHeading) { background: transparent; border: 0; color: #482132; margin: 0 0 1.1rem; padding: 0; }
 .workspace :global(.financeAreaHeading)::after { display: none; }
-.workspace :global(.financeAreaHeadingCopy p) { color: #99713b; margin-bottom: .32rem; }
-.workspace :global(.financeAreaHeadingCopy h1) { color: #482132; font-size: clamp(1.8rem, 3.2vw, 2.5rem); line-height: 1.05; }
-.workspace :global(.financeAreaHeadingCopy > span) { color: #786a64; font-size: .72rem; margin-top: .32rem; }
-.sectionNav { align-items: center; background: var(--vd-trilho); border-radius: .85rem; box-shadow: var(--vd-trilho-sombra); display: flex; gap: .2rem; margin: -.2rem 0 .95rem; padding: .22rem; width: max-content; }
+.workspace :global(.financeAreaHeadingCopy p) { align-items: center; color: #99713b; display: flex; font-family: var(--letra); font-size: .68rem; font-weight: 700; gap: .6rem; letter-spacing: .2em; margin-bottom: .7rem; text-transform: uppercase; }
+.workspace :global(.financeAreaHeadingCopy p)::before { background: currentColor; content: ""; height: 1px; width: 1.8rem; }
+.workspace :global(.financeAreaHeadingCopy h1) { color: #482132; font-family: var(--letra-titulo); font-size: clamp(2.1rem, 4.4vw, 3.3rem); font-weight: 500; letter-spacing: -.015em; line-height: 1.04; text-wrap: balance; }
+.workspace :global(.financeAreaHeadingCopy > span) { color: #786a64; font-family: var(--letra); font-size: .86rem; line-height: 1.6; margin-top: .75rem; max-width: 30rem; text-wrap: pretty; }
+.sectionNav { align-items: center; background: var(--vd-trilho); border-radius: .85rem; box-shadow: var(--vd-trilho-sombra); display: flex; gap: .2rem; margin: 0; padding: .22rem; width: max-content; }
 .sectionNav a, .sectionNav span { border: 1px solid transparent; border-radius: .68rem; color: #715c63; font-size: .68rem; font-weight: 750; min-height: 2.75rem; padding: .78rem 1rem; text-decoration: none; transition: background-color .16s ease, color .16s ease; }
 .sectionNav span { background: var(--mv-pastilha); border-color: var(--mv-pastilha-borda); box-shadow: var(--mv-pastilha-sombra); color: #482132; }
 .sectionNav a:hover { background: var(--mv-passar); border-color: var(--mv-passar-borda); color: #482132; }

@@ -22,11 +22,14 @@ export default async function ReconciliationPage({ searchParams }: { searchParam
     const [accounts, cookieStore, raw] = await Promise.all([listBankAccounts().catch(() => null), cookies(), searchParams]);
     const initial = parseReconciliationQuery(raw, (accounts ?? []).map(account => account.id));
     const readOnly = getBoundSessionIdentity(cookieStore.getAll())?.readOnly === true;
+    const heading = <>
+      <FinancialAreaHeading active="receipts" eyebrow="Financeiro" title="Conciliação bancária" description="O que entrou no banco, ligado ao que está no sistema. Um par de cada vez, sem duplicar dinheiro."/>
+      <nav className={styles.sectionNav} aria-label="Áreas financeiras"><Link href={gestaoPath("/financeiro/transacoes")}>Transações</Link><span aria-current="page">Conciliação</span></nav>
+    </>;
     return <section className={`financialWorkspace financeAreaWorkspace vidro-tons ${styles.workspace}`}>
       <PagePerformanceReporter routeKey="financial_receipts"/>
-      <FinancialAreaHeading active="receipts" eyebrow="Financeiro" title="Conciliação bancária" description="Compare o extrato do banco com as entradas do Vila Corada, sem duplicar dinheiro."/>
-      <nav className={styles.sectionNav} aria-label="Áreas financeiras"><Link href={gestaoPath("/financeiro/transacoes")}>Transações</Link><span aria-current="page">Conciliação</span></nav>
-      {accounts ? <BankStatementBoard accounts={accounts} readOnly={readOnly} initial={initial}/> : <p className={styles.unavailable} role="status">A consulta das contas está indisponível. Atualize a página para tentar novamente.</p>}
+      {accounts ? <BankStatementBoard accounts={accounts} readOnly={readOnly} initial={initial} heading={heading}/>
+        : <>{heading}<p className={styles.unavailable} role="status">A consulta das contas está indisponível. Atualize a página para tentar novamente.</p></>}
     </section>;
   });
 }

@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  amountSearch, candidatesQuery, categoryFilterApplies, categoryFits, classifyBody, classifyDraftError, classifyInterruption, classifyNotice, creditProgress, debitProgress,
-  differenceExplanation, entriesQuery, entryPickState, money, parseReconciliationQuery, plural, progressHeadline, receiptPickState, reconciliationHref, selectionPlan,
-  sideRule, signedMoney, toggled,
+  amountSearch, candidatesQuery, categoryFilterApplies, categoryFits, classifyBody, classifyDraftError, classifyInterruption, classifyNotice, creditProgress, debitProgress, differenceExplanation, entriesQuery, entryPickState, money, parseReconciliationQuery, plural, progressHeadline, receiptPickState, reconciliationHref, selectionPlan, sideRule, signedMoney, toggled, findPair, pairHint, similarIds,
 } from "./bank-reconciliation-view";
 
 const line = (count: number, cents: number) => ({ count, cents });
@@ -243,5 +241,30 @@ describe("abrir a conciliação já no lugar certo", () => {
       .toEqual({ accountId: null, direction: "credit", situation: "matched", month: "", search: "", systemSearch: "REC-9", pane: "system" });
     // saída não tem "conciliado"
     expect(parseReconciliationQuery({ direction: "debit", situation: "matched" }, accounts).situation).toBe("open");
+  });
+});
+
+describe("par automático", () => {
+  const reference = { amountCents: 15_000, postedOn: "2026-08-10", names: ["MARIA DA SILVA"] };
+  const item = (id: string, over: object = {}) => ({ id, amountCents: 15_000, date: "2026-08-09", names: ["Outra Pessoa"], ...over });
+  it("uma só de mesmo valor e data próxima: é o par", () => {
+    expect(findPair([item("a"), item("b", { amountCents: 15_001 }), item("c", { date: "2026-08-21" })], reference)).toEqual({ pairId: "a", optionIds: ["a"] });
+  });
+  it("várias iguais: o nome decide; sem nome que separe, a pessoa escolhe", () => {
+    expect(findPair([item("a"), item("b", { names: ["Maria da Silva Costa"], date: "2026-08-03" })], reference).pairId).toBe("b");
+    expect(findPair([item("a", { date: "2026-08-05" }), item("b")], reference)).toEqual({ pairId: null, optionIds: ["b", "a"] });
+    expect(findPair([item("a", { names: ["Maria da Silva"] }), item("b", { names: ["Maria da Silva"] })], reference).pairId).toBeNull();
+  });
+  it("nenhuma igual, ou busca incompleta: nunca marca sozinho", () => {
+    expect(findPair([item("a", { amountCents: 14_900 })], reference)).toEqual({ pairId: null, optionIds: [] });
+    expect(findPair([item("a")], reference, false)).toEqual({ pairId: null, optionIds: ["a"] });
+  });
+  it("parecidas: dentro da diferença aceita e até 30 dias", () => {
+    expect(similarIds([item("a", { amountCents: 14_000 }), item("b", { amountCents: 90_000 }), item("c", { date: "2026-01-01" })], reference)).toEqual(["a"]);
+  });
+  it("frases: somem quando a pessoa marca por conta própria", () => {
+    expect(pairHint({ side: "system", outcome: "none", optionIds: [] }, "system_only", 15_000)).toContain("em “No banco”");
+    expect(pairHint({ side: "bank", outcome: "manual", optionIds: [] }, "over_limit", 15_000)).toBeNull();
+    expect(pairHint(null, "none", 0)).toBeNull();
   });
 });

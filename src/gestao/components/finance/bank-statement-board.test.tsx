@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { BankEntry, BankSummary, ReceiptCandidate } from "@/gestao/lib/finance/bank-statements.server";
 import { creditProgress, entryPickState, receiptPickState, selectionPlan } from "./bank-reconciliation-view";
 import { ClassifyDialog, RefundDialog, SelectionBar } from "./bank-statement-actions";
+import { PairSummary, cablePath, receiptOption } from "./bank-pair-link";
 import { BankStatementBoard } from "./bank-statement-board";
 import { BankEntryRow, ListStatus, ReceiptRow, ScrollList } from "./bank-statement-lists";
 import { Meter, StatusTabs } from "./bank-statement-progress";
@@ -122,6 +123,32 @@ describe("barra de seleção", () => {
   });
 });
 
+describe("par automático na barra", () => {
+  const bar = (over: object) => renderToStaticMarkup(<SelectionBar direction="credit" plan={selectionPlan("credit", [entry()], [])} entries={[entry()]} receipts={[]} busy={false} pane="bank" onShowPane={noop}
+    onMatch={noop} onClassify={noop} onClear={noop} onDropEntry={noop} onDropReceipt={noop} {...over}/>);
+  it("procurando: diz o que procura e ainda não oferece a busca", () => {
+    const html = bar({ link: { side: "bank", outcome: null, optionIds: [] } });
+    expect(html).toContain('data-state="seeking"');
+    expect(html).toContain("Procurando R$ 150,00 em “No sistema”");
+    expect(html).not.toContain('type="search"');
+  });
+  it("sem par certo: busca e possíveis ficam na própria barra, com a diferença de valor", () => {
+    const html = bar({ link: { side: "bank", outcome: "none", optionIds: ["r1"] }, onChoose: noop,
+      finder: { side: "system", query: "", onQuery: noop, loading: false, failed: false, options: [receiptOption(candidate({ amountCents: 15_600 })), receiptOption(candidate({ id: "r2" }))] } });
+    for (const text of ["Nenhuma pendente de R$ 150,00", 'type="search"', "Maria da Silva", "+R$ 6,00", "mesmo valor"]) expect(html).toContain(text);
+    expect(html).not.toContain(">Conciliar</button>");
+  });
+  it("par encontrado: os dois lados à vista e só falta confirmar", () => {
+    const html = bar({ plan: selectionPlan("credit", [entry()], [candidate()]), receipts: [candidate()], link: { side: "bank", outcome: "paired", optionIds: ["r1"] } });
+    for (const text of ['data-state="linked"', "MARIA DA SILVA", "REC-0001", "Encontramos o par", ">Conciliar</button>"]) expect(html).toContain(text);
+    expect(renderToStaticMarkup(<PairSummary plan={selectionPlan("credit", [entry({ amountCents: 14_500 })], [candidate()])} link={null} entries={[entry()]} receipts={[candidate()]}/>)).toContain("−R$ 5,00");
+  });
+  it("cabo: linha reta na mesma altura, com curva quando as linhas estão em alturas diferentes", () => {
+    expect(cablePath(0, 10, 40, 10)).toBe("M0 10H20Q20 10 20 10V10Q20 10 20 10H40");
+    expect(cablePath(0, 10, 40, 110)).toBe("M0 10H11Q20 10 20 19V101Q20 110 29 110H40");
+  });
+});
+
 describe("devolução descontada", () => {
   const refund = { id: "d1", postedOn: "2026-08-10", amountCents: -5_000, payerName: "MARIA DA SILVA", description: "Pix - Enviado", likely: true };
   it("barra oferece descontar e, depois, mostra o que foi devolvido", () => {
@@ -181,7 +208,7 @@ describe("topo e tela", () => {
   });
   it("tela inteira monta: duas colunas, abas, busca e importação recolhida", () => {
     const html = renderToStaticMarkup(<BankStatementBoard accounts={[{ id: "11111111-1111-4111-8111-111111111111", name: "Conta", bankName: "Banco", active: true }]}/>);
-    for (const text of ["No banco", "No sistema", "Entradas", "Saídas", "Importar extrato", "Todos os meses", "Buscar no banco por nome ou valor", "Buscar no sistema por hóspede, reserva ou valor", "Pendentes", "Conciliadas"]) expect(html).toContain(text);
+    for (const text of ["No banco", "No sistema", "Entradas", "Saídas", "Importar extrato", "Todos os meses", "Buscar no banco por nome ou valor", "Buscar hóspede, reserva ou valor", "Pendentes", "Conciliadas"]) expect(html).toContain(text);
     expect(html).not.toContain("Somente leitura");
   });
   it("somente leitura avisa; sem conta, orienta a cadastrar", () => {
