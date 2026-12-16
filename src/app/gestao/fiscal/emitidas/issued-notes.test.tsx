@@ -88,7 +88,7 @@ describe("tabela única de notas emitidas", () => {
     expect(issuedPeriod("tudo", now)).toEqual({ key: "tudo", from: null, to: null });
     expect(issuedPeriod("ontem", now).key).toBe("");
     expect(parseIssuedFilters({ tipo: "nfce", estado: "rejeitada", q: " Res01 " }, { from: null, to: null }))
-      .toEqual({ kind: "nfce", state: "rejeitada", search: "res01", from: null, to: null, test: false });
+      .toEqual({ kind: "nfce", state: "rejeitada", payment: "", search: "res01", from: null, to: null, test: false });
     expect(parseIssuedFilters({ tipo: "x", estado: "y" }, { from: null, to: null })).toMatchObject({ kind: "", state: "", test: false });
   });
 

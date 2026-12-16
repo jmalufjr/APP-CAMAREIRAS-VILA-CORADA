@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import { notePaymentTotals, type NotePayment } from "@/gestao/lib/finance/note-payment-state";
+import { listNotePayments } from "@/gestao/lib/finance/note-payments.server";
 import { listReservationCardReadModels } from "@/gestao/lib/finance/manual-reservation-transactions.server";
 import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
 import { getFiscalOverview, type FiscalTab } from "@/gestao/lib/integrations/fiscal/fiscal-overview.server";
@@ -21,7 +23,7 @@ import { triggerFiscalCollection } from "../fiscal-collection-trigger.server";
 import { dateTime, pageParam, paginate } from "../fiscal-format";
 import { fiscalSectionHref } from "../fiscal-sections";
 import {
-  consumptionRows, filterIssuedNotes, guestNameFrom, issuedPeriod, issuedTabCounts, issuedTotals, lodgingRows, parseIssuedFilters, searchesNames,
+  consumptionRows, filterIssuedNotes, guestNameFrom, issuedPeriod, issuedTabCounts, issuedTotals, hasPayment, lodgingRows, parseIssuedFilters, searchesNames,
   type IssuedNoteRow, type IssuedTab,
 } from "./issued-notes";
 import { IssuedNotesView } from "./issued-view";
@@ -30,7 +32,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 export const metadata: Metadata = { title: "Notas emitidas · Vila Corada" };
 
-type Search = { tipo?: string; estado?: string; q?: string; periodo?: string; pagina?: string; origem?: string; ambiente?: string };
+type Search = { tipo?: string; estado?: string; pagamento?: string; q?: string; periodo?: string; pagina?: string; origem?: string; ambiente?: string };
 const PAGE_SIZE = 50;
 const NFCE_BATCH = 200;
 const NFCE_MAX_BATCHES = 5;
@@ -139,14 +141,18 @@ export default async function IssuedNotesPage({ searchParams }: { searchParams: 
   if (search.origem === "portal") return <PortalView search={search} />;
 
   const period = issuedPeriod(search.periodo);
-  const filters = parseIssuedFilters(search, period);
+  const parsedFilters = parseIssuedFilters(search, period);
+  // Pagamento é dado do financeiro: só para quem pode abrir Transações, como o selo de extrato em Reservas.
+  const identity = getBoundSessionIdentity((await cookies()).getAll());
+  const canSeePayments = !parsedFilters.test && identity?.pageAccess.includes("financial_receipts") === true;
+  const filters = canSeePayments ? parsedFilters : { ...parsedFilters, payment: "" as const };
   // O contador da aba de teste conta o período inteiro; com situação ou busca escolhidas ele não bateria com a lista.
-  const plainSelection = !filters.state && !filters.search;
+  const plainSelection = !filters.state && !filters.payment && !filters.search;
   // Nota de verdade é só a que está gravada como produção, qualquer que seja o ambiente ligado hoje.
   const [archive, invoiceStore, source, consumption, testTotal, canWrite] = await Promise.all([
     filters.test ? null : getInvoiceArchive(), filters.test ? null : listInvoices(), getStaysHospitalitySnapshotForPage(),
     loadConsumptionNotes(period, filters.test ? "homologation" : "production"), filters.test || !plainSelection ? null : countTestNotes(period),
-    cookies().then(store => canStartFiscalSync(getBoundSessionIdentity(store.getAll()))),
+    canStartFiscalSync(identity),
   ]);
   const reservations = source.state === "connected" ? source.reservations : [];
   const references = new Map(reservations.map(reservation => [reservation.externalId, reservation.reference] as const));
@@ -154,10 +160,17 @@ export default async function IssuedNotesPage({ searchParams }: { searchParams: 
   const knownGuests = new Map(reservations.flatMap(reservation => reservation.primaryGuestName ? [[reservation.externalId, reservation.primaryGuestName] as const] : []));
   const lodgingAvailable = filters.test || (archive?.state === "ready" && invoiceStore?.available === true);
   const entries = new Map((archive?.state === "ready" ? archive.entries : []).map(entry => [entry.id, entry] as const));
-  const all = [
+  const read = [
     ...(archive?.state === "ready" && invoiceStore?.available ? lodgingRows(archive.entries, [...invoiceStore.invoices.values()], references) : []),
     ...consumptionRows(consumption.documents),
   ];
+  // Totais e pagamentos do período: todas as notas de verdade dele, qualquer que seja a aba, a situação ou a busca.
+  const inPeriod = filterIssuedNotes(read, { kind: "", state: "", search: "", from: filters.from, to: filters.to, test: false });
+  const payable = canSeePayments ? inPeriod.filter(hasPayment) : [];
+  const payments = canSeePayments ? await listNotePayments(payable.map(row => ({ key: row.key, kind: row.kind, accountId: row.accountId,
+    includesConsumption: row.includesConsumption, reservationExternalId: row.reservationExternalId! }))) : null;
+  const paymentOf = (row: IssuedNoteRow): NotePayment | null | undefined => hasPayment(row) ? payments?.get(row.key) : null;
+  const all: IssuedNoteRow[] = canSeePayments ? read.map(row => ({ ...row, payment: paymentOf(row) })) : read;
   // A seleção (período, situação e busca) é montada sem olhar a aba de tipo: dela saem a lista e os contadores das abas.
   const everyKind = { ...filters, kind: filters.test ? filters.kind : "" as const };
   // Busca com letras também procura no hóspede e em quem recebeu a nota: os nomes são lidos antes de filtrar.
@@ -178,8 +191,7 @@ export default async function IssuedNotesPage({ searchParams }: { searchParams: 
 
   return <IssuedNotesView
     filters={filters} periodKey={period.key} search={search.q ?? ""} rows={visible} page={pageData.page} pageCount={pageData.pageCount}
-    // Totais do período: todas as notas de verdade dele, qualquer que seja a aba, a situação ou a busca.
-    totals={filters.test ? null : issuedTotals(filterIssuedNotes(all, { kind: "", state: "", search: "", from: filters.from, to: filters.to, test: false }))}
+    totals={filters.test ? null : issuedTotals(inPeriod)} payments={!canSeePayments ? null : payments ? notePaymentTotals([...payments.values()]) : "unavailable"}
     counts={counts} hasAnyNote={all.length > 0} lodgingAvailable={lodgingAvailable} consumptionAvailable={consumption.available}
     consumptionLoaded={consumption.truncated ? consumption.documents.length : null}
     nameSearchLimit={byName && filters.kind !== "nfce" && lodgingCandidates.length > NAME_SEARCH_LIMIT ? NAME_SEARCH_LIMIT : null}

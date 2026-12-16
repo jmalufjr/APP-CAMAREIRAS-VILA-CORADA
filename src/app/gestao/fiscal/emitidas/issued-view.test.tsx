@@ -5,8 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
-import { IssuedNoteRowView } from "./issued-note-row";
-import { ISSUED_TABS, issuedQuery, issuedTab, issuedTabCounts, type IssuedFilters, type IssuedNoteRow } from "./issued-notes";
+import type { NotePayment } from "@/gestao/lib/finance/note-payment-state";
+import { IssuedNoteRowView, paymentText } from "./issued-note-row";
+import { ISSUED_TABS, filterIssuedNotes, issuedQuery, issuedTab, issuedTabCounts, type IssuedFilters, type IssuedNoteRow } from "./issued-notes";
 import { IssuedNotesView, type IssuedNotesViewProps } from "./issued-view";
 
 const lodging: IssuedNoteRow = {
@@ -73,6 +74,44 @@ describe("abas de Notas emitidas", () => {
     expect(nav).toMatch(/>Hospedagem<\/a>/);
     expect(nav).toMatch(/>Consumo<span[^>]*>136<\/span>/);
     expect(nav).toMatch(/>Notas de teste<\/a>/);
+  });
+});
+
+describe("pagamento de cada nota", () => {
+  const paid: NotePayment = { state: "reconciled", expectedCents: 90000, receivedCents: 90000, reconciledCents: 90000, missingCodes: [], waitingCard: false, offBank: false, ota: false, noCharge: false };
+  const payments = { reconciled: 30, partial: 2, pending: 5, none: 3, total: 40 };
+  it("mostra o selo, o caminho para conciliar, o filtro e o total do período", () => {
+    const html = render({ payments, rows: [{ ...lodging, payment: paid },
+      { ...consumption, payment: { ...paid, state: "pending", receivedCents: 4500, expectedCents: 4500, reconciledCents: 0, missingCodes: ["REC-00000077"] } }] });
+    expect(html).toMatch(/<th[^>]*>Pagamento<\/th>/);
+    expect(html).toMatch(/data-tone="ok"[^>]*>Conciliado<\/span><small>Confirmado no extrato</);
+    expect(html).toMatch(/data-tone="warn"[^>]*>A conciliar<\/span><small>R\$\s45,00 recebidos, falta o extrato</);
+    expect(html).toContain('href="/gestao/financeiro/conciliacao?sq=REC-00000077&amp;pane=system"');
+    expect(html).toContain(">30 de 40<");
+    expect(html).toContain("5 a conciliar · 2 em parte · 3 sem recebimento");
+    expect(html).toContain("/gestao/fiscal/emitidas?pagamento=a-conciliar&amp;periodo=2026-11");
+    expect(html).toContain('name="pagamento"');
+  });
+  it("leitura falha diz indisponível; nota cancelada não tem pagamento; sem acesso ao financeiro nada aparece", () => {
+    const html = render({ payments: "unavailable", rows: [lodging, { ...consumption, state: "cancelled", payment: null }] });
+    expect(html).toContain("Consulta indisponível agora");
+    expect(html).not.toContain("Sem recebimento</span>");
+    expect(html).toContain('aria-label="Não se aplica"');
+    expect(render()).not.toContain("Pagamento");
+    expect(render({ ...testTab, payments })).not.toContain("Pagamento");
+  });
+  it("a frase explica o que falta", () => {
+    expect(paymentText({ ...paid, offBank: true })).toBe("Dinheiro ou conta fora do banco");
+    expect(paymentText({ ...paid, state: "none", receivedCents: 0, ota: true })).toBe("Aguardando o repasse da OTA");
+    expect(paymentText({ ...paid, state: "partial", receivedCents: 80000, reconciledCents: 60000, missingCodes: ["REC-1"] }).replace(/\s/g, " "))
+      .toBe("R$ 600,00 conciliados, R$ 200,00 sem extrato e falta receber R$ 100,00");
+  });
+  it("o filtro usa o nome do selo e segue junto nas abas, menos na de teste", () => {
+    expect(issuedQuery("nfce", { payment: "a-conciliar" })).toBe("tipo=nfce&pagamento=a-conciliar");
+    expect(issuedQuery("teste", { payment: "a-conciliar" })).toBe("ambiente=teste");
+    const rows = [{ ...lodging, payment: paid }, { ...consumption, payment: { ...paid, state: "pending" as const } }];
+    expect(filterIssuedNotes(rows, { ...filters, payment: "a-conciliar" }).map(row => row.key)).toEqual(["nfce:doc-1"]);
+    expect(filterIssuedNotes(rows, { ...filters, payment: "" })).toHaveLength(2);
   });
 });
 

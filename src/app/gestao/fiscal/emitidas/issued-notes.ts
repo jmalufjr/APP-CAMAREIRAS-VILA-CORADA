@@ -3,6 +3,7 @@ import type { InvoiceArchiveEntry } from "@/gestao/lib/integrations/fiscal/invoi
 import {
   lodgingNoteState, nfceRejectionCheckPending, type NfceDocumentSummary, type NfceEnvironment, type NoteState,
 } from "@/gestao/lib/integrations/fiscal/notes-contract";
+import { NOTE_PAYMENT_LABELS, type NotePayment, type NotePaymentState } from "@/gestao/lib/finance/note-payment-state";
 import { dayKey, daysAgoKey, isMonthKey, normalizeText } from "../fiscal-format";
 import { noteStateLabel, type FiscalNoteState } from "../fiscal-note-state";
 
@@ -46,6 +47,12 @@ export type IssuedNoteRow = {
   checkPending: boolean;
   /** Registro do arquivo que guarda esta nota de hospedagem (para ler a quem ela foi emitida). null nas demais. */
   archiveEventId: number | null;
+  /** Nota de consumo: a conta (ou a cobrança lançada à mão) que ela cobre. */
+  accountId?: string | null;
+  /** Nota de hospedagem antiga que saiu levando o consumo dentro. */
+  includesConsumption?: boolean;
+  /** O dinheiro desta nota já entrou e já está conciliado? null = não se aplica (ver hasPayment); ausente = não deu para ler. */
+  payment?: NotePayment | null;
   /** Hóspede da reserva e pessoa ou empresa para quem a nota saiu; a página preenche antes de buscar e de mostrar. */
   guestName?: string | null;
   recipientName?: string | null;
@@ -64,7 +71,7 @@ export function lodgingRows(
     key: `nfse:${entry.invoice_id}:${entry.dps_number}`, kind: "nfse", id: entry.invoice_id, number: entry.number, series: null,
     date: entry.created_at, reservationReference: reference(externalId(entry.invoice_id)), reservationExternalId: externalId(entry.invoice_id),
     amountCents: Number(entry.amount_cents), state: entry.status, detail: null, current: entry.current, accessKey: null,
-    test: false, consumerIdentified: null, checkPending: false, archiveEventId: entry.id,
+    test: false, consumerIdentified: null, checkPending: false, archiveEventId: entry.id, includesConsumption: byId.get(entry.invoice_id)?.scope === "total",
   }));
   const open: IssuedNoteRow[] = invoices
     .filter(invoice => invoice.status === "rejected" || invoice.status === "submitting" || invoice.status === "unknown")
@@ -99,8 +106,13 @@ export function consumptionRows(documents: readonly NfceDocumentSummary[]): Issu
     test: document.environment !== "production", consumerIdentified: document.consumerIdentified,
     // Recusa por causa do próprio número não tem o que liberar: aí não se oferece a conferência.
     checkPending: nfceRejectionCheckPending(document),
-    archiveEventId: null,
+    archiveEventId: null, accountId: document.accountId,
   }));
+}
+
+/** Só a nota valendo tem pagamento a mostrar: cancelada, substituída, recusada, sem resposta e de teste não. */
+export function hasPayment(row: Pick<IssuedNoteRow, "state" | "current" | "test" | "reservationExternalId">): boolean {
+  return row.state === "issued" && row.current && !row.test && !!row.reservationExternalId;
 }
 
 /**
@@ -181,8 +193,15 @@ export const ISSUED_STATE_FILTERS: ReadonlyArray<{ key: IssuedStateFilter; label
   { key: "", label: "Todas as situações", state: null },
   ...STATE_FILTER_KEYS.map(item => ({ key: item.key, label: noteStateLabel(item.state), state: item.state })),
 ];
+/** Filtro de pagamento: cada opção tem o mesmo nome do selo da linha. */
+export type IssuedPaymentFilter = "" | "conciliado" | "parte" | "a-conciliar" | "sem-recebimento";
+export const ISSUED_PAYMENT_FILTERS: ReadonlyArray<{ key: IssuedPaymentFilter; label: string; state: NotePaymentState | null }> = [
+  { key: "", label: "Todos os pagamentos", state: null },
+  ...([["conciliado", "reconciled"], ["parte", "partial"], ["a-conciliar", "pending"], ["sem-recebimento", "none"]] as const)
+    .map(([key, state]) => ({ key, state, label: NOTE_PAYMENT_LABELS[state] })),
+];
 export type IssuedFilters = {
-  kind: IssuedNoteKind | ""; state: IssuedStateFilter; search: string; from: string | null; to: string | null;
+  kind: IssuedNoteKind | ""; state: IssuedStateFilter; payment?: IssuedPaymentFilter; search: string; from: string | null; to: string | null;
   /** true = aba "Notas de teste" (só notas de consumo do ambiente de teste); false = notas de verdade. */
   test: boolean;
 };
@@ -201,12 +220,13 @@ export function issuedPeriod(value: string | undefined, now: Date = new Date()):
   return { key: "", from: daysAgoKey(90, now), to: null };
 }
 
-export function parseIssuedFilters(params: { tipo?: string; estado?: string; q?: string; ambiente?: string }, period: { from: string | null; to: string | null }): IssuedFilters {
+export function parseIssuedFilters(params: { tipo?: string; estado?: string; pagamento?: string; q?: string; ambiente?: string }, period: { from: string | null; to: string | null }): IssuedFilters {
   const test = params.ambiente === "teste";
   return {
     // Só existe nota de teste de consumo: a aba de teste ignora o filtro de tipo.
     kind: test ? "nfce" : params.tipo === "nfse" || params.tipo === "nfce" ? params.tipo : "",
     state: ISSUED_STATE_FILTERS.some(item => item.key === params.estado) ? params.estado as IssuedStateFilter : "",
+    payment: !test && ISSUED_PAYMENT_FILTERS.some(item => item.key === params.pagamento) ? params.pagamento as IssuedPaymentFilter : "",
     search: normalizeText(params.q),
     from: period.from,
     to: period.to,
@@ -232,10 +252,10 @@ export function issuedTab(filters: Pick<IssuedFilters, "test" | "kind">): Issued
  * Parte do endereço depois de "?" para uma aba. Trocar de aba leva junto a situação, a busca e o período escolhidos
  * (a página volta para a primeira); a paginação passa a página em "page".
  */
-export function issuedQuery(tab: IssuedTab, keep: { state?: string; q?: string; period?: string; page?: number } = {}): string {
+export function issuedQuery(tab: IssuedTab, keep: { state?: string; payment?: string; q?: string; period?: string; page?: number } = {}): string {
   return new URLSearchParams({
     ...(tab === "teste" ? { ambiente: "teste" } : tab !== "todas" ? { tipo: tab } : {}),
-    ...(keep.state ? { estado: keep.state } : {}), ...(keep.q ? { q: keep.q } : {}), ...(keep.period ? { periodo: keep.period } : {}),
+    ...(keep.state ? { estado: keep.state } : {}), ...(keep.payment && tab !== "teste" ? { pagamento: keep.payment } : {}), ...(keep.q ? { q: keep.q } : {}), ...(keep.period ? { periodo: keep.period } : {}),
     ...(keep.page && keep.page > 1 ? { pagina: String(keep.page) } : {}),
   }).toString();
 }
@@ -253,11 +273,13 @@ export function searchesNames(search: string): boolean {
 
 export function filterIssuedNotes(rows: readonly IssuedNoteRow[], filters: IssuedFilters): IssuedNoteRow[] {
   const state = ISSUED_STATE_FILTERS.find(item => item.key === filters.state)?.state ?? null;
+  const payment = ISSUED_PAYMENT_FILTERS.find(item => item.key === filters.payment)?.state ?? null;
   const digits = filters.search.replace(/\D/g, "");
   return rows.filter(row => {
     if (row.test !== filters.test) return false;
     if (filters.kind && row.kind !== filters.kind) return false;
     if (state && row.state !== state) return false;
+    if (payment && row.payment?.state !== payment) return false;
     const day = dayKey(row.date);
     if (filters.from && day < filters.from) return false;
     if (filters.to && day > filters.to) return false;

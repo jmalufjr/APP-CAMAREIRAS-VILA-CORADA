@@ -12,6 +12,15 @@
 .kindText strong { white-space: nowrap; }
 .nowrap { white-space: nowrap; }
 
+/* Com o cartão de pagamento são cinco números: todos numa linha, ou três e dois, sem deixar um sozinho. */
+.fiveStats { container-type: inline-size; }
+@container (min-width: 1240px) {
+  .fiveStats > div { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+@container (min-width: 700px) and (max-width: 1239.98px) {
+  .fiveStats > div { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
 /*
  * A tabela tem oito colunas e precisa caber ao lado do menu lateral aberto, que muda a largura que sobra. Por isso
  * ela se arruma pela largura que TEM (contêiner), em três passos, e nunca deixa de mostrar nada:
@@ -38,6 +47,18 @@
   .tableFit .numberInline { display: inline; }
   .tableFit .moreText { display: none; }
   .tableFit .moreIcon { margin: 0 -0.2rem; }
+}
+/*
+ * Com a coluna "Pagamento" (data-payment) são nove: "Número" e "Para quem" descem para dentro das vizinhas já abaixo de
+ * 1320px, e as frases dos selos quebram linha em vez de alargar a tabela.
+ */
+@container (min-width: 900.02px) and (max-width: 1320px) {
+  .tableFit[data-payment="true"] table th:nth-child(2), .tableFit[data-payment="true"] table td:nth-child(2),
+  .tableFit[data-payment="true"] table th:nth-child(5), .tableFit[data-payment="true"] table td:nth-child(5) { display: none; }
+  .tableFit[data-payment="true"] .recipientInline { display: block; }
+  .tableFit[data-payment="true"] .numberInline { display: inline; }
+  .tableFit[data-payment="true"] .moreText { display: none; }
+  .tableFit[data-payment="true"] .moreIcon { margin: 0 -0.2rem; }
 }
 @container (max-width: 900px) {
   .tableFit > div { overflow: visible; }

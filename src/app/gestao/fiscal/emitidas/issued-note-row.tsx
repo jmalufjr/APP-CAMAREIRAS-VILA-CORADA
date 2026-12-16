@@ -1,18 +1,49 @@
 import { gestaoPath } from "@/gestao/lib/base-path";
+import { reconciliationHref } from "@/gestao/components/finance/bank-reconciliation-view";
+import { NOTE_PAYMENT_LABELS, type NotePayment, type NotePaymentState } from "@/gestao/lib/finance/note-payment-state";
 import type { NfceEnvironment } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { ActionBar, ButtonLink, DataCell, DataRow, StatusPill, TextLink } from "../_ui";
 import { DocumentPreview } from "../document-preview";
 import { dateTime, money } from "../fiscal-format";
 import styles from "./issued.module.css";
-import { ISSUED_KIND_CODES, ISSUED_KIND_LABELS, issuedRowView, nfceRowActions, recipientText, type IssuedNoteKind, type IssuedNoteRow } from "./issued-notes";
+import type { KitTone } from "../_ui/tone";
+import { hasPayment, ISSUED_KIND_CODES, ISSUED_KIND_LABELS, issuedRowView, nfceRowActions, recipientText, type IssuedNoteKind, type IssuedNoteRow } from "./issued-notes";
 import { MenuLink, MoreMenu } from "./more-menu";
 import { NfceActions } from "./nfce-actions";
 
-/** Colunas da tabela de notas emitidas, na ordem das células de IssuedNoteRowView. */
-export const ISSUED_NOTE_COLUMNS = [
+/** Colunas da tabela de notas emitidas, na ordem das células de IssuedNoteRowView. "Pagamento" só para quem vê o financeiro. */
+export const issuedNoteColumns = (showPayment: boolean) => [
   { label: "Tipo" }, { label: "Número" }, { label: "Data" }, { label: "Reserva e hóspede" }, { label: "Para quem" },
-  { label: "Valor", numeric: true }, { label: "Situação" }, { label: "Ações", hidden: true },
-] as const;
+  { label: "Valor", numeric: true }, { label: "Situação" }, ...(showPayment ? [{ label: "Pagamento" }] : []), { label: "Ações", hidden: true },
+];
+
+const PAYMENT_TONES: Record<NotePaymentState, KitTone> = { reconciled: "ok", partial: "warn", pending: "warn", none: "neutral" };
+
+/** A frase embaixo do selo de pagamento: o que já entrou, o que falta, e por quê. */
+export function paymentText(payment: NotePayment): string {
+  if (payment.noCharge) return "A reserva não tem cobrança ativa para esta nota";
+  if (payment.state === "none") return payment.ota ? "Aguardando o repasse da OTA" : "Nada recebido na reserva";
+  if (payment.state === "reconciled") return payment.offBank ? "Dinheiro ou conta fora do banco" : "Confirmado no extrato";
+  if (payment.state === "pending") return payment.waitingCard && !payment.missingCodes.length
+    ? "Recebido no cartão, aguardando os dados da maquininha" : `${money(payment.receivedCents)} recebidos, falta o extrato`;
+  const waitingCents = payment.receivedCents - payment.reconciledCents;
+  const missingCents = payment.expectedCents === null ? 0 : Math.max(0, payment.expectedCents - payment.receivedCents);
+  const parts = [waitingCents ? `${money(waitingCents)} sem extrato` : "", missingCents ? `falta receber ${money(missingCents)}` : "",
+    payment.expectedCents === null ? "falta a comissão da OTA" : ""].filter(Boolean);
+  return `${money(payment.reconciledCents)} conciliados, ${parts.join(" e ")}`;
+}
+
+/** Pagamento da nota: o selo, a frase e, quando falta o extrato, o caminho para conciliar. */
+export function NotePaymentCell({ row }: { row: IssuedNoteRow }) {
+  if (!hasPayment(row) || row.payment === null) return <span aria-label="Não se aplica">—</span>;
+  const payment = row.payment;
+  if (!payment) return <small>Consulta indisponível agora</small>;
+  const missing = payment.missingCodes;
+  return <><StatusPill tone={PAYMENT_TONES[payment.state]} wrap>{NOTE_PAYMENT_LABELS[payment.state]}</StatusPill>
+    <small>{paymentText(payment)}</small>
+    {missing.length ? <small>{missing.slice(0, 3).map((code, index) => <span key={code}>{index ? ", " : "Conciliar "}
+      <TextLink href={gestaoPath(reconciliationHref({ pane: "system", systemSearch: code }))}>{code}</TextLink></span>)}{missing.length > 3 ? ` e mais ${missing.length - 3}` : ""}</small> : null}</>;
+}
 
 // Traço simples, no mesmo desenho dos ícones do kit: uma cama para hospedagem, uma taça para o consumo do bar.
 const KIND_ICONS: Record<IssuedNoteKind, string> = {
@@ -38,8 +69,10 @@ export function NoteKind({ kind, number }: { kind: IssuedNoteKind; number?: stri
  * própria nota; nunca CPF ou CNPJ) e as ações de cada tipo: ver o PDF e baixar o XML à vista, o resto no menu
  * "Mais". Nota de teste aparece como "Teste", nunca "Emitida".
  */
-export function IssuedNoteRowView({ row, canWrite, issuing = { enabled: false, environment: null } }: {
+export function IssuedNoteRowView({ row, canWrite, issuing = { enabled: false, environment: null }, showPayment = false }: {
   row: IssuedNoteRow; canWrite: boolean;
+  /** Mostra a coluna "Pagamento" (só para quem tem acesso ao financeiro, e nunca nas notas de teste). */
+  showPayment?: boolean;
   /** Emissão da nota de consumo: se está ligada e em qual ambiente. Sem isso, não se oferece cancelamento. */
   issuing?: { enabled: boolean; environment: NfceEnvironment | null };
 }) {
@@ -70,6 +103,7 @@ export function IssuedNoteRowView({ row, canWrite, issuing = { enabled: false, e
     <DataCell label="Situação"><StatusPill state={view.state} wrap />
       {view.detail ? <small>{view.detail}</small> : null}
       {!row.current ? <small>Nota anterior da mesma reserva</small> : null}</DataCell>
+    {showPayment ? <DataCell label="Pagamento"><NotePaymentCell row={row} /></DataCell> : null}
     <DataCell actions>
       {row.kind === "nfce" ? <NfceActions id={row.id} number={row.number ?? "—"} state={row.state} canWrite={canWrite} test={row.test} actions={nfceRowActions(row, issuing)} />
         : <ActionBar label={`Ações da nota de hospedagem${row.number ? ` nº ${row.number}` : ""}`}>
