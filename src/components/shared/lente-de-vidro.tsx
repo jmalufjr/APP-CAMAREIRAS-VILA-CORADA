@@ -3,7 +3,6 @@
 import { Fragment, useEffect, useId, useRef } from "react";
 import { mapaDoVidro, navegadorEntortaFundo } from "@/lib/vidro-liquido";
 
-const RAIO = 26;
 const BORDA = 30;
 const ESPESSURA = 52;
 
@@ -39,7 +38,7 @@ export function LenteDeVidro({ ligada = true }: { ligada?: boolean }) {
       const altura = painel.offsetHeight;
       if (largura < BORDA * 2 || altura < BORDA * 2) return;
       const faixa = { largura: lente.offsetWidth, altura: lente.offsetHeight };
-      const { pontos, escala } = mapaDoVidro({ largura, altura, raio: RAIO, borda: BORDA, espessura: ESPESSURA });
+      const { pontos, escala } = mapaDoVidro({ largura, altura, raio: 0, borda: BORDA, espessura: ESPESSURA });
       const tela = document.createElement("canvas");
       tela.width = faixa.largura;
       tela.height = faixa.altura;

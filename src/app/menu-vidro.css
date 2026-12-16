@@ -42,11 +42,11 @@
 
 /* ---- O vidro -------------------------------------------------------------------------------------------------- */
 
-/* Sobra 32px para fora da tela, à esquerda: ali a beirada do vidro não aparece e a mola pode passar um pouco do ponto. */
+/* Sobra 32px para fora da tela em cima, embaixo e à esquerda: só a beirada da direita aparece, numa linha reta de cima
+   a baixo, e a mola pode passar um pouco do ponto. */
 .vidro {
   position: absolute;
-  inset: 0 0 0 -32px;
-  border-radius: 26px;
+  inset: -32px 0 -32px -32px;
   pointer-events: none;
 }
 .vidro-lente,
@@ -54,13 +54,11 @@
 .vidro-brilho {
   position: absolute;
   inset: 0;
-  border-radius: inherit;
 }
 /* Beirada: clara, entorta o que passa atrás (o filtro que entorta é posto pelo componente, onde o navegador permite). */
 .vidro-lente {
   left: auto;
   width: 64px;
-  border-radius: 0 26px 26px 0;
   backdrop-filter: blur(6px) saturate(1.5);
 }
 /* Meio: fosco e tingido, para o texto do menu continuar legível. Some aos poucos ao chegar na beirada. */
@@ -84,7 +82,6 @@
   position: absolute;
   inset: 0;
   padding: 1.25px;
-  border-radius: inherit;
   background: linear-gradient(to bottom, var(--mv-luz), var(--mv-luz-fraca) 30%, var(--mv-luz-fraca) 62%, var(--mv-luz));
   mask:
     linear-gradient(#000 0 0) content-box exclude,
@@ -101,6 +98,7 @@
   position: absolute;
   inset: 0 auto 0 0;
   width: 256px;
+  overflow-y: clip; /* a sobra do vidro embaixo não pode aumentar a página */
   color: var(--sidebar-foreground);
   pointer-events: none;
 }
@@ -386,7 +384,6 @@
   inset: auto 0 0;
   width: auto;
   height: 48px;
-  border-radius: 0 0 26px 26px;
 }
 .menu-vidro-barra .vidro-fosco {
   mask-image: linear-gradient(to top, transparent, rgb(0 0 0 / 0.45) 6px, #000 16px);
