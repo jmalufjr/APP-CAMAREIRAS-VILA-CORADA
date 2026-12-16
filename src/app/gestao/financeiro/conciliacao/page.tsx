@@ -6,6 +6,7 @@ import { PagePerformanceReporter } from "@/gestao/components/observability/perfo
 import { listReconciliationAccounts } from "@/gestao/lib/finance/bank-statements.server";
 import { measureServerPage } from "@/gestao/lib/observability/performance-observability.server";
 import { getBoundSessionIdentity } from "@/gestao/lib/auth/session-auth.server";
+import area from "@/gestao/components/finance/finance-area.module.css";
 import styles from "./reconciliation-page.module.css";
 
 export const dynamic = "force-dynamic";
@@ -21,7 +22,7 @@ export default async function ReconciliationPage({ searchParams }: { searchParam
     const initial = parseReconciliationQuery(raw, (accounts ?? []).map(account => account.id));
     const readOnly = getBoundSessionIdentity(cookieStore.getAll())?.readOnly === true;
     const heading = <FinancialAreaHeading active="receipts" eyebrow="Financeiro" title="Conciliação bancária" description="O que entrou no banco, ligado ao que está no sistema. Um par de cada vez, sem duplicar dinheiro."/>;
-    return <section className={`financialWorkspace financeAreaWorkspace vidro-tons ${styles.workspace}`}>
+    return <section className={`financialWorkspace financeAreaWorkspace vidro-tons ${area.workspace}`}>
       <PagePerformanceReporter routeKey="financial_receipts"/>
       {accounts ? <BankStatementBoard accounts={accounts} readOnly={readOnly} initial={initial} heading={heading}/>
         : <>{heading}<p className={styles.unavailable} role="status">A consulta das contas está indisponível. Atualize a página para tentar novamente.</p></>}

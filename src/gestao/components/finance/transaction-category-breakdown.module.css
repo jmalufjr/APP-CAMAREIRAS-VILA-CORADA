@@ -1,29 +1,37 @@
 /* Quebra por categoria da tela de Transações. Cores fixas da paleta da área: o tema é aplicado no build. */
-.breakdown { background: #fffdfa; border: 1px solid #e8ddd2; border-radius: .7rem; min-width: 0; overflow: hidden; }
-.breakdown > header { align-items: baseline; border-bottom: 1px solid #eee6dd; display: flex; gap: .8rem; justify-content: space-between; padding: .8rem 1rem .7rem; }
-.breakdown h2 { color: #482132; font-size: .84rem; font-weight: 800; margin: 0; }
-.breakdown header p { color: #786a64; font-size: .62rem; line-height: 1.4; margin: .2rem 0 0; }
-.breakdown header strong { color: #245b3b; font-size: .92rem; font-variant-numeric: tabular-nums; letter-spacing: -.025em; white-space: nowrap; }
-.breakdown[data-tone="out"] header strong { color: #9b4141; }
-.breakdown ol { list-style: none; margin: 0; padding: .25rem 0; }
-.breakdown li > a, .breakdown li > div { align-items: baseline; color: #422c38; column-gap: .7rem; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(5.6rem, auto) 3.1rem; min-height: 2.75rem; padding: .5rem 1rem .55rem; row-gap: .32rem; text-decoration: none; }
-.breakdown li + li { border-top: 1px solid #eee6dd; }
+.breakdown { align-self: start; background: #fffdfa; border: 1px solid var(--vd-borda, #e8ddd2); border-radius: 6px; min-width: 0; overflow: hidden; }
+.breakdown > header { align-items: baseline; border-bottom: 1px solid #e8ddd2; display: flex; gap: 1rem; justify-content: space-between; padding: .95rem 1.1rem .85rem; }
+.breakdown h2 { color: #482132; font-family: var(--letra-titulo, inherit); font-size: 1.2rem; font-weight: 600; line-height: 1.2; margin: 0; }
+.breakdown header p { color: #786a64; font-size: .74rem; line-height: 1.45; margin: .25rem 0 0; }
+.breakdown header strong { color: #286045; font-size: 1.05rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.breakdown[data-tone="out"] header strong { color: #a5343a; }
+.breakdown ol { list-style: none; margin: 0; padding: 0; }
+.breakdown li > a, .breakdown li > div { align-items: center; color: #422c38; column-gap: .9rem; display: grid; grid-template-columns: minmax(0, 1fr) minmax(3rem, var(--barra, 5.5rem)) 3rem minmax(6.6rem, auto); min-height: 3.1rem; padding: .5rem 1.1rem; text-decoration: none; }
+.breakdown li + li, .breakdown details { border-top: 1px solid #eee6dd; }
+.breakdown li > a { transition: background-color .16s ease; }
 .breakdown li > a:hover { background: #f9f5f1; }
-.breakdown li > a:focus-visible { outline: 3px solid #b99655; outline-offset: -3px; }
+.breakdown li > a:hover b { text-decoration: underline; text-underline-offset: .2rem; }
+.breakdown :is(a, summary):focus-visible { outline: 3px solid #b99655; outline-offset: -3px; }
 .breakdown li[data-active="true"] > a { background: #f5eee7; box-shadow: inset 3px 0 #482132; }
 .label { min-width: 0; }
-.label b { font-size: .72rem; font-weight: 750; overflow-wrap: anywhere; }
-.label i { background: #eef5ef; border: 1px solid #d1e1d5; border-radius: 999px; color: #24553a; font-size: .54rem; font-style: normal; font-weight: 750; margin-left: .4rem; padding: .08rem .4rem; white-space: nowrap; }
-.count { color: #786a64; font-size: .6rem; white-space: nowrap; }
-.value { font-size: .72rem; font-variant-numeric: tabular-nums; font-weight: 750; text-align: right; white-space: nowrap; }
-.percent { color: #786a64; font-size: .62rem; font-variant-numeric: tabular-nums; text-align: right; }
-.bar { background: #f5eee7; border-radius: 999px; display: block; grid-column: 1 / -1; height: .38rem; overflow: hidden; }
-.bar i { background: #306647; border-radius: 999px; display: block; height: 100%; }
-.breakdown[data-tone="out"] .bar i { background: #9b4141; }
-.empty { color: #786a64; font-size: .68rem; line-height: 1.5; margin: 0; padding: .9rem 1rem 1rem; }
-@media (max-width: 480px) {
-  .breakdown li > a, .breakdown li > div { grid-template-columns: minmax(0, 1fr) auto; }
-  .count { grid-column: 1; grid-row: 2; }
-  .percent { grid-column: 2; grid-row: 2; }
-  .bar { grid-row: 3; }
+.label b { font-size: .82rem; font-weight: 700; overflow-wrap: anywhere; }
+.label small { color: #786a64; display: block; font-size: .7rem; margin-top: .1rem; }
+.label i { background: #eef5ef; border: 1px solid #d1e1d5; border-radius: 2px; color: #24553a; display: inline-block; font-size: .64rem; font-style: normal; font-weight: 700; margin-left: .45rem; padding: .02rem .35rem; white-space: nowrap; }
+.value { font-size: .84rem; font-variant-numeric: tabular-nums; font-weight: 700; text-align: right; white-space: nowrap; }
+.percent { color: #786a64; font-size: .74rem; font-variant-numeric: tabular-nums; text-align: right; }
+.bar { background: var(--vd-trilho, #f5eee7); display: block; height: .4rem; overflow: hidden; }
+.bar i { background: #3d7a56; display: block; height: 100%; }
+.breakdown[data-tone="out"] .bar i { background: #b5484d; }
+.breakdown summary { align-items: center; color: #482132; cursor: pointer; display: flex; font-size: .78rem; font-weight: 700; list-style: none; min-height: 2.75rem; padding: .5rem 1.1rem; }
+.breakdown summary::-webkit-details-marker { display: none; }
+.breakdown summary::before { border: solid currentColor; border-width: 0 2px 2px 0; content: ""; height: .4rem; margin: -.2rem .65rem 0 .1rem; rotate: 45deg; transition: rotate .18s ease; width: .4rem; }
+.breakdown details[open] summary { border-bottom: 1px solid #eee6dd; }
+.breakdown details[open] summary::before { margin-top: .2rem; rotate: 225deg; }
+.breakdown summary:hover { background: #f9f5f1; }
+.breakdown summary b { color: #786a64; font-variant-numeric: tabular-nums; font-weight: 600; margin-left: auto; }
+.empty { color: #786a64; font-size: .8rem; line-height: 1.5; margin: 0; padding: 1rem 1.1rem 1.1rem; }
+@media (max-width: 560px) {
+  .breakdown li > a, .breakdown li > div { column-gap: .6rem; grid-template-columns: minmax(0, 1fr) 3rem minmax(5.8rem, auto); padding: .55rem .9rem; row-gap: .4rem; }
+  .bar { grid-column: 1 / -1; grid-row: 2; height: .3rem; }
 }
+@media (prefers-reduced-motion: reduce) { .breakdown summary::before { transition: none; } }

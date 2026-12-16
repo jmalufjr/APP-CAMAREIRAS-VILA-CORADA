@@ -1,0 +1,13 @@
+/* Esqueleto da tela de Transações: mesmos blocos, no lugar em que os dados vão aparecer. */
+.srOnly { clip-path: inset(50%); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px; }
+.hero { border-bottom: 1px solid var(--vd-borda); margin: .4rem 0 1.4rem; padding-bottom: 1.6rem; }
+.summary, .tabs, .blocks span, .rows span { animation: esqueleto 1.4s ease-in-out infinite; background: linear-gradient(100deg, transparent 20%, color-mix(in srgb, var(--vd-borda) 45%, transparent) 40%, transparent 60%) 120% 0 / 220% 100% var(--vd-trilho); border-radius: 4px; display: block; }
+.summary { block-size: 11.5rem; margin-bottom: 1.4rem; }
+.tabs { block-size: 3.6rem; margin-bottom: 1.4rem; }
+.blocks { display: grid; gap: 1.25rem; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 1.8rem; }
+.blocks span { block-size: 22rem; }
+.rows { display: grid; gap: .4rem; }
+.rows span { block-size: 4.4rem; }
+@keyframes esqueleto { to { background-position: -100% 0; } }
+@media (max-width: 1020px) { .blocks { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { .summary, .tabs, .blocks span, .rows span { animation: none; } }

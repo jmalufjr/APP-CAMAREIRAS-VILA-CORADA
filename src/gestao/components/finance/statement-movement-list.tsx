@@ -3,11 +3,11 @@ import { Fragment, type ReactNode } from "react";
 import { reservationCodes } from "@/gestao/lib/finance/bank-entry-situation";
 import type { StatementMovement } from "@/gestao/lib/finance/transactions-overview.server";
 import { gestaoPath } from "@/gestao/lib/base-path";
+import { FlowArrow } from "./flow-arrow";
 import { amountSearch, reconciliationHref } from "./bank-reconciliation-view";
 import styles from "./financial-transaction-statement.module.css";
 
 const money = (cents: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
-const date = (value: string) => new Intl.DateTimeFormat("pt-BR", { timeZone: "UTC" }).format(new Date(`${value}T12:00:00Z`));
 const longDate = (value: string) => new Intl.DateTimeFormat("pt-BR", { dateStyle: "full", timeZone: "UTC" }).format(new Date(`${value}T12:00:00Z`));
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
@@ -32,12 +32,11 @@ export function StatementMovementList({ direction, eyebrow, title, description, 
   for (const movement of movements) days.set(movement.postedOn, [...(days.get(movement.postedOn) ?? []), movement]);
   const hasOpen = Boolean(firstOpen);
   return <section className={`financialReceiptLedger ${styles.ledger}`} data-direction={direction}>
-    <header><div><p>{eyebrow}</p><h2>{title}</h2><span>{description}</span></div>
+    <header><div><p>{eyebrow}</p><h2>{title}<small>{plural(count, "movimento", "movimentos")}{movements.length && count > movements.length ? `, ${movements.length} nesta página` : ""}</small></h2><span>{description}</span></div>
       <Link className={styles.ledgerLink} href={reconciliation}>{hasOpen ? direction === "in" ? "Conciliar" : "Classificar na conciliação" : "Abrir a conciliação"}</Link></header>
     <div className={styles.statement}>
-      <div className={styles.toolbar}><strong>{plural(count, "movimento", "movimentos")}<small>{count > movements.length ? ` · ${movements.length} nesta página` : ""}</small></strong></div>
       {movements.length ? <div className={styles.groups}>{[...days].map(([day, items]) => <section className={styles.day} key={day} aria-label={longDate(day)}>
-        <h3>{longDate(day)}<span>{plural(items.length, "movimento", "movimentos")}</span></h3>
+        <h3><time dateTime={day}>{longDate(day)}</time><span>{plural(items.length, "movimento", "movimentos")}</span></h3>
         <div className={styles.rows}>{items.map(movement => {
           const open = movement.situation === "open";
           const codes = reservationCodes(movement.reservationReference);
@@ -46,9 +45,7 @@ export function StatementMovementList({ direction, eyebrow, title, description, 
             movement.reservationReference && !codes.length ? `Reserva ${movement.reservationReference}` : null, movement.categoryNote].filter(Boolean).join(" · ");
           return <article className={styles.row} data-direction={direction} key={movement.id}>
             <div className={`${styles.rowMain} ${styles.movementMain}`}>
-              <span className={styles.glyph} aria-label={direction === "out" ? "Saída" : "Entrada"}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                {direction === "out" ? <path d="M12 21V7m0 0-5 5m5-5 5 5M4 4h16"/> : <path d="M12 3v14m0 0-5-5m5 5 5-5M4 20h16"/>}</svg></span>
-              <time dateTime={movement.postedOn}>{date(movement.postedOn)}</time>
+              <span className={styles.glyph} aria-label={direction === "out" ? "Saída" : "Entrada"}><FlowArrow flow={direction}/></span>
               <div className={styles.identity}><strong>{movement.payerName ?? movement.description}</strong><span>{detail || (direction === "out" ? "Saída do banco" : "Entrada do banco")}{codes.map(code => <Fragment key={code}> · <Link href={gestaoPath(`/reservas/${encodeURIComponent(code)}`)}>Reserva {code}</Link></Fragment>)}
                 {movement.receipts.map(receipt => <Fragment key={receipt.id}> · <Link href={gestaoPath(`/financeiro/transacoes?receiptId=${encodeURIComponent(receipt.id)}`)}>Ligada a {receipt.code}</Link></Fragment>)}{movement.refunds.map(refund => <Fragment key={refund.id}> · Descontada a devolução de {money(Math.abs(refund.amountCents))}</Fragment>)}{movement.refundOf ? ` · Descontada da entrada de ${money(movement.refundOf.amountCents)}` : ""}</span></div>
               <span className={styles.account}>{movement.accountName}<small>{movement.bankType ?? "Extrato do banco"}</small></span>

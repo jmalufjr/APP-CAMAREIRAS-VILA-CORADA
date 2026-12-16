@@ -118,8 +118,10 @@
 .directionTabs i{font-style:normal}
 .directionTabs i+i::before{content:" · "}
 .directionTabs button[aria-pressed=true] b{color:var(--plum)}
-.directionTabs button[aria-pressed=true][data-direction=credit] svg{color:#286045}
-.directionTabs button[aria-pressed=true][data-direction=debit] svg{color:#88444b}
+.directionTabs [data-flow-arrow=in]{color:#286045}
+.directionTabs [data-flow-arrow=out]{color:#c0282d}
+/* Nos temas escuros a troca automática deixaria a seta rosada; hsl() fica de fora dela. */
+:global(:is(.dark,.dark-blue)) .directionTabs [data-flow-arrow=out]{color:hsl(0 100% 70%)}
 .paneSwitch{grid-auto-columns:1fr;grid-auto-flow:column;overflow:hidden;border:1px solid var(--plum);border-radius:var(--canto)}
 .paneSwitch button{min-height:2.75rem;padding:.45rem 1.15rem;border:0;background:transparent;color:var(--plum);font:inherit;font-size:.84rem;font-weight:700;cursor:pointer;transition:background-color .16s ease,color .16s ease}
 .paneSwitch button[aria-pressed=true]{background:var(--plum);color:#fff}

@@ -6,6 +6,9 @@ import { CATEGORY_CODE_PATTERN, cleanSearch, isPendingCategory, searchAmountRang
 import { financialReceiptMethods, financialReceiptStatuses } from "./financial-receipts";
 import { isCalendarDate, monthDateRange } from "./transaction-classification";
 
+/** Linhas por página em cada lista. */
+export const RECEIPT_PAGE = 50, STATEMENT_ONLY_PAGE = 25, OUT_PAGE = 50;
+
 export type TransactionsView = "all" | "in" | "out";
 export const TRANSACTIONS_VIEWS: readonly TransactionsView[] = ["all", "in", "out"];
 export const TRANSACTIONS_VIEW_LABELS: Record<TransactionsView, string> = { all: "Tudo", in: "Entradas", out: "Saídas" };

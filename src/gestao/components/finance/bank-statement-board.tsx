@@ -20,6 +20,7 @@ import { BankEntryRow, ListStatus, ReceiptRow, ScrollList, type RowFlow } from "
 import { Meter, StatusTabs, type StatusTab } from "./bank-statement-progress";
 import { mergeRows } from "./remote-pages";
 import { useDebounced, useRemoteJson, useRemotePages } from "./use-remote-json";
+import { FlowArrow } from "./flow-arrow";
 import styles from "./bank-statement-board.module.css";
 
 type Listing = { entries: BankEntry[]; count: number; page: number; counts: BankSearchCounts | null };
@@ -357,7 +358,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial, headin
       <div className={styles.directionTabs} role="group" aria-label="Sentido do movimento">
         {BANK_DIRECTIONS.map(value => { const open = value === "credit" ? summary.data?.credits.open : summary.data?.debits.open;
           return <button key={value} type="button" data-direction={value} aria-pressed={direction === value} onClick={() => pickView(value, "open")}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true"><path d={value === "credit" ? "M18 6 7 17M7 8v9h9" : "M6 18 17 7M8 7h9v9"}/></svg>
+            <FlowArrow flow={value === "credit" ? "in" : "out"}/>
             <span><b>{BANK_DIRECTION_LABELS[value]}</b><small>{open ? <><i>{plural(open.count, "pendente", "pendentes")}</i><i>{money(Math.abs(open.cents))}</i></> : "\u00a0"}</small></span></button>; })}
       </div>
       <p className={styles.helper}>{credit ? "Marque uma entrada de qualquer lado: a do outro lado, com o mesmo valor, vem sozinha. Confira e toque em Conciliar."
