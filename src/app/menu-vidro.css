@@ -7,9 +7,10 @@
 .menu-vidro,
 .menu-vidro-gaveta,
 .menu-vidro-barra {
-  --mv-tinta: color-mix(in srgb, var(--sidebar) 64%, transparent);
+  --mv-tinta: color-mix(in srgb, var(--sidebar) 50%, transparent);
   --mv-fio: color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);
-  --mv-passar: rgb(255 255 255 / 0.45);
+  --mv-passar: linear-gradient(rgb(255 255 255 / 0.6), rgb(255 255 255 / 0.25));
+  --mv-passar-borda: rgb(255 255 255 / 0.8);
   --mv-pastilha: linear-gradient(rgb(255 255 255 / 0.85), rgb(255 255 255 / 0.5));
   --mv-pastilha-borda: rgb(255 255 255 / 0.95);
   --mv-pastilha-sombra: 0 1px 2px rgb(43 20 20 / 0.1), 0 4px 12px -4px rgb(43 20 20 / 0.22);
@@ -24,7 +25,8 @@
   --mv-mola: linear(0, 0.06, 0.22 8%, 0.62 22%, 0.86 34%, 0.97 46%, 1.012 58%, 1.014 68%, 1.004 84%, 1);
 }
 :is(.dark, .dark-blue) :is(.menu-vidro, .menu-vidro-gaveta, .menu-vidro-barra) {
-  --mv-passar: rgb(255 255 255 / 0.08);
+  --mv-passar: linear-gradient(rgb(255 255 255 / 0.14), rgb(255 255 255 / 0.05));
+  --mv-passar-borda: rgb(255 255 255 / 0.2);
   --mv-pastilha: linear-gradient(rgb(255 255 255 / 0.22), rgb(255 255 255 / 0.1));
   --mv-pastilha-borda: rgb(255 255 255 / 0.3);
   --mv-pastilha-sombra: 0 1px 2px rgb(0 0 0 / 0.2), 0 6px 14px -6px rgb(0 0 0 / 0.4);
@@ -56,23 +58,26 @@
 }
 /* Beirada: clara, entorta o que passa atrás (o filtro que entorta é posto pelo componente, onde o navegador permite). */
 .vidro-lente {
+  left: auto;
+  width: 64px;
+  border-radius: 0 26px 26px 0;
   backdrop-filter: blur(6px) saturate(1.5);
-  box-shadow: 0 0 0 0.5px var(--mv-contorno);
 }
 /* Meio: fosco e tingido, para o texto do menu continuar legível. Some aos poucos ao chegar na beirada. */
 .vidro-fosco {
   background: var(--mv-tinta);
-  backdrop-filter: blur(14px);
-  mask-image: linear-gradient(to left, rgb(0 0 0 / 0.3), #000 20px);
+  backdrop-filter: blur(9px) saturate(1.4);
+  mask-image: linear-gradient(to left, transparent, rgb(0 0 0 / 0.35) 10px, #000 26px);
 }
 /* Fio de luz no contorno, mais forte em cima e embaixo, e um brilho suave para dentro. */
 .vidro-brilho {
   box-shadow:
+    0 0 0 0.5px var(--mv-contorno),
     inset -1px 1px 1px -0.5px var(--mv-luz-fraca),
     inset -10px 0 18px -14px var(--mv-luz);
 }
 .menu-vidro[data-aberto="false"] .vidro-brilho {
-  box-shadow: none;
+  box-shadow: 0 0 0 0.5px var(--mv-contorno);
 }
 .vidro-brilho::before {
   content: "";
@@ -183,22 +188,37 @@
 
 .menu-vidro-item {
   position: relative;
+  z-index: 0; /* a pastilha e a cápsula ficam atrás do texto, mas na frente do vidro */
   border-radius: 12px;
-  color: color-mix(in srgb, var(--sidebar-foreground) 92%, transparent);
-  transition:
-    background-color 160ms ease,
-    scale 220ms ease;
-}
-.menu-vidro-item:hover {
-  background-color: var(--mv-passar);
   color: var(--sidebar-foreground);
+  transition: scale 220ms ease;
+}
+/* Cápsula do item sob o mouse. O componente a faz escorregar de um item para o outro. */
+.menu-vidro-item::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+  background: var(--mv-passar);
+  box-shadow: inset 0 0 0 1px var(--mv-passar-borda);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 90ms ease;
+}
+.menu-vidro-item:hover::after {
+  opacity: 1;
+}
+.menu-vidro-item[data-ativo="true"]::after {
+  display: none;
 }
 .menu-vidro-item:active {
   scale: 0.975;
 }
 .menu-vidro-item[data-ativo="true"] {
-  z-index: 0; /* a pastilha fica atrás do texto, mas na frente do vidro */
-  background-color: transparent;
   color: var(--primary);
   font-weight: 600;
 }
@@ -355,9 +375,24 @@
 /* ---- Celular e tablet: barra do topo e a gaveta que ela abre --------------------------------------------------- */
 
 .menu-vidro-barra {
-  border-bottom: 1px solid var(--mv-fio);
-  background: color-mix(in srgb, var(--sidebar) 72%, transparent);
-  backdrop-filter: blur(16px) saturate(1.5);
+  overflow: clip;
+  color: var(--sidebar-foreground);
+}
+/* Na barra só a beirada de baixo aparece: as outras três sobram para fora dela. */
+.menu-vidro-barra .vidro {
+  inset: -32px -32px 0;
+}
+.menu-vidro-barra .vidro-lente {
+  inset: auto 0 0;
+  width: auto;
+  height: 48px;
+  border-radius: 0 0 26px 26px;
+}
+.menu-vidro-barra .vidro-fosco {
+  mask-image: linear-gradient(to top, transparent, rgb(0 0 0 / 0.45) 6px, #000 16px);
+}
+.menu-vidro-barra > :not(.vidro) {
+  position: relative;
 }
 .menu-vidro-gaveta {
   color: var(--sidebar-foreground);
@@ -369,12 +404,10 @@
 /* ---- Preferências de acessibilidade ---------------------------------------------------------------------------- */
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .menu-vidro-barra,
-  .vidro-fosco {
+  .vidro .vidro-fosco {
     background: var(--sidebar);
     mask-image: none;
   }
-  .menu-vidro-barra,
   .vidro-lente,
   .vidro-fosco {
     backdrop-filter: none !important;

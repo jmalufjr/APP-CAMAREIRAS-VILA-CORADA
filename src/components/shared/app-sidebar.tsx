@@ -266,6 +266,42 @@ function Pastilha() {
   return <span ref={ref} aria-hidden="true" className="menu-vidro-pastilha" />;
 }
 
+// A cápsula de vidro que marca o item sob o mouse (o ::after de cada item) escorrega do item anterior até o novo e
+// estica um pouco no caminho, como uma gota. Entrando no menu agora, ela só aparece.
+function useCapsulaDoMouse() {
+  const anterior = useRef<Element | null>(null);
+
+  const aoPassar = (event: React.PointerEvent) => {
+    if (event.pointerType === "touch") return;
+    const item = event.target instanceof Element ? event.target.closest(".menu-vidro-item") : null;
+    const antes = anterior.current;
+    if (!item || item === antes) return;
+    anterior.current = item;
+    if (!antes?.isConnected || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const a = antes.getBoundingClientRect();
+    const b = item.getBoundingClientRect();
+    if (a.height === 0) return;
+    const x = a.left - b.left;
+    const y = a.top - b.top;
+    const estica = Math.min(12, Math.abs(y) * 0.25);
+    item.animate(
+      [
+        { transform: `translate(${x}px, ${y}px)`, width: `${a.width}px`, height: `${a.height}px` },
+        {
+          offset: 0.45,
+          transform: `translate(${x * 0.5}px, ${y * 0.5 - estica / 2}px)`,
+          width: `${(a.width + b.width) / 2}px`,
+          height: `${(a.height + b.height) / 2 + estica}px`,
+        },
+        { transform: "none", width: `${b.width}px`, height: `${b.height}px` },
+      ],
+      { duration: 360, easing: "cubic-bezier(0.3, 1.2, 0.4, 1)", pseudoElement: "::after" }
+    );
+  };
+
+  return { onPointerOver: aoPassar, onPointerLeave: () => void (anterior.current = null) };
+}
+
 // Seção dentro de um grupo (ex.: Gestão › Financeiro). Começa aberta só a da tela atual, e fica uma aberta por vez.
 function NavSection({
   chave,
@@ -406,6 +442,7 @@ function SidebarContent({
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
+  const capsula = useCapsulaDoMouse();
   const items =
     role === "admin" ? adminNav : role === "gerente" ? gerenteNav : role === "manutencao" ? manutencaoNav : camareiraNav;
 
@@ -416,11 +453,11 @@ function SidebarContent({
         <BrandLogo size={50} className="shrink-0" />
       </span>
 
-      <div className="menu-vidro-conteudo" inert={fechado}>
+      <div className="menu-vidro-conteudo" inert={fechado} {...capsula}>
         <div className="flex h-16 shrink-0 items-center pl-12 pr-2 border-b border-(--mv-fio)">
           <div className="min-w-0 flex-1">
             <p className="font-heading text-base leading-none text-primary whitespace-nowrap">Vila Corada</p>
-            <p className="text-[10px] text-muted-foreground tracking-wide mt-1">CAMAREIRAS</p>
+            <p className="text-[10px] text-sidebar-foreground/75 tracking-wide mt-1">CAMAREIRAS</p>
           </div>
           {onClose && (
             <button
@@ -478,7 +515,7 @@ function SidebarContent({
 
         <div className="shrink-0 border-t border-(--mv-fio) px-2 pb-3 pt-2">
           <div className="mb-1 flex items-center justify-between pl-3 pr-1">
-            <p className="min-w-0 truncate text-xs text-muted-foreground">{userName}</p>
+            <p className="min-w-0 truncate text-xs text-sidebar-foreground/80">{userName}</p>
             <ThemeToggle className="size-8" />
           </div>
           <form action={signOutAction}>
@@ -607,6 +644,7 @@ export function AppSidebar({ role, userName }: { role: Role; userName: string })
     <>
       {/* Celular e tablet: barra no topo, com o hambúrguer na lateral e a logo */}
       <div className="menu-vidro-barra lg:hidden sticky top-0 z-40 grid h-14 grid-cols-[1fr_auto_1fr] items-center px-2">
+        <LenteDeVidro />
         <Sheet open={open} onOpenChange={setOpen}>
           <SheetTrigger
             render={
