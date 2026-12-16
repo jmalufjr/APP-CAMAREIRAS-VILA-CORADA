@@ -145,7 +145,7 @@ describe("par automático na barra", () => {
   });
   it("cabo: linha reta na mesma altura, com curva quando as linhas estão em alturas diferentes", () => {
     expect(cablePath(0, 10, 40, 10)).toBe("M0 10H20Q20 10 20 10V10Q20 10 20 10H40");
-    expect(cablePath(0, 10, 40, 110)).toBe("M0 10H11Q20 10 20 19V101Q20 110 29 110H40");
+    expect(cablePath(0, 10, 40, 110)).toBe("M0 10H17Q20 10 20 13V107Q20 110 23 110H40");
   });
 });
 
@@ -207,12 +207,21 @@ describe("topo e tela", () => {
     expect(renderToStaticMarkup(<Meter bar={creditProgress(summary.credits)} label="Entradas"/>)).toContain('aria-valuenow="75"');
   });
   it("tela inteira monta: duas colunas, abas, busca e importação recolhida", () => {
-    const html = renderToStaticMarkup(<BankStatementBoard accounts={[{ id: "11111111-1111-4111-8111-111111111111", name: "Conta", bankName: "Banco", active: true }]}/>);
+    const html = renderToStaticMarkup(<BankStatementBoard accounts={[{ id: "11111111-1111-4111-8111-111111111111", name: "Conta", bankName: "Banco", active: true, kind: "bank" }]}/>);
     for (const text of ["No banco", "No sistema", "Entradas", "Saídas", "Importar extrato", "Todos os meses", "Buscar no banco por nome ou valor", "Buscar hóspede, reserva ou valor", "Pendentes", "Conciliadas"]) expect(html).toContain(text);
     expect(html).not.toContain("Somente leitura");
   });
+  it("todas as contas na lista; conta sem extrato mostra só o lado do sistema", () => {
+    const bank = { id: "11111111-1111-4111-8111-111111111111", name: "Principal", bankName: "Banco", active: true, kind: "bank" as const };
+    const card = { id: "22222222-2222-4222-8222-222222222222", name: "Cartão de crédito", bankName: null, active: true, kind: "card" as const };
+    const main = renderToStaticMarkup(<BankStatementBoard accounts={[card, bank]}/>);
+    for (const text of ["Principal", "Cartão de crédito", "Com extrato do banco", "Sem extrato", "Importar extrato"]) expect(main).toContain(text);
+    const other = renderToStaticMarkup(<BankStatementBoard accounts={[bank, card]} initial={{ accountId: card.id, direction: "debit", situation: "open", month: "", search: "", systemSearch: "", pane: "bank" }}/>);
+    for (const text of ["não tem extrato do banco", "No sistema"]) expect(other).toContain(text);
+    for (const text of ["Importar extrato", "Saídas", 'id="bank-pane-title"']) expect(other).not.toContain(text);
+  });
   it("somente leitura avisa; sem conta, orienta a cadastrar", () => {
-    expect(renderToStaticMarkup(<BankStatementBoard readOnly accounts={[{ id: "11111111-1111-4111-8111-111111111111", name: "Conta", bankName: null, active: true }]}/>)).toContain("Somente leitura");
+    expect(renderToStaticMarkup(<BankStatementBoard readOnly accounts={[{ id: "11111111-1111-4111-8111-111111111111", name: "Conta", bankName: null, active: true, kind: "bank" }]}/>)).toContain("Somente leitura");
     expect(renderToStaticMarkup(<BankStatementBoard accounts={[]}/>)).toContain("Cadastre uma conta bancária");
   });
 });

@@ -5,6 +5,7 @@ import {
   PENDING_CREDIT_CATEGORIES, REFUND_CATEGORY, bankSituation, cleanSearch, payerName, proximity, rankCandidates, receiptBankState, samePerson, searchAmountRange, searchesText,
   type BankDirection, type BankSituation, type BankSituationFilter, type MatchReference, type ReceiptBankState, type ReceiptScope,
 } from "./bank-entry-situation";
+import type { FinancialAccountKind } from "./financial-accounts";
 import { receiptMatchesSearch } from "./transactions-view";
 import { batchDisplayTitle } from "./ota-batch-policy";
 import { monthDateRange, receiptKind, type ReceiptKind } from "./transaction-classification";
@@ -30,7 +31,8 @@ export type BankEntry = {
 export type LinkedEntry = { id: string; postedOn: string; amountCents: number; payerName: string | null };
 /** Saída que pode ser descontada do que está marcado. likely = mesma pessoa que pagou. */
 export type RefundCandidate = LinkedEntry & { description: string; likely: boolean };
-export type BankAccountChoice = { id: string; name: string; bankName: string | null; active: boolean };
+/** Só conta de banco tem extrato. As outras (cartão, caixa, outros) mostram apenas as entradas lançadas no sistema. */
+export type BankAccountChoice = { id: string; name: string; bankName: string | null; active: boolean; kind: FinancialAccountKind };
 export type BankCategory = { code: string; label: string; direction: BankDirection };
 export type ReceiptReservation = { reference: string; externalId: string; guestName: string | null; listingName: string | null; cents: number };
 export type ReceiptContext = {
@@ -111,12 +113,14 @@ export async function readByIds<T>(ids: readonly string[],
   return rows;
 }
 
-export async function listBankAccounts(): Promise<BankAccountChoice[]> {
+/** Todas as contas da Conciliação, com as de banco na frente. */
+export async function listReconciliationAccounts(): Promise<BankAccountChoice[]> {
   const { db, property } = await scope();
-  const { data, error } = await db.from("financial_accounts").select("id,name,bank_name,active")
-    .eq("property_id", property).eq("kind", "bank").order("name").limit(100);
+  const { data, error } = await db.from("financial_accounts").select("id,name,bank_name,active,kind")
+    .eq("property_id", property).order("name").limit(100);
   if (error) throw new Error("BANK_UNAVAILABLE");
-  return (data ?? []).map(row => ({ id: row.id, name: row.name, bankName: row.bank_name, active: row.active }));
+  return (data ?? []).map((row): BankAccountChoice => ({ id: row.id, name: row.name, bankName: row.bank_name, active: row.active, kind: row.kind }))
+    .sort((a, b) => Number(b.kind === "bank") - Number(a.kind === "bank"));
 }
 
 /** Categorias ativas, na ordem de exibição. direction filtra por sentido (entrada ou saída). */
@@ -423,6 +427,7 @@ type CandidateRow = { id: string; receipt_code: string; effective_date: string; 
  * de bankSummary().receiptsWithoutBank. Ordenadas pela proximidade com a referência (soma e data do que está marcado no
  * banco) ou, sem referência, das mais recentes para as mais antigas.
  * A busca olha código, descrição, valor, código da reserva e nome do hóspede.
+ * Vale para qualquer conta: nas que não são de banco é a única lista que existe (o dinheiro não passa por extrato).
  */
 export async function listReceiptCandidates(input: {
   accountId: string; page: number; search?: string | null; reference?: MatchReference | null;
@@ -432,7 +437,10 @@ export async function listReceiptCandidates(input: {
   month?: string | null;
 }) {
   const { db, property } = await scope();
-  await requireBankAccount(db, property, input.accountId);
+  const account = await db.from("financial_accounts").select("id,kind").eq("property_id", property).eq("id", input.accountId).maybeSingle();
+  if (account.error) throw bankReadError(account.error);
+  if (!account.data) throw new Error("BANK_ACCOUNT_UNAVAILABLE");
+  const accountKind: FinancialAccountKind = account.data.kind ?? "bank";
   if (input.reference && !Number.isFinite(Date.parse(`${input.reference.postedOn}T12:00:00Z`))) throw new Error("BANK_DATE_INVALID");
   const [receipts, matched] = await Promise.all([
     readAllRows<CandidateRow>((from, to) => db.from("financial_receipts")
@@ -443,7 +451,7 @@ export async function listReceiptCandidates(input: {
   let pool = receipts.map(row => ({ row, id: row.id, amountCents: Number(row.amount_cents), date: row.effective_date }));
   const months = [...new Set(receipts.map(row => String(row.effective_date).slice(0, 7)))].sort().reverse();
   if (input.month) pool = pool.filter(item => item.date.slice(0, 7) === input.month);
-  const stateOf = (item: (typeof pool)[number]) => receiptBankState({ method: item.row.method, description: item.row.description, matched: matched.has(item.id), accountKind: "bank" });
+  const stateOf = (item: (typeof pool)[number]) => receiptBankState({ method: item.row.method, description: item.row.description, matched: matched.has(item.id), accountKind });
   const totalOf = (items: typeof pool): BankSummaryLine => ({ count: items.length, cents: items.reduce((sum, item) => sum + item.amountCents, 0) });
   const totalsOf = (items: typeof pool): ReceiptTotals => ({ open: totalOf(items.filter(item => stateOf(item) === "without")),
     matched: totalOf(items.filter(item => stateOf(item) !== "without")), all: totalOf(items), cash: totalOf(items.filter(item => stateOf(item) === "cash")) });

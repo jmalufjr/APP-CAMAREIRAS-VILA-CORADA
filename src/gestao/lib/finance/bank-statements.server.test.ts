@@ -23,7 +23,7 @@ vi.mock("@supabase/supabase-js", () => ({ createClient: () => ({
   },
 }) }));
 
-import { bankEntrySearchFilter, bankSummary, categorizeBankEntries, changeBankMatch, listBankCategories, listBankEntries, listReceiptCandidates, listRefundCandidates, matchBankGroup } from "./bank-statements.server";
+import { bankEntrySearchFilter, bankSummary, categorizeBankEntries, changeBankMatch, listBankCategories, listBankEntries, listReceiptCandidates, listReconciliationAccounts, listRefundCandidates, matchBankGroup } from "./bank-statements.server";
 
 const ACCOUNT = "b5c0e241-9e16-41dc-9a4a-728178a243c0";
 const queue = (table: string, ...results: { data?: unknown; error?: unknown; count?: number }[]) => { mock.results[table] = [...(mock.results[table] ?? []), ...results]; };
@@ -188,6 +188,18 @@ describe("listReceiptCandidates", () => {
     queue("properties", { data: { id: "property" } }); queue("financial_accounts", { data: { id: ACCOUNT } });
     queue("financial_receipts", receipts); queue("bank_statement_matches", { data: [{ receipt_id: "r3" }] });
     expect(await listReceiptCandidates({ accountId: ACCOUNT, page: 7 })).toMatchObject({ page: 1, count: 1, candidates: [{ id: "r1" }] });
+  });
+  it("conta sem extrato: Érika e outros já conferidas; cartão continua pendente", async () => {
+    const receipts = { data: [{ id: "r1", receipt_code: "REC-1", effective_date: "2026-08-01", amount_cents: 70000, description: null, status: "allocated", method: "pix" }] };
+    mock.results = {};
+    for (const kind of ["other", "card"]) { queue("properties", { data: { id: "property" } }); queue("financial_accounts", { data: { id: ACCOUNT, kind } }); queue("financial_receipts", receipts); }
+    expect((await listReceiptCandidates({ accountId: ACCOUNT, page: 1, scope: "all" })).candidates[0].bankState).toBe("cash");
+    expect((await listReceiptCandidates({ accountId: ACCOUNT, page: 1, scope: "open" })).candidates[0].bankState).toBe("without");
+  });
+  it("lista todas as contas, com as de banco na frente", async () => {
+    mock.results = {}; queue("properties", { data: { id: "property" } });
+    queue("financial_accounts", { data: [{ id: "c", name: "Cartão", bank_name: null, active: true, kind: "card" }, { id: "p", name: "Principal", bank_name: "Banco", active: true, kind: "bank" }] });
+    expect((await listReconciliationAccounts()).map(account => [account.id, account.kind])).toEqual([["p", "bank"], ["c", "card"]]);
   });
   it("busca por hóspede ou reserva lê tudo em páginas, com ordem estável e sem teto fixo", async () => {
     queue("financial_receipts", { data: [

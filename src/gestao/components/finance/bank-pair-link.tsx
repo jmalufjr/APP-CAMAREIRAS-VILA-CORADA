@@ -73,19 +73,20 @@ export function PairSearch({ finder, targetCents, busy, onChoose }: { finder: Pa
   </div>;
 }
 
-/** Topo da página: quanto falta de cada lado e o quanto do extrato já está resolvido. */
-export function Overview({ bank, system, percent }: { bank: { count: number; cents: number } | null; system: { count: number; cents: number } | null; percent: number | null }) {
-  const side = (label: string, line: { count: number; cents: number } | null) => <div><small>{label}</small><b>{line?.count ?? "…"}</b><span>{line ? money(line.cents) : "\u00a0"}</span></div>;
+type OverviewLine = { count: number; cents: number } | null;
+/** Topo da página: quanto falta de cada lado e o quanto do extrato já está resolvido. Conta sem extrato só tem o lado do sistema. */
+export function Overview({ bank, system, percent, statement = true }: { bank: OverviewLine; system: OverviewLine; percent: number | null; statement?: boolean }) {
+  const side = (label: string, line: OverviewLine) => <div><small>{label}</small><b>{line?.count ?? "…"}</b><span>{line ? money(line.cents) : "\u00a0"}</span></div>;
   return <div className={styles.overview} role="group" aria-label="Entradas a conciliar">
-    {side("Faltam no banco", bank)}
-    <div className={styles.ring} role="img" aria-label={percent === null ? "Sem movimentos" : `${percent}% das entradas do banco resolvidas`}>
-      <svg viewBox="0 0 80 80" aria-hidden="true"><circle cx="40" cy="40" r="34"/><circle cx="40" cy="40" r="34" pathLength={100} strokeDasharray={`${percent ?? 0} 100`} data-value={percent ? true : undefined}/></svg>
-      <strong aria-hidden="true">{percent ?? "–"}<i>%</i></strong></div>
+    {statement ? side("Faltam no banco", bank) : null}
     {side("Faltam no sistema", system)}
+    {statement ? <div role="img" aria-label={percent === null ? "Sem movimentos" : `${percent}% das entradas do banco resolvidas`}>
+      <small aria-hidden="true">Extrato resolvido</small><b aria-hidden="true">{percent ?? "–"}%</b>
+      <i aria-hidden="true"><i style={{ inlineSize: `${percent ?? 0}%` }}/></i></div> : null}
   </div>;
 }
 
-const RADIUS = 9;
+const RADIUS = 3;
 /** Sai de uma linha, desce (ou sobe) pelo vão entre as colunas e entra na outra, com os cantos arredondados. */
 export function cablePath(x1: number, y1: number, x2: number, y2: number): string {
   const middle = (x1 + x2) / 2, down = y2 >= y1 ? 1 : -1;
@@ -135,6 +136,6 @@ export function PairCable({ state }: { state: "linked" | "warn" }) {
   });
   return <svg ref={svg} className={styles.cable} data-state={state} aria-hidden="true">
     <path ref={path} pathLength={1}/>
-    <g ref={knot}><g className={styles.cableKnot}><circle r="11"/>{state === "linked" ? <path d="m-4.5.5 3 3 6-6.5"/> : <path d="M0-5v5.5M0 4.6v.1"/>}</g></g>
+    <g ref={knot}><g className={styles.cableKnot}><rect x="-10" y="-10" width="20" height="20" rx="3"/>{state === "linked" ? <path d="m-4.5.5 3 3 6-6.5"/> : <path d="M0-5v5.5M0 4.6v.1"/>}</g></g>
   </svg>;
 }

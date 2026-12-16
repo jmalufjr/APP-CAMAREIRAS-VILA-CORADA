@@ -58,14 +58,14 @@ export function BankStatementBoard({ accounts, readOnly = false, initial, headin
   heading?: ReactNode;
 }) {
   const [accountId, setAccountId] = useState((initial?.accountId && accounts.some(account => account.id === initial.accountId) ? initial.accountId : null)
-    ?? accounts.find(account => account.active)?.id ?? accounts[0]?.id ?? "");
+    ?? accounts.find(account => account.active && account.kind === "bank")?.id ?? accounts.find(account => account.active)?.id ?? accounts[0]?.id ?? "");
   const [month, setMonth] = useState(initial?.month ?? "");
   const [direction, setDirection] = useState<BankDirection>(initial?.direction ?? "credit");
   const [situation, setSituation] = useState<BankSituationFilter>(initial?.situation ?? "open");
   const [category, setCategory] = useState("");
   const [search, setSearch] = useState(initial?.search ?? "");
   const [receiptSearch, setReceiptSearch] = useState(initial?.systemSearch ?? "");
-  const [receiptScope, setReceiptScope] = useState<ReceiptScope>("open");
+  const [receiptScope, setReceiptScope] = useState<ReceiptScope>(() => accounts.find(account => account.id === accountId)?.kind === "bank" ? "open" : "all");
   const [receiptMonth, setReceiptMonth] = useState("");
   const [systemTotals, setSystemTotals] = useState<Pick<CandidateListing, "totals" | "overall" | "months"> | null>(null);
   const [entries, setEntries] = useState<BankEntry[]>([]);
@@ -90,15 +90,17 @@ export function BankStatementBoard({ accounts, readOnly = false, initial, headin
   const debouncedReceiptSearch = useDebounced(receiptSearch);
   const debouncedPairQuery = useDebounced(pairQuery).trim();
   const activeAccount = accounts.find(account => account.id === accountId);
-  const credit = direction === "credit";
+  // Conta sem extrato (cartão, caixa, Conta da Érika, outros): só existe o lado do sistema, e não há o que ligar.
+  const statement = activeAccount?.kind === "bank";
+  const credit = !statement || direction === "credit";
   // Quando a marcação começou no sistema, a lista dele fica parada: reordenar tiraria do lugar o que acabou de ser marcado.
   const fromSystem = link?.side === "system";
   const reference = useMemo(() => credit && !fromSystem ? referenceFor(entries) : null, [credit, fromSystem, entries]);
   const referenceAmount = reference?.amountCents ?? null, referenceDate = reference?.postedOn ?? null;
 
-  const summary = useRemoteJson<BankSummary>(accountId
+  const summary = useRemoteJson<BankSummary>(accountId && statement
     ? gestaoPath(`${EXTRATOS}?${new URLSearchParams({ view: "summary", accountId, ...(month ? { month } : {}) })}`) : null, revision);
-  const listingUrl = accountId ? gestaoPath(`${EXTRATOS}?${entriesQuery({ accountId, page: 1, month, direction, situation, category, search: debouncedSearch })}`) : null;
+  const listingUrl = accountId && statement ? gestaoPath(`${EXTRATOS}?${entriesQuery({ accountId, page: 1, month, direction, situation, category, search: debouncedSearch })}`) : null;
   const listing = useRemotePages<Listing>(listingUrl, revision);
   const candidatesUrl = accountId && credit
     ? gestaoPath(`${EXTRATOS}?${candidatesQuery({ accountId, page: 1, search: debouncedReceiptSearch, scope: receiptScope, month: receiptMonth,
@@ -166,7 +168,10 @@ export function BankStatementBoard({ accounts, readOnly = false, initial, headin
   function clearSelection() { setEntries([]); setReceipts([]); setRefunds([]); setLink(null); setPairQuery(""); }
   function chooseAccount(id: string) {
     setAccountId(id); setMonth(""); setCategory(""); setSearch(""); setReceiptSearch("");
-    setReceiptScope("open"); setReceiptMonth(""); setSystemTotals(null);
+    const bank = accounts.find(account => account.id === id)?.kind === "bank";
+    if (!bank) pickView("credit", "open");
+    // Sem extrato, o que interessa é ver o que foi lançado na conta, e não só o que falta.
+    setReceiptScope(bank ? "open" : "all"); setReceiptMonth(""); setSystemTotals(null);
     clearSelection(); setNotice(""); setError(""); setPane("bank");
   }
   function pickView(nextDirection: BankDirection, nextSituation: BankSituationFilter) {
@@ -326,11 +331,12 @@ export function BankStatementBoard({ accounts, readOnly = false, initial, headin
 
   return <div className={styles.board}>
     {heading ? <div className={styles.hero}><div>{heading}</div>
-      <Overview bank={summary.data?.credits.open ?? null} system={systemTotals?.overall.open ?? null} percent={summary.data ? creditProgress(summary.data.credits).percentByCount : null}/></div> : null}
+      <Overview bank={summary.data?.credits.open ?? null} system={systemTotals?.overall.open ?? null} statement={statement} percent={summary.data ? creditProgress(summary.data.credits).percentByCount : null}/></div> : null}
     <div className={styles.setup}>
     <div className={styles.toolbar}>
       <label>Conta<select value={accountId} disabled={busy} onChange={event => chooseAccount(event.target.value)}>
-        {accounts.map(account => <option key={account.id} value={account.id}>{account.bankName ? `${account.bankName} · ` : ""}{account.name}{account.active ? "" : " (inativa)"}</option>)}
+        {([["Com extrato do banco", true], ["Sem extrato", false]] as const).map(([label, bank]) => { const group = accounts.filter(account => (account.kind === "bank") === bank);
+          return group.length ? <optgroup key={label} label={label}>{group.map(account => <option key={account.id} value={account.id}>{account.name}{account.bankName ? ` · ${account.bankName}` : ""}{account.active ? "" : " (inativa)"}</option>)}</optgroup> : null; })}
       </select></label>
       <span className={styles.toolbarLinks}>
         {readOnly ? <span className={styles.readOnly}>Somente leitura</span> : null}
@@ -338,28 +344,33 @@ export function BankStatementBoard({ accounts, readOnly = false, initial, headin
       </span>
     </div>
 
-    <div ref={importPanel}>
+    {statement ? <div ref={importPanel}>
       <BankStatementImport key={accountId} accountId={accountId} accountActive={activeAccount?.active === true} readOnly={readOnly} revision={revision}
         open={importOpen} onOpenChange={setImportOpen}
         onImported={message => { setImportOpen(false); setError(""); setNotice(message); setRevision(value => value + 1); }}/>
-    </div>
+    </div> : <p className={styles.accountNote} role="status">{activeAccount?.kind === "card"
+      ? "Esta conta não tem extrato do banco. As entradas no cartão ficam pendentes até haver os dados da maquininha."
+      : "Esta conta não tem extrato do banco. O que foi lançado nela já conta como conferido."}</p>}
     </div>
 
-    <div className={styles.viewBar}>
+    {statement ? <>
       <div className={styles.directionTabs} role="group" aria-label="Sentido do movimento">
-        {BANK_DIRECTIONS.map(value => <button key={value} type="button" aria-pressed={direction === value} onClick={() => pickView(value, "open")}>{BANK_DIRECTION_LABELS[value]}</button>)}
+        {BANK_DIRECTIONS.map(value => { const open = value === "credit" ? summary.data?.credits.open : summary.data?.debits.open;
+          return <button key={value} type="button" data-direction={value} aria-pressed={direction === value} onClick={() => pickView(value, "open")}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true"><path d={value === "credit" ? "M18 6 7 17M7 8v9h9" : "M6 18 17 7M8 7h9v9"}/></svg>
+            <span><b>{BANK_DIRECTION_LABELS[value]}</b><small>{open ? <><i>{plural(open.count, "pendente", "pendentes")}</i><i>{money(Math.abs(open.cents))}</i></> : "\u00a0"}</small></span></button>; })}
       </div>
       <p className={styles.helper}>{credit ? "Marque uma entrada de qualquer lado: a do outro lado, com o mesmo valor, vem sozinha. Confira e toque em Conciliar."
         : "As saídas vêm só do extrato do banco: marque e dê uma categoria."}</p>
-    </div>
+    </> : null}
 
-    {credit ? <div className={styles.paneSwitch} role="group" aria-label="Lado em exibição">
+    {statement && credit ? <div className={styles.paneSwitch} role="group" aria-label="Lado em exibição">
       <button type="button" aria-pressed={pane === "bank"} onClick={() => setPane("bank")}>No banco{entries.length ? <i>{entries.length}</i> : null}</button>
       <button type="button" aria-pressed={pane === "system"} onClick={() => setPane("system")}>No sistema{receipts.length ? <i>{receipts.length}</i> : null}</button>
     </div> : null}
 
-    <div className={styles.workbench} data-columns={credit ? 2 : 1} data-pane={pane}>
-      <section ref={bankPane} tabIndex={-1} className={styles.pane} data-side="bank" aria-labelledby="bank-pane-title" aria-busy={listing.loading}>
+    <div className={styles.workbench} data-columns={statement && credit ? 2 : 1} data-pane={pane}>
+      {statement ? <section ref={bankPane} tabIndex={-1} className={styles.pane} data-side="bank" aria-labelledby="bank-pane-title" aria-busy={listing.loading}>
         <header className={styles.paneHeader}>
           <span className={styles.paneIcon} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M4 9.5 12 4l8 5.5M5 20h14M6.5 10v7M10.5 10v7M13.5 10v7M17.5 10v7"/></svg></span>
           <div><h2 id="bank-pane-title">No banco</h2>
@@ -401,7 +412,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial, headin
               onReclassify={() => { setDialogError(""); setDialog({ kind: "classify", entries: [entry] }); }} onUnclassify={() => unclassify(entry)}/>)}
           </ul> : null}
         </ScrollList>
-      </section>
+      </section> : null}
 
       {credit ? <section ref={systemPane} tabIndex={-1} className={styles.pane} data-side="system" aria-labelledby="system-pane-title" aria-busy={candidates.loading}>
         <header className={styles.paneHeader}>
@@ -423,7 +434,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial, headin
               {systemMonths.map(value => <option key={value} value={value}>{monthName(value)}</option>)}
             </select></label>
           </div>
-          {reference || systemTotals?.totals.cash.count ? <p className={styles.resultLine}>{reference ? <span>Da mais parecida com {money(reference.amountCents)} para a menos parecida.</span>
+          {reference || (statement && systemTotals?.totals.cash.count) ? <p className={styles.resultLine}>{reference ? <span>Da mais parecida com {money(reference.amountCents)} para a menos parecida.</span>
             : <span>Em Conciliadas {systemTotals!.totals.cash.count === 1 ? "está" : "estão"} também {plural(systemTotals!.totals.cash.count, "recebida", "recebidas")} em dinheiro ({money(systemTotals!.totals.cash.cents)}), sem passar pelo banco.</span>}</p> : null}
         </div>
         {systemRule ? <p className={styles.rule} id="system-rule" role="status">{systemRule}</p> : null}
@@ -435,7 +446,7 @@ export function BankStatementBoard({ accounts, readOnly = false, initial, headin
             onRetry={() => setRevision(value => value + 1)}/>
           {candidateRows.length && !candidates.failed ? <ul className={styles.rows} data-refreshing={candidates.loading}>
             {candidateRows.map(candidate => <ReceiptRow key={candidate.id} candidate={candidate} pick={pickReceipt(candidate)} flow={flowOf("system")}
-              readOnly={readOnly} busy={busy} describedBy={systemRule ? "system-rule" : undefined} onToggle={() => toggleReceipt(candidate)}/>)}
+              readOnly={readOnly || !statement} busy={busy} describedBy={systemRule ? "system-rule" : undefined} onToggle={() => toggleReceipt(candidate)}/>)}
           </ul> : null}
         </ScrollList>
       </section> : null}
