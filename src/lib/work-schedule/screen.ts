@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { todayKey, tomorrowKey } from "@/lib/date";
 import { displayPeriods, regenerateWorkSchedule, type WeekRow } from "@/lib/work-schedule/generate";
 import { loadScheduleBase, loadScheduleWeeks } from "@/lib/work-schedule/view";
+import { autoPublishNewWeeks, loadPublication } from "@/lib/work-schedule/publication";
 
 export async function loadDisplayedSchedule() {
   const supabase = await createClient();
@@ -24,4 +25,21 @@ export async function loadDisplayedSchedule() {
     ({ shown, weeks } = await load());
   }
   return { ...base, weeks, today };
+}
+
+// Tela da camareira: a escala publicada (só muda quando o admin/gerente aperta "Atualizar escala para as camareiras";
+// a semana nova entra sozinha se não houver outra mudança pendente).
+export async function loadPublishedSchedule() {
+  const supabase = await createClient();
+  const today = todayKey();
+  const { data: weekRows } = await supabase.from("work_weeks").select("id, start_date, end_date, regime").order("start_date");
+  const shown = displayPeriods((weekRows ?? []) as WeekRow[], tomorrowKey());
+  let pub = await loadPublication(supabase);
+  if (!pub || shown.some((p) => !pub!.weeks.some((w) => w.start === p.start))) {
+    await loadDisplayedSchedule(); // calcula a semana que faltar
+    await autoPublishNewWeeks();
+    pub = await loadPublication(supabase);
+  }
+  const starts = new Set(shown.map((p) => p.start));
+  return { services: pub?.services ?? [], weeks: (pub?.weeks ?? []).filter((w) => starts.has(w.start)), today };
 }

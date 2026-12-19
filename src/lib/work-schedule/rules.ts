@@ -23,6 +23,73 @@ export type StaffRule = {
 
 export type Period = { start: string; end: string };
 
+// ------------------------------------------------------------------ posições (desde 19/12/2026)
+// Cada camareira ocupa uma posição ligada ao dia da folga fixa (0 = segunda ... 5 = sábado). A 2ª camareira de um dia
+// (só a partir da 7ª camareira) tem as mesmas folgas e o mesmo grupo de domingo da 1ª.
+export const SLOT_DAYS = [0, 1, 2, 3, 4, 5] as const;
+export const SLOT_OTHER_OFF = [2, 2, 3, 1, 3, 1]; // 2ª folga na semana em que trabalha no domingo
+export const SLOT_SUNDAY_GROUP: SundayGroup[] = ["B", "A", "A", "B", "B", "A"];
+const SLOT_DAY_LABEL = ["da segunda", "da terça", "da quarta", "da quinta", "da sexta", "do sábado"];
+
+export function slotLabel(day: number, rank: number): string {
+  return `${rank === 2 ? "Segunda camareira" : "Camareira"} ${SLOT_DAY_LABEL[day] ?? "?"}`;
+}
+export function slotValue(day: number, rank: number): string {
+  return `${day}-${rank}`;
+}
+export function parseSlot(value: string | null | undefined): { day: number; rank: number } | null {
+  const m = /^([0-5])-([12])$/.exec(value ?? "");
+  return m ? { day: Number(m[1]), rank: Number(m[2]) } : null;
+}
+export function slotRule(day: number) {
+  return { offKept: day, offOther: SLOT_OTHER_OFF[day], sundayGroup: SLOT_SUNDAY_GROUP[day] };
+}
+
+// Posições que uma camareira pode escolher. `occupied` = posições ocupadas por OUTRAS camareiras (sem data de saída).
+// 1ª do dia: se estiver livre. 2ª do dia: só com as 6 primeiras ocupadas e a 2ª daquele dia livre.
+export function availableSlots(occupied: { day: number; rank: number }[], own?: { day: number; rank: number } | null) {
+  const has = (d: number, r: number) => occupied.some((o) => o.day === d && o.rank === r);
+  const allFirsts = SLOT_DAYS.every((d) => has(d, 1));
+  const out: { day: number; rank: number }[] = [];
+  for (const d of SLOT_DAYS) {
+    if (!has(d, 1)) out.push({ day: d, rank: 1 });
+    else if (allFirsts && !has(d, 2)) out.push({ day: d, rank: 2 });
+  }
+  if (own && !out.some((o) => o.day === own.day && o.rank === own.rank)) out.push(own);
+  return out.sort((a, b) => a.day - b.day || a.rank - b.rank);
+}
+
+// Edição manual de um dia: confere a lei (5x2 com pelo menos 2 folgas na semana completa, domingo de folga ao menos
+// de 15 em 15 dias e no máximo 6 dias seguidos de trabalho). `days` = os dias já conhecidos daquela camareira, com a
+// mudança aplicada. Devolve a mensagem do problema ou null.
+export function legalEditProblem(input: {
+  days: Map<string, DayKind>;
+  date: string;
+  fullWeekDates: string[] | null; // os 7 dias da semana 5x2 do dia editado (null: semana incompleta ou regra antiga)
+}): string | null {
+  const { days, date } = input;
+  if (input.fullWeekDates && input.fullWeekDates.every((d) => days.has(d))) {
+    const offs = input.fullWeekDates.filter((d) => days.get(d) !== "trabalho").length;
+    if (offs < 2) return "Na jornada 5x2 a camareira precisa de 2 folgas na semana. Dê a folga em outro dia antes de tirar esta.";
+  }
+  let run = 1;
+  for (let d = addDays(date, -1); days.get(d) === "trabalho"; d = addDays(d, -1)) run++;
+  for (let d = addDays(date, 1); days.get(d) === "trabalho"; d = addDays(d, 1)) run++;
+  if (days.get(date) === "trabalho" && run > MAX_CONSECUTIVE_WORK_DAYS) {
+    return `Com essa mudança ela trabalharia ${run} dias seguidos; o máximo é ${MAX_CONSECUTIVE_WORK_DAYS}.`;
+  }
+  // Domingos: nunca dois domingos seguidos trabalhando (folga no domingo ao menos a cada 15 dias).
+  const sundays = [...days.keys()].filter((d) => weekdayIndex(d) === 6).sort();
+  for (let i = 1; i < sundays.length; i++) {
+    const a = sundays[i - 1];
+    const b = sundays[i];
+    if (dayDiff(b, a) === 7 && days.get(a) === "trabalho" && days.get(b) === "trabalho" && (a === date || b === date)) {
+      return "Ela ficaria dois domingos seguidos trabalhando; a lei pede folga no domingo ao menos a cada 15 dias.";
+    }
+  }
+  return null;
+}
+
 export const WEEKDAY_NAMES = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"];
 export const WEEKDAY_SHORT = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
 

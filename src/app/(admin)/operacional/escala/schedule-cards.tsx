@@ -9,17 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import {
-  moveServiceType,
-  removeScheduleStaff,
-  removeServiceType,
-  saveScheduleStaff,
-  saveServiceType,
-} from "@/lib/actions/work-schedule";
-import type { ScheduleService, ScheduleStaff } from "@/lib/work-schedule/view";
-
-const DAYS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"];
+import { moveServiceType, removeServiceType, saveServiceType } from "@/lib/actions/work-schedule";
+import type { ScheduleService } from "@/lib/work-schedule/view";
 
 function addMinutes(time: string, minutes: number) {
   const [h, m] = time.split(":").map(Number);
@@ -56,122 +47,6 @@ function useAction() {
       }
     });
   return { isPending, run };
-}
-
-function DaySelect({ value, onChange, label }: { value: number; onChange: (v: number) => void; label: string }) {
-  return (
-    <div className="space-y-1">
-      <Label className="text-xs text-muted-foreground">{label}</Label>
-      <Select value={String(value)} onValueChange={(v) => onChange(Number(v ?? value))}>
-        <SelectTrigger className="w-44" aria-label={label}>
-          <SelectValue>{(v: string) => DAYS[Number(v)] ?? v}</SelectValue>
-        </SelectTrigger>
-        <SelectContent>
-          {DAYS.map((d, i) => (
-            <SelectItem key={d} value={String(i)}>
-              {d}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
-  );
-}
-
-type StaffDraft = { id?: string; name: string; offKept: number; offOther: number };
-
-export function StaffCard({ staff, groupLabels }: { staff: ScheduleStaff[]; groupLabels: Record<string, string> }) {
-  const { isPending, run } = useAction();
-  const [draft, setDraft] = useState<StaffDraft | null>(null);
-
-  const describe = (s: ScheduleStaff) => {
-    if (s.offKept === 6 || s.offOther === 6) return `${DAYS[s.offKept]} e ${DAYS[s.offOther]} (folga fixa no domingo: fora do revezamento)`;
-    return `${DAYS[s.offKept]} e ${DAYS[s.offOther]}; na semana do domingo de folga: domingo e ${DAYS[s.offKept]}`;
-  };
-
-  return (
-    <Card>
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <CardTitle className="font-heading text-lg">Camareiras e folgas fixas (5x2)</CardTitle>
-        <Button size="sm" className="gap-1.5" onClick={() => setDraft({ name: "", offKept: 0, offOther: 1 })}>
-          <Plus size={14} /> Adicionar camareira
-        </Button>
-      </CardHeader>
-      <CardContent className="space-y-2">
-        <p className="text-xs text-muted-foreground">
-          Cada camareira folga 2 dias por semana. Na semana em que o grupo dela folga no domingo (folga quinzenal), o domingo
-          substitui a segunda folga e ela folga no domingo e no primeiro dia. Quem tem o domingo como folga fixa fica fora do
-          revezamento.
-        </p>
-        {staff.length === 0 && <p className="text-sm text-muted-foreground">Nenhuma camareira na escala.</p>}
-        {staff.map((s) => (
-          <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
-            <div className="min-w-0 text-sm">
-              <p className="font-medium">{s.name}</p>
-              <p className="text-muted-foreground">Folgas: {describe(s)}</p>
-              <p className="text-xs text-muted-foreground">Domingo: {groupLabels[s.id]}</p>
-            </div>
-            <div className="flex gap-1">
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={`Editar ${s.name}`}
-                onClick={() => setDraft({ id: s.id, name: s.name, offKept: s.offKept, offOther: s.offOther })}
-              >
-                <Pencil size={16} />
-              </Button>
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={`Excluir ${s.name}`}
-                disabled={isPending}
-                onClick={() => {
-                  if (!confirm(`Tirar ${s.name} da escala a partir de amanhã? Ela continua no histórico.`)) return;
-                  run(() => removeScheduleStaff(s.id), `${s.name} saiu da escala.`);
-                }}
-              >
-                <Trash2 size={16} />
-              </Button>
-            </div>
-          </div>
-        ))}
-      </CardContent>
-
-      <Dialog open={!!draft} onOpenChange={(o) => !o && setDraft(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{draft?.id ? "Editar camareira" : "Adicionar camareira"}</DialogTitle>
-          </DialogHeader>
-          {draft && (
-            <div className="space-y-3">
-              <div className="space-y-1">
-                <Label htmlFor="staff-name">Nome</Label>
-                <Input id="staff-name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
-              </div>
-              <div className="flex flex-wrap gap-3">
-                <DaySelect label="1ª folga (fica também na semana do domingo)" value={draft.offKept} onChange={(v) => setDraft({ ...draft, offKept: v })} />
-                <DaySelect label="2ª folga (vira domingo na semana do domingo)" value={draft.offOther} onChange={(v) => setDraft({ ...draft, offOther: v })} />
-              </div>
-              {!draft.id && (
-                <p className="text-xs text-muted-foreground">
-                  Camareira nova entra no domingo com menos camareiras folgando; se os dois estiverem iguais, começa a folgar no
-                  segundo domingo seguinte.
-                </p>
-              )}
-            </div>
-          )}
-          <DialogFooter>
-            <Button
-              disabled={isPending || !draft?.name.trim() || draft?.offKept === draft?.offOther}
-              onClick={() => draft && run(() => saveScheduleStaff(draft), "Camareira salva.", () => setDraft(null))}
-            >
-              Salvar
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </Card>
-  );
 }
 
 type ServiceDraft = { id?: string; name: string; description: string; arrival: string };

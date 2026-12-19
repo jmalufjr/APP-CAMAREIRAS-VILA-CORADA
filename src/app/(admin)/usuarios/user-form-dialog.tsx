@@ -22,10 +22,27 @@ import {
 } from "@/components/ui/dialog";
 import { Plus, Pencil } from "lucide-react";
 
-export function UserFormDialog({ user }: { user?: Profile }) {
+export type SlotOption = { value: string; label: string };
+
+const EXCLUDED_NAME = "admin-camareira"; // conta de teste: nunca entra na escala
+
+export function UserFormDialog({
+  user,
+  slotOptions,
+  currentSlot = null,
+}: {
+  user?: Profile;
+  slotOptions?: SlotOption[]; // posições disponíveis na escala (só camareiras)
+  currentSlot?: string | null;
+}) {
   const [open, setOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
   const [role, setRole] = useState<UserRole>(user?.role ?? "camareira");
+  const [name, setName] = useState(user?.name ?? "");
+  const [active, setActive] = useState(user?.active ?? true);
+  const [slot, setSlot] = useState<string>(currentSlot ?? "");
+  const showSlot = role === "camareira" && active && name.trim().toLowerCase() !== EXCLUDED_NAME && !!slotOptions;
+  const labelOf = (v: string) => slotOptions?.find((o) => o.value === v)?.label ?? "Escolha a posição";
   const router = useRouter();
   const isEdit = !!user;
 
@@ -57,6 +74,13 @@ export function UserFormDialog({ user }: { user?: Profile }) {
         <form
           action={(formData) => {
             formData.set("role", role);
+            if (showSlot) {
+              if (!slot) {
+                toast.error("Escolha a posição da camareira na escala.");
+                return;
+              }
+              formData.set("slot", slot);
+            }
             startTransition(async () => {
               const result = isEdit
                 ? await updateUser(user.id, formData)
@@ -93,7 +117,7 @@ export function UserFormDialog({ user }: { user?: Profile }) {
           )}
           <div className="space-y-2">
             <Label htmlFor="name">Nome</Label>
-            <Input id="name" name="name" defaultValue={user?.name} required />
+            <Input id="name" name="name" value={name} onChange={(e) => setName(e.target.value)} required />
           </div>
           <div className="space-y-2">
             <Label htmlFor="phone">Telefone</Label>
@@ -111,8 +135,34 @@ export function UserFormDialog({ user }: { user?: Profile }) {
           )}
           {isEdit && (
             <div className="flex items-center gap-2">
-              <Switch id="active" name="active" defaultChecked={user?.active ?? true} />
+              <Switch id="active" name="active" checked={active} onCheckedChange={(v) => setActive(!!v)} />
               <Label htmlFor="active">Ativo</Label>
+            </div>
+          )}
+          {showSlot && (
+            <div className="space-y-2">
+              <Label>Posição na escala de trabalho</Label>
+              {slotOptions!.length === 0 ? (
+                <p className="text-sm text-muted-foreground">Nenhuma posição disponível.</p>
+              ) : (
+                <Select value={slot} onValueChange={(v) => setSlot(String(v ?? ""))}>
+                  <SelectTrigger>
+                    <SelectValue>{(v: string) => (v ? labelOf(v) : "Escolha a posição")}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {slotOptions!.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {o.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              <p className="text-xs text-muted-foreground">
+                A folga fixa é a do nome da posição. Camareira nova entra na escala hoje; a troca de posição de quem já está na
+                escala vale a partir da próxima segunda-feira. A mudança só aparece para as camareiras depois de &quot;Atualizar
+                escala para as camareiras&quot;, na tela Escala de Trabalho.
+              </p>
             </div>
           )}
           <DialogFooter>

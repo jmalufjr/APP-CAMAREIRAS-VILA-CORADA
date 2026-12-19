@@ -2,10 +2,12 @@
 
 import { revalidatePath } from "next/cache";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { createClient } from "@/lib/supabase/server";
 import { requireRole } from "@/lib/actions/authz";
-import { todayKey, yesterdayKey } from "@/lib/date";
+import { todayKey } from "@/lib/date";
 import { regenerateWorkSchedule } from "@/lib/work-schedule/generate";
-import { departureFor, groupForNewStaff, type DayKind } from "@/lib/work-schedule/rules";
+import { addDays, datesBetween, departureFor, legalEditProblem, periodOf, type DayKind } from "@/lib/work-schedule/rules";
+import { publishSchedule } from "@/lib/work-schedule/publication";
 
 const EDITORS = ["admin", "gerente_operacional"] as const;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -22,62 +24,6 @@ async function afterChange() {
   const r = await regenerateWorkSchedule();
   refresh();
   return r.error ? { error: `Salvo, mas a escala não foi recalculada: ${r.error}` } : { success: true as const };
-}
-
-const validDay = (n: number) => Number.isInteger(n) && n >= 0 && n <= 6;
-
-// ------------------------------------------------------------------ camareiras
-export async function saveScheduleStaff(input: { id?: string; name: string; offKept: number; offOther: number }) {
-  const denied = await requireRole([...EDITORS]);
-  if (denied) return denied;
-  const name = input.name.trim().slice(0, 60);
-  if (!name) return { error: "Informe o nome." };
-  if (!validDay(input.offKept) || !validDay(input.offOther) || input.offKept === input.offOther) {
-    return { error: "Escolha dois dias de folga diferentes." };
-  }
-  const admin = createAdminClient();
-  const sundayFixed = input.offKept === 6 || input.offOther === 6;
-  const { data: others } = await admin.from("work_staff").select("id, sunday_group, end_date").or(`end_date.is.null,end_date.gte.${todayKey()}`);
-  const groups = (others ?? []).filter((o) => o.id !== input.id).map((o) => (o.sunday_group as "A" | "B" | null) ?? null);
-
-  if (input.id) {
-    if (!UUID.test(input.id)) return { error: "Camareira inválida." };
-    const { data: current } = await admin.from("work_staff").select("sunday_group").eq("id", input.id).maybeSingle();
-    if (!current) return { error: "Camareira não encontrada." };
-    let group = (current.sunday_group as "A" | "B" | null) ?? null;
-    if (sundayFixed) group = null;
-    else if (!group) group = groupForNewStaff(groups, todayKey());
-    const { error } = await admin
-      .from("work_staff")
-      .update({ name, off_kept: input.offKept, off_other: input.offOther, sunday_group: group })
-      .eq("id", input.id);
-    if (error) return { error: error.message };
-  } else {
-    const { data: last } = await admin.from("work_staff").select("position").order("position", { ascending: false }).limit(1);
-    const { error } = await admin.from("work_staff").insert({
-      name,
-      off_kept: input.offKept,
-      off_other: input.offOther,
-      sunday_group: sundayFixed ? null : groupForNewStaff(groups, todayKey()),
-      start_date: todayKey(),
-      position: ((last?.[0]?.position as number | undefined) ?? 0) + 1,
-    });
-    if (error) return { error: error.message };
-  }
-  return afterChange();
-}
-
-// Tirar da escala: a camareira continua no histórico; sai da escala a partir de amanhã.
-export async function removeScheduleStaff(id: string) {
-  const denied = await requireRole([...EDITORS]);
-  if (denied) return denied;
-  if (!UUID.test(id)) return { error: "Camareira inválida." };
-  const admin = createAdminClient();
-  const { error } = await admin.from("work_staff").update({ end_date: todayKey() }).eq("id", id);
-  if (error) return { error: error.message };
-  // Se ela nunca chegou a trabalhar (cadastrada hoje), some de vez.
-  await admin.from("work_staff").update({ end_date: yesterdayKey() }).eq("id", id).gt("start_date", yesterdayKey());
-  return afterChange();
 }
 
 // ------------------------------------------------------------------ tipos de serviço
@@ -199,6 +145,21 @@ export async function setScheduleDay(input: { date: string; staffId: string; kin
       departure = departureFor(arrival, input.date);
     }
   }
+  // A edição à mão pode quebrar as regras da escala, mas não a lei: 5x2, domingo quinzenal e no máximo 6 dias seguidos.
+  if (regime === "5x2") {
+    const { data: around } = await admin
+      .from("work_days")
+      .select("date, kind")
+      .eq("staff_id", input.staffId)
+      .gte("date", addDays(input.date, -21))
+      .lte("date", addDays(input.date, 21));
+    const days = new Map((around ?? []).map((d) => [d.date as string, d.kind as DayKind]));
+    days.set(input.date, input.kind);
+    const p = periodOf(input.date);
+    const week = datesBetween(p.start, p.end);
+    const problem = legalEditProblem({ days, date: input.date, fullWeekDates: week.length === 7 ? week : null });
+    if (problem) return { error: problem };
+  }
   const { data: home } = await admin
     .from("work_week_assignments")
     .select("service_type_id")
@@ -226,4 +187,15 @@ export async function recalculateSchedule() {
   const denied = await requireRole([...EDITORS]);
   if (denied) return denied;
   return afterChange();
+}
+
+// Publica para as camareiras a escala como está agora (o admin e o gerente já a veem).
+export async function publishScheduleForStaff() {
+  const denied = await requireRole([...EDITORS]);
+  if (denied) return denied;
+  const supabase = await createClient();
+  const { data: auth } = await supabase.auth.getUser();
+  const err = await publishSchedule(auth.user?.id ?? null);
+  refresh();
+  return err ? { error: err } : { success: true as const };
 }

@@ -23,7 +23,7 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { UserFormDialog } from "./user-form-dialog";
+import { UserFormDialog, type SlotOption } from "./user-form-dialog";
 import { Trash2, KeyRound } from "lucide-react";
 
 const ROLE_LABELS: Record<string, string> = {
@@ -32,7 +32,13 @@ const ROLE_LABELS: Record<string, string> = {
   gerente_operacional: "Gerente operacional",
 };
 
-export function UsersTable({ users }: { users: Profile[] }) {
+export function UsersTable({
+  users,
+  slots,
+}: {
+  users: Profile[];
+  slots: Record<string, { current: string | null; currentLabel: string | null; options: SlotOption[] }>;
+}) {
   const [isPending, startTransition] = useTransition();
   const [resetTarget, setResetTarget] = useState<Profile | null>(null);
   const [newPassword, setNewPassword] = useState("");
@@ -56,7 +62,10 @@ export function UsersTable({ users }: { users: Profile[] }) {
             {users.map((u) => (
               <TableRow key={u.id}>
                 <TableCell className="font-medium">{u.name}</TableCell>
-                <TableCell>{ROLE_LABELS[u.role] ?? u.role}</TableCell>
+                <TableCell>
+                  {ROLE_LABELS[u.role] ?? u.role}
+                  {slots[u.id]?.currentLabel && <div className="text-xs text-muted-foreground">Escala: {slots[u.id].currentLabel}</div>}
+                </TableCell>
                 <TableCell>{u.phone ?? "—"}</TableCell>
                 <TableCell>{u.email ?? "—"}</TableCell>
                 <TableCell>
@@ -68,7 +77,7 @@ export function UsersTable({ users }: { users: Profile[] }) {
                   <Button variant="ghost" size="icon" onClick={() => setResetTarget(u)}>
                     <KeyRound size={16} />
                   </Button>
-                  <UserFormDialog user={u} />
+                  <UserFormDialog user={u} slotOptions={slots[u.id]?.options} currentSlot={slots[u.id]?.current ?? null} />
                   <Button
                     variant="ghost"
                     size="icon"

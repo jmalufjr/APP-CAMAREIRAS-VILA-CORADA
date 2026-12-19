@@ -23,6 +23,7 @@ import {
   type Period,
   type StaffRule,
 } from "@/lib/work-schedule/rules";
+import { autoPublishNewWeeks, ensurePublication } from "@/lib/work-schedule/publication";
 
 export const DISPLAY_WEEKS = 4;
 
@@ -76,6 +77,8 @@ async function upsertInBatches(supabase: Admin, table: string, rows: Record<stri
 export async function regenerateWorkSchedule(options?: { force?: boolean }): Promise<{ error?: string; days?: number }> {
   const force = options?.force ?? false;
   const supabase = createAdminClient();
+  // Antes de mudar qualquer coisa: guarda a escala que as camareiras já veem (só na primeira vez).
+  await ensurePublication();
   const today = todayKey();
   const tomorrow = tomorrowKey();
 
@@ -319,5 +322,6 @@ export async function regenerateWorkSchedule(options?: { force?: boolean }): Pro
   for (const d of toDelete) await supabase.from("work_days").delete().eq("date", d.date).eq("staff_id", d.staffId);
   const dErr = await upsertInBatches(supabase, "work_days", dayUpserts, "date,staff_id");
   if (dErr) return { error: dErr };
+  await autoPublishNewWeeks();
   return { days: dayUpserts.length };
 }
