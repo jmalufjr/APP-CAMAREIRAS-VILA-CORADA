@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isSafeExternalMatch, matchExternalNotes, type ExternalNoteCandidate, type ExternalPlaceholder } from "./external-note-matching";
+import { findDuplicateExternalNote, isSafeExternalMatch, matchExternalNotes, type ExternalNoteCandidate, type ExternalPlaceholder } from "./external-note-matching";
 
 const note = (over: Partial<ExternalNoteCandidate>): ExternalNoteCandidate => ({ nsu: "1", accessKey: "k1", number: "10",
   issuedAt: "2026-05-10T10:00:00-03:00", amountsCents: [100000], recipientName: null, guestName: null, description: "", cancelled: false, ...over });
@@ -45,5 +45,29 @@ describe("matchExternalNotes", () => {
     expect(isSafeExternalMatch(round, new Set())).toBe(false);
     const [named] = matchExternalNotes([note({ amountsCents: [238000], recipientName: "Maria Souza" })], [holder({ amountCents: 238000 })]).matches;
     expect(isSafeExternalMatch(named, new Set())).toBe(true);
+  });
+});
+
+describe("findDuplicateExternalNote (antes de emitir pelo sistema)", () => {
+  const stay = { reference: "RN06J", guestName: "Lucie Zakova", checkIn: "2026-11-25", checkOut: "2026-11-30", amountCents: 416900 };
+  const portal = note({ number: "277", issuedAt: "2026-12-01T11:15:11-03:00", amountsCents: [416900],
+    description: "Nota fiscal referente a serviço de hospedagem. Hóspede: Lucie Zakova. Check-in: 25/11/2026. Check-out: 30/11/2026. Canal da reserva: Reserva direta." });
+  it("acha a nota feita no portal para a mesma estadia (caso RN06J: 277)", () => {
+    expect(findDuplicateExternalNote([portal], stay)?.number).toBe("277");
+    // Datas da estadia com o nome, mesmo com valor diferente.
+    expect(findDuplicateExternalNote([{ ...portal, amountsCents: [400000], guestName: "Lucie Zakova" }], stay)?.number).toBe("277");
+    // Mesmo valor e nome, sem as datas no texto, emitida perto do check-out.
+    expect(findDuplicateExternalNote([{ ...portal, description: "Hospedagem", guestName: "LUCIE ZAKOVA" }], stay)?.number).toBe("277");
+    // Código da reserva escrito na nota.
+    expect(findDuplicateExternalNote([{ ...portal, amountsCents: [1], description: "Serviços da reserva RN06J, incluindo extras." }], stay)?.number).toBe("277");
+  });
+  it("não acusa nota cancelada nem nota de outra estadia", () => {
+    expect(findDuplicateExternalNote([{ ...portal, cancelled: true }], stay)).toBeNull();
+    // Mesmas datas, outro hóspede e outro valor.
+    expect(findDuplicateExternalNote([{ ...portal, amountsCents: [50000], description: portal.description.replace("Lucie Zakova", "Ana Lima") }], stay)).toBeNull();
+    // Mesmo valor, sem nome e sem datas: não basta.
+    expect(findDuplicateExternalNote([{ ...portal, description: "Hospedagem" }], stay)).toBeNull();
+    // Mesmo valor e nome, mas emitida muito depois do check-out.
+    expect(findDuplicateExternalNote([{ ...portal, description: "Hospedagem", guestName: "Lucie Zakova", issuedAt: "2027-03-01T10:00:00-03:00" }], stay)).toBeNull();
   });
 });

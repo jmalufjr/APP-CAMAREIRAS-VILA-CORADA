@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requestSessionIdentity } from "@/gestao/lib/auth/manual-transaction-request-auth.server";
 import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
-import { InvoiceAmountChangedError, InvoiceCancellationRejectedError, authorizeInvoice, cancelInvoice, checkInvoice, invoiceSource, prepareInvoice } from "@/gestao/lib/integrations/fiscal/invoice.server";
+import { InvoiceAmountChangedError, InvoiceCancellationRejectedError, PortalNoteExistsError, authorizeInvoice, cancelInvoice, checkInvoice, invoiceSource, prepareInvoice } from "@/gestao/lib/integrations/fiscal/invoice.server";
 import { parseRecipient } from "@/gestao/lib/integrations/fiscal/invoice";
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -20,6 +20,7 @@ const MESSAGES: Record<string,string> = {
   INVOICE_LOCKED:"Esta nota já foi enviada e não pode ser alterada ou emitida novamente.",
   INVOICE_NOT_APPLICABLE:"Reserva cancelada: não há nota de hospedagem a emitir.",
   INVOICE_NO_AMOUNT:"Esta reserva não tem valor para nota de hospedagem.",
+  INVOICE_EXTERNAL_NOTE_LINKED:"Esta reserva já tem nota de hospedagem, emitida fora do sistema e ligada a ela. Nada foi emitido.",
   INVOICE_WAIVED:"Esta reserva está marcada como cortesia 100% (sem nota de hospedagem). Para emitir, desfaça a cortesia antes. Nada foi emitido.",
   CERTIFICATE_MISSING:"A emissão ainda não está habilitada no servidor.",
   CERTIFICATE_SIGNING_FAILED:"Não foi possível validar o certificado no servidor. Nenhuma nota foi enviada.",
@@ -87,6 +88,8 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (error instanceof InvoiceAmountChangedError)
       return failure("AMOUNT_CHANGED",`O valor da nota mudou para ${money(error.amountCents)}. Confira e confirme de novo.`,409,{amountCents:error.amountCents});
+    if (error instanceof PortalNoteExistsError)
+      return failure("PORTAL_NOTE_EXISTS",`Esta estadia já tem nota no portal nacional, emitida fora do sistema: NFS-e ${error.number}. Para não duplicar, nada foi emitido. Peça para ligar essa nota à reserva.`,409,{number:error.number});
     if (error instanceof InvoiceCancellationRejectedError)
       return failure("CANCELLATION_REJECTED",cancellationRejected(error),409,{portalCodes:error.errors.map(entry => entry.code)});
     const code = error instanceof Error ? error.message : "";

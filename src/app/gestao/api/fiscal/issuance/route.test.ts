@@ -4,13 +4,14 @@ vi.mock("server-only",()=>({}));
 const mocks=vi.hoisted(()=>{
   class InvoiceAmountChangedError extends Error { constructor(readonly amountCents:number){super("AMOUNT_CHANGED");} }
   class InvoiceCancellationRejectedError extends Error { constructor(readonly errors:{code:string;description:string}[]){super("CANCELLATION_REJECTED");} }
-  return {allowed:true,authorize:vi.fn(),prepare:vi.fn(),check:vi.fn(),cancel:vi.fn(),source:vi.fn(),InvoiceAmountChangedError,InvoiceCancellationRejectedError};
+  class PortalNoteExistsError extends Error { constructor(readonly number:string){super("PORTAL_NOTE_EXISTS");} }
+  return {allowed:true,authorize:vi.fn(),prepare:vi.fn(),check:vi.fn(),cancel:vi.fn(),source:vi.fn(),InvoiceAmountChangedError,InvoiceCancellationRejectedError,PortalNoteExistsError};
 });
 vi.mock("@/gestao/lib/auth/manual-transaction-request-auth.server",()=>({requestSessionIdentity:()=>({username:"synthetic"})}));
 vi.mock("@/gestao/lib/integrations/fiscal/fiscal-auth.server",()=>({canStartFiscalSync:async()=>mocks.allowed}));
 vi.mock("@/gestao/lib/integrations/fiscal/invoice.server",()=>({authorizeInvoice:mocks.authorize,prepareInvoice:mocks.prepare,checkInvoice:mocks.check,
   invoiceSource:mocks.source,InvoiceAmountChangedError:mocks.InvoiceAmountChangedError,
-  cancelInvoice:mocks.cancel,InvoiceCancellationRejectedError:mocks.InvoiceCancellationRejectedError}));
+  cancelInvoice:mocks.cancel,InvoiceCancellationRejectedError:mocks.InvoiceCancellationRejectedError,PortalNoteExistsError:mocks.PortalNoteExistsError}));
 import {POST} from "./route";
 const req=(body:unknown,origin="https://example.test")=>new NextRequest("https://example.test/api/fiscal/issuance",{method:"POST",headers:{origin,"Content-Type":"application/json"},body:JSON.stringify(body)});
 const recipient={document:"",name:"",email:""};
@@ -23,6 +24,13 @@ describe("fiscal authorization route",()=>{
     mocks.allowed=false;const denied=await POST(req(body));expect(denied.status).toBe(403);
     expect(await denied.json()).toMatchObject({ok:false,code:"FORBIDDEN",error:"Você não tem permissão para emitir notas."});
     expect(mocks.authorize).not.toHaveBeenCalled();
+  });
+  it("nota da mesma estadia já no portal nacional: nada é emitido, e a frase diz o número dela",async()=>{
+    mocks.authorize.mockRejectedValueOnce(new mocks.PortalNoteExistsError("277"));
+    const response=await POST(req({action:"authorize",reference:"QA",revision:1,authorized:true,notIssuedElsewhere:true,expectedAmountCents:100000}));
+    expect(response.status).toBe(409);
+    const body=await response.json();
+    expect(body.code).toBe("PORTAL_NOTE_EXISTS");expect(body.message).toContain("NFS-e 277");expect(body.message).toContain("nada foi emitido");
   });
   it("requires both explicit authorization and duplicate-invoice confirmation",async()=>{
     for(const fields of [{},{authorized:true},{notIssuedElsewhere:true}])expect((await POST(req({action:"authorize",reference:"QA",revision:1,expectedAmountCents:100000,...fields}))).status).toBe(409);

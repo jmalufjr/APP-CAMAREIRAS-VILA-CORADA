@@ -209,6 +209,8 @@ export type LodgingNotePanel = {
   canWaive?: boolean;
   /** false = nota emitida fora do sistema ainda sem o arquivo (não ligada à nota do portal nacional). */
   filesAvailable?: boolean;
+  /** true = a nota de agora foi emitida fora do sistema (no portal nacional): o sistema não a cancela. */
+  external?: boolean;
   /** Notas canceladas antes da nota de agora; o PDF delas continua disponível. */
   cancelledNotes?: { number: string; cancelledAt: string | null }[];
 };
@@ -473,6 +475,7 @@ function lodging(raw: unknown): LodgingNotePanel {
     xmlHref: safeAreaHref(source.xmlHref), manageHref: safeAreaHref(source.manageHref), blocks: noteBlocks,
     waiver: parseLodgingWaiver(source.waiver), canWaive: source.canWaive === true,
     ...(source.filesAvailable === false ? { filesAvailable: false } : {}),
+    ...(source.external === true ? { external: true } : {}),
     cancelledNotes: Array.isArray(source.cancelledNotes) ? source.cancelledNotes.filter(isRecord)
       .map(entry => ({ number: text(entry.number, 20), cancelledAt: text(entry.cancelledAt, 40) }))
       .filter((entry): entry is { number: string; cancelledAt: string | null } => !!entry.number && /^\d{1,20}$/.test(entry.number)).slice(0, 10) : [],
@@ -818,8 +821,8 @@ export function lodgingActions(lodging: LodgingNotePanel, canWrite: boolean, blo
     issue: canWrite && !blocked && open && !lodging.waiver && isOpenNoteState(lodging.state) && typeof lodging.amountCents === "number" && lodging.amountCents > 0,
     query: canWrite && lodging.state === "processing",
     files: !!lodging.invoiceId && (lodging.status === "issued" || lodging.status === "cancelled") && lodging.filesAvailable !== false,
-    // Cancela no portal nacional pelo sistema (ou só confere um cancelamento feito lá).
-    cancel: canWrite && lodging.status === "issued",
+    // Cancela no portal nacional pelo sistema. Nota emitida fora do sistema não: não há o XML dela aqui.
+    cancel: canWrite && lodging.status === "issued" && lodging.external !== true,
   };
 }
 /** Botões da cortesia 100% no cartão de hospedagem: marcar (o servidor disse que pode) ou desfazer. */

@@ -4,7 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { DOMParser, type Element } from "@xmldom/xmldom";
 import { decryptAdnOriginal } from "./adn-payload.server";
 import { EXTERNAL_LODGING_NOTE_NUMBER } from "./consumption-note-routing";
-import { isSafeExternalMatch, matchExternalNotes, type ExternalNoteCandidate, type ExternalPlaceholder } from "./external-note-matching";
+import { findDuplicateExternalNote, isSafeExternalMatch, matchExternalNotes, type ExternalNoteCandidate, type ExternalPlaceholder, type StayForDuplicate } from "./external-note-matching";
 
 /**
  * Notas de hospedagem emitidas fora do sistema: liga a marcação "EMITIDA-EXTERNA" da reserva à nota verdadeira do
@@ -88,7 +88,8 @@ export function readIssuedNote(xml: string): Omit<ExternalNoteCandidate, "nsu" |
     const number = text(info, "nNFSe");
     if (!info || !number || !/^\d{1,20}$/.test(number)) return null;
     const description = text(dps, "serv/cServ/xDescServ") ?? "";
-    const guest = /Hóspede: (.+?); Check-in:/.exec(description)?.[1]?.trim() ?? null;
+    // "Hóspede: Nome; Check-in:" (este sistema) ou "Hóspede: Nome. Check-in:" (notas feitas no portal).
+    const guest = /Hóspede: (.+?)[;.] Check-in:/.exec(description)?.[1]?.trim() ?? null;
     const amounts = [cents(text(dps, "valores/vServPrest/vServ")), cents(text(info, "valores/vLiq"))]
       .filter((value): value is number => typeof value === "number" && value > 0);
     return { number, issuedAt: text(dps, "dhEmi") ?? text(info, "dhProc"), amountsCents: [...new Set(amounts)],
@@ -233,4 +234,42 @@ export async function applyExternalNoteLinks(actor: string): Promise<number> {
     saved += Number(data ?? 0);
   }
   return saved;
+}
+
+/** Notas do portal que não contam como "de fora livre": as emitidas por este sistema e as já ligadas a uma reserva. */
+async function takenNotes(db: Db, property: string): Promise<{ numbers: Set<string>; keys: Set<string> }> {
+  const numbers = new Set<string>();
+  const keys = new Set<string>();
+  const [rows, events, links] = await Promise.all([
+    db.from("reservation_invoices").select("number").eq("property_id", property).not("number", "is", null).limit(5000),
+    db.from("reservation_invoice_events").select("number").eq("property_id", property).in("status", ["issued", "cancelled"]).not("number", "is", null).limit(20000),
+    db.from("reservation_invoice_external_links").select("access_key").eq("property_id", property).is("removed_at", null).limit(5000),
+  ]);
+  if (rows.error || events.error || links.error) throw new Error("FISCAL_UNAVAILABLE");
+  for (const row of [...(rows.data ?? []), ...(events.data ?? [])] as { number: string }[]) if (/^\d{1,20}$/.test(row.number)) numbers.add(row.number);
+  for (const row of (links.data ?? []) as { access_key: string }[]) keys.add(row.access_key);
+  return { numbers, keys };
+}
+
+/** Nota da mesma estadia já emitida fora do sistema (no portal nacional), ainda sem reserva; null = nenhuma. */
+export async function findPortalDuplicate(stay: StayForDuplicate): Promise<{ number: string } | null> {
+  const { db, property } = await context();
+  const [read, taken] = await Promise.all([issuerNotes(db, property), takenNotes(db, property)]);
+  const free = read.notes.filter(note => !taken.numbers.has(note.number) && !taken.keys.has(note.accessKey));
+  const found = findDuplicateExternalNote(free, stay);
+  return found ? { number: found.number } : null;
+}
+
+/** Liga à reserva, por escolha de uma pessoa, a NFS-e de número informado que está no portal sem reserva. */
+export async function attachExternalNoteByNumber(reference: string, number: string, actor: string) {
+  if (!/^\d{1,20}$/.test(number)) throw new Error("EXTERNAL_NOTE_NOT_FOUND");
+  const { db, property } = await context();
+  const [read, taken] = await Promise.all([issuerNotes(db, property), takenNotes(db, property)]);
+  const candidates = read.notes.filter(note => note.number === number && !note.cancelled);
+  if (candidates.length !== 1) throw new Error("EXTERNAL_NOTE_NOT_FOUND");
+  const note = candidates[0];
+  if (taken.numbers.has(note.number) || taken.keys.has(note.accessKey)) throw new Error("EXTERNAL_NOTE_LINK_EXISTS");
+  const { attachExternalNote } = await import("./invoice.server");
+  return attachExternalNote(reference, { nsu: note.nsu, accessKey: note.accessKey, number: note.number, issuedAt: note.issuedAt,
+    amountCents: note.amountsCents[0] ?? 0 }, actor);
 }

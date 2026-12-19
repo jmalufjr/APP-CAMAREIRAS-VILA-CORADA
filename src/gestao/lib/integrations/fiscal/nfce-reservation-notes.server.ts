@@ -104,6 +104,8 @@ export type LodgingNoteCard = {
   canWaive: boolean;
   /** false = nota emitida fora do sistema que ainda não foi ligada à nota do portal nacional: não há PDF nem XML. */
   filesAvailable?: boolean;
+  /** true = a nota de agora foi emitida fora do sistema (no portal nacional): o sistema não a cancela. */
+  external?: boolean;
   /** Notas de hospedagem desta reserva canceladas antes da nota de agora (a mais recente primeiro): o PDF continua disponível. */
   cancelledNotes?: { number: string; cancelledAt: string | null }[];
 };
@@ -338,9 +340,20 @@ async function lodgingCard(reference: string, externalId: string): Promise<{ car
  * verdadeiros e abre o PDF/XML de lá; ainda sem vínculo, o cartão diz isso e não oferece arquivo que não existe.
  */
 async function withExternalNote(card: LodgingNoteCard): Promise<LodgingNoteCard> {
+  // Nota do sistema cancelada por duplicidade, com a nota de fora ligada depois: a de fora é a nota de agora, e a
+  // cancelada passa para a lista das canceladas (com o PDF dela).
+  if (card.invoice?.status === "cancelled") {
+    const link = await getExternalNoteLink(card.invoice.id).catch(() => null);
+    if (!link) return card;
+    const cancelled = card.invoice.number && /^\d{1,20}$/.test(card.invoice.number) ? [{ number: card.invoice.number, cancelledAt: null }] : [];
+    return { ...card, state: "issued", stateLabel: NOTE_STATE_LABELS.issued, external: true,
+      invoice: { ...card.invoice, status: "issued", number: link.number, issuedAt: link.issuedAt ?? null },
+      blocks: card.blocks.filter(block => block.code !== "AMOUNT_DIFFERENT"),
+      cancelledNotes: [...cancelled, ...(card.cancelledNotes ?? []).filter(note => !cancelled.some(item => item.number === note.number))].slice(0, 10) };
+  }
   if (!card.invoice || card.invoice.status !== "issued" || card.invoice.number !== EXTERNAL_LODGING_NOTE_NUMBER) return card;
   const link = await getExternalNoteLink(card.invoice.id).catch(() => null);
-  if (link) return { ...card, invoice: { ...card.invoice, number: link.number, issuedAt: link.issuedAt ?? card.invoice.issuedAt } };
+  if (link) return { ...card, external: true, invoice: { ...card.invoice, number: link.number, issuedAt: link.issuedAt ?? card.invoice.issuedAt } };
   return { ...card, invoice: { ...card.invoice, number: null }, pdfHref: null, xmlHref: null, filesAvailable: false,
     blocks: [...card.blocks, { code: "EXTERNAL_NOTE_UNLINKED", message: "Nota emitida fora do sistema. O arquivo ainda não foi localizado no portal nacional; confira na área fiscal." }] };
 }

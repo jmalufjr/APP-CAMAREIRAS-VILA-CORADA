@@ -164,6 +164,13 @@ describe("cortesia 100% (sem nota de hospedagem) no painel da reserva", () => {
     expect(lodgingWaiverPanelActions(read({ waiver, canWaive: true }), false)).toEqual({ waive: false, unwaive: false });
   });
 
+  it("nota emitida fora do sistema: o cartão não oferece cancelar (o sistema não tem o XML dela)", () => {
+    const outside = normalizeReservationNotesPanel(response({ lodging: { state: "issued", status: "issued", invoiceId: "00000000-0000-4000-8000-000000000001", number: "277", external: true } }))!.lodging;
+    expect(outside.external).toBe(true);
+    expect(lodgingActions(outside, true, false).cancel).toBe(false);
+    expect(lodgingActions({ ...outside, external: undefined }, true, false).cancel).toBe(true);
+  });
+
   it("com a cortesia marcada, o painel nunca oferece emitir a nota de hospedagem", () => {
     const marked = normalizeReservationNotesPanel(response({ lodging: { state: "pending", amountCents: 110000, waiver } }))!.lodging;
     expect(lodgingActions(marked, true, false).issue).toBe(false);

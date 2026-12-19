@@ -209,6 +209,11 @@ export async function prepareInvoice(reference: string, recipient: Recipient, ex
   const {current,db,property,row} = await getRow(reference);
   if (row && (!["draft","rejected","cancelled"].includes(row.status) || row.revision!==expectedRevision)) throw new Error("INVOICE_LOCKED");
   if (!row && expectedRevision!==0) throw new Error("INVOICE_CHANGED");
+  // Nota cancelada com a nota emitida fora do sistema já ligada: a reserva tem nota; o banco também recusa.
+  if (row?.status==="cancelled") {
+    const {getExternalNoteLink}=await import("./external-notes.server");
+    if (await getExternalNoteLink(row.id)) throw new Error("INVOICE_EXTERNAL_NOTE_LINKED");
+  }
   if (await lodgingIssuanceWaived(db,property,current.reservation.externalId)) throw new Error("INVOICE_WAIVED");
   if (expectedAmountCents !== undefined && expectedAmountCents !== current.amountCents) throw new InvoiceAmountChangedError(current.amountCents);
   // Decisão de 02/12/2026: a nota sai com os dados do beneficiário (o titular) e não sai sem identificação. A exceção,
@@ -259,6 +264,14 @@ export async function authorizeInvoice(reference: string,revision: number,actor:
   // hospedagem, então scope, valor ou hash não batem e a pessoa prepara de novo.
   if (row.snapshot_hash!==current.hash || Number(row.amount_cents)!==current.amountCents || row.scope!==current.scope) throw new Error("TOTAL_CHANGED");
   if (!invoiceCheckoutPassed(current.reservation.checkOutDate,current.reservation.checkOutTime)) throw new Error("CHECKOUT_REQUIRED");
+  // Nota da mesma estadia já emitida no portal nacional fora do sistema (caso da RN06J, NFS-e 277 x 316): nada sai.
+  {
+    const {findPortalDuplicate}=await import("./external-notes.server");
+    const r=current.reservation as {reference?:string|null;checkInDate:string;checkOutDate:string;primaryGuestName?:string|null;client?:{name?:string|null}|null};
+    const duplicate=await findPortalDuplicate({reference:r.reference??null,guestName:r.client?.name??r.primaryGuestName??null,
+      checkIn:r.checkInDate,checkOut:r.checkOutDate,amountCents:current.amountCents});
+    if (duplicate) throw new PortalNoteExistsError(duplicate.number);
+  }
   const {signDps,fiscalRequest}=await import("./invoice-transport.server");
   const payload = unseal(row);
   // Competência depois do dia de hoje: o portal recusaria (E0015). Nada é enviado.
@@ -415,6 +428,11 @@ async function archivedInvoice(db: ArchiveDb, property: string, id: string, requ
   if(row.property_id!==property)throw new Error("FISCAL_FORBIDDEN");
   // Nota emitida fora do sistema: o arquivo vem da nota do acervo do portal nacional ligada a esta marcação.
   if(row.status==="issued"&&row.number===EXTERNAL_LODGING_NOTE_NUMBER)return externalArchivedInvoice(row.id,requestedNumber);
+  // Nota do sistema cancelada por duplicidade e nota de fora ligada depois: sem número (ou com o dela), vale a de fora.
+  if(row.status==="cancelled"&&(!requestedNumber||requestedNumber!==row.number)){
+    const external=await externalArchivedInvoice(row.id,requestedNumber);
+    if(external)return external;
+  }
   if(requestedNumber){
     if(!/^\d{1,20}$/.test(requestedNumber))return null;
     // Select the latest event for THIS original, never an earlier 'issued' event
@@ -455,4 +473,33 @@ export async function getInvoiceXmlSource(id: string, kind: "note"|"cancellation
     return {xml:archived.cancellationXml,number:archived.number,key:archived.key,filename:`nfse-${archived.key}-cancelamento.xml`};
   }
   return {xml:archived.xml,number:archived.number,key:archived.key,filename:`nfse-${archived.key}.xml`};
+}
+
+/** Já existe no portal nacional uma nota desta estadia emitida fora do sistema: emitir de novo seria duplicidade. */
+export class PortalNoteExistsError extends Error {
+  constructor(readonly number: string) { super("PORTAL_NOTE_EXISTS"); }
+}
+
+/**
+ * Liga à reserva uma NFS-e emitida fora do sistema (no portal nacional), por escolha de uma pessoa (regra "manual").
+ * Sem linha da nota: cria a marcação "emitida fora" e liga. Marcação sem vínculo: liga. Nota do sistema cancelada
+ * (por duplicidade com a de fora): liga, e a de fora passa a ser a nota da reserva. Qualquer outro estado: recusa.
+ */
+export async function attachExternalNote(reference: string, note: { nsu: string; accessKey: string; number: string; issuedAt: string | null; amountCents: number }, actor: string) {
+  const {current,db,property,row:found} = await getRow(reference);
+  let row = found;
+  if (row && !((row.status==="issued"&&row.number===EXTERNAL_LODGING_NOTE_NUMBER) || row.status==="cancelled")) throw new Error("INVOICE_LOCKED");
+  if (!row) {
+    const payload: Payload = {recipient:{document:"",name:"",email:""},description:current.description,
+      competence:defaultInvoiceCompetence(current.reservation.checkOutDate)};
+    const {data,error} = await db.from("reservation_invoices").insert({property_id:property,reservation_external_id:current.reservation.externalId,
+      status:"issued",number:EXTERNAL_LODGING_NOTE_NUMBER,revision:1,amount_cents:current.amountCents,scope:current.scope,snapshot_hash:current.hash,actor,
+      sealed_payload:sealFiscalPayload(payload,`${property}:${current.reservation.externalId}`)}).select("*").single();
+    if (error || !data) throw new Error("INVOICE_CHANGED");
+    row = data as InvoiceRow;
+  }
+  const {error} = await db.rpc("external_lodging_note_link",{p_property:property,p_actor:actor,p_links:[{invoice_id:row.id,nsu:note.nsu,
+    access_key:note.accessKey,note_number:note.number,issued_at:note.issuedAt??"",amount_cents:String(note.amountCents),rule:"manual"}]});
+  if (error) throw new Error(/EXTERNAL_NOTE_LINK_EXISTS/.test(error.message) ? "EXTERNAL_NOTE_LINK_EXISTS" : "EXTERNAL_NOTE_LINK_FAILED");
+  return {invoiceId:row.id,reference,number:note.number};
 }

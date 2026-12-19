@@ -9,6 +9,9 @@ vi.mock("@/gestao/lib/integrations/stays/stays-hospitality.server",()=>({getStay
   hostingCents:10000,extrasCents:1000,currency:"BRL",status:state.status,originName:state.channel,primaryGuestName:state.guest,client:state.clientName?{name:state.clientName}:null}]}),getStaysReservationDetail:async(_r:unknown,_e:unknown,fallback:unknown)=>({state:"connected",detail:fallback})}));
 // Pagamento das contas de consumo (lido do aplicativo): não muda mais o valor da nota nova; só ajuda a reconhecer nota antiga.
 const bills=vi.hoisted(()=>({facts:new Map<string,{paid:boolean;paidAt:string|null;paymentRecognized:boolean}>() as Map<string,{paid:boolean;paidAt:string|null;paymentRecognized:boolean}>|null,asked:[] as string[][]}));
+// Acervo do portal e vínculos de notas de fora: nenhum aqui (testes próprios em external-note-matching.test.ts).
+const portal=vi.hoisted(()=>({duplicate:null as {number:string}|null,link:null as unknown}));
+vi.mock("./external-notes.server",()=>({findPortalDuplicate:async()=>portal.duplicate,getExternalNoteLink:async()=>portal.link}));
 vi.mock("./consumption-bill-facts.server",()=>({readConsumptionBillFacts:async(ids:string[])=>{bills.asked.push([...ids]);return bills.facts;}}));
 vi.mock("@/gestao/lib/finance/reservation-pricing.server",()=>({listPriceBooks:async()=>({state:"connected",books:new Map()})}));
 vi.mock("@/gestao/lib/finance/receipt-distributions.server",()=>({listStayCharges:async()=>({state:"connected",charges:structuredClone(state.charges)})}));
@@ -116,6 +119,14 @@ describe("explicit reservation issuance workflow",()=>{
     expect(state.post.mock.calls.filter(c=>c[0]==="/nfse")).toHaveLength(1);
     expect(state.row?.status).toBe("issued");expect(state.verify).toHaveBeenCalledOnce();
     await expect(prepareInvoice("QA",recipient,3,"synthetic-actor")).rejects.toThrow("INVOICE_LOCKED");
+  });
+  it("nota da mesma estadia já emitida no portal fora do sistema: nada é assinado nem enviado",async()=>{
+    await prepareInvoice("QA",recipient,0,"synthetic-actor");
+    portal.duplicate={number:"277"};
+    try {
+      await expect(authorizeInvoice("QA",1,"synthetic-actor")).rejects.toThrow("PORTAL_NOTE_EXISTS");
+    } finally { portal.duplicate=null; }
+    expect(state.sign).not.toHaveBeenCalled();expect(state.post).not.toHaveBeenCalled();expect(state.row?.status).toBe("draft");
   });
   it("requires an explicit preparation and new approval after a definitive rejection",async()=>{
     await prepareInvoice("QA",recipient,0,"synthetic-actor");

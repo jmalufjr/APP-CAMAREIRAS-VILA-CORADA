@@ -119,3 +119,31 @@ export function matchExternalNotes(notes: readonly ExternalNoteCandidate[], plac
   for (const match of matches) ambiguous.delete(match.invoiceId);
   return { matches, ambiguous: [...ambiguous] };
 }
+
+export type StayForDuplicate = { reference: string | null; guestName: string | null; checkIn: string; checkOut: string; amountCents: number };
+function brDate(value: string): string | null {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split("-").reverse().join("/") : null;
+}
+/**
+ * Antes de emitir pelo sistema: a nota da mesma estadia já emitida fora do sistema, no portal nacional (caso da RN06J:
+ * NFS-e 277 de 01/12 e 316 de 14/12). Só entram notas vivas, que não são do sistema nem estão ligadas a outra reserva.
+ * Vale qualquer uma: o código da reserva escrito na nota; ou check-in e check-out da estadia escritos na nota com o
+ * mesmo valor ou o nome do hóspede; ou o mesmo valor com o nome do hóspede, emitida entre 45 dias antes e 60 depois do check-out.
+ */
+export function findDuplicateExternalNote(notes: readonly ExternalNoteCandidate[], stay: StayForDuplicate): ExternalNoteCandidate | null {
+  const guest = nameTokens(stay.guestName);
+  const checkIn = brDate(stay.checkIn);
+  const checkOut = brDate(stay.checkOut);
+  const out = dayNumber(stay.checkOut);
+  for (const note of notes) {
+    if (note.cancelled) continue;
+    if (stay.reference && referenceIn(note.description, stay.reference)) return note;
+    const sameAmount = note.amountsCents.includes(stay.amountCents);
+    const sameName = Math.max(overlap(guest, nameTokens(note.recipientName)), overlap(guest, nameTokens(note.guestName))) > 0;
+    const sameDates = !!checkIn && !!checkOut && note.description.includes(`Check-in: ${checkIn}`) && note.description.includes(`Check-out: ${checkOut}`);
+    if (sameDates && (sameAmount || sameName)) return note;
+    const issued = issuedDay(note.issuedAt);
+    if (sameAmount && sameName && out !== null && issued !== null && issued - out >= -45 && issued - out <= 60) return note;
+  }
+  return null;
+}
