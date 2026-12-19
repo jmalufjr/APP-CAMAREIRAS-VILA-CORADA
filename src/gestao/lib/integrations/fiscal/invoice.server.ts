@@ -89,6 +89,16 @@ export async function listInvoices(ids?: readonly string[]) {
         if (!data || data.length<500) break;
       }
     }
+    // Nota do sistema cancelada com a nota de fora (do portal nacional) ligada depois: para as listas, a reserva tem
+    // nota emitida fora do sistema, igual à marcação EMITIDA-EXTERNA (o número verdadeiro vem do vínculo).
+    const cancelled=[...invoices.values()].filter(row=>row.status==="cancelled").map(row=>row.id);
+    for (let start=0; start<cancelled.length; start+=150) {
+      const {data,error} = await db.from("reservation_invoice_external_links").select("invoice_id").eq("property_id",property)
+        .is("removed_at",null).in("invoice_id",cancelled.slice(start,start+150));
+      if (error) throw error;
+      const linked=new Set(((data ?? []) as {invoice_id:string}[]).map(row=>row.invoice_id));
+      for (const [key,row] of invoices) if (linked.has(row.id)) invoices.set(key,{...row,status:"issued",number:EXTERNAL_LODGING_NOTE_NUMBER});
+    }
     return {available:true,invoices};
   } catch { return {available:false,invoices:new Map<string,InvoiceSummary>()}; }
 }
