@@ -58,7 +58,8 @@ export function InvoiceFormView(props: Props) {
 
   if (props.status === "issued") return <div className={styles.form} aria-busy={busy}>
     <div className={styles.approval}><strong>Cancelou esta nota no portal?</strong>
-      <p className={styles.hint}>Consulte o cancelamento para liberar uma nota nova. Esta ação só consulta o portal nacional: não cancela nem emite notas.</p>
+      <p className={styles.hint}>Consulte o cancelamento para liberar uma nota nova. Esta ação só consulta o portal nacional: não cancela nem emite notas.
+        {" "}Para cancelar pelo sistema, abra a reserva e use “Cancelar nota” no cartão da hospedagem.</p>
       <div className={styles.formActions}><Button variant="secondary" icon="refresh" disabled={busy || !props.canWrite} onClick={check}>{busy ? "Consultando cancelamento…" : "Verificar cancelamento no portal"}</Button></div>
       {messages}
     </div>

@@ -30,8 +30,8 @@ function certificate() {
   if (pfx.length > 48000 || pfx.length < 1000) throw new Error("CERTIFICATE_INVALID");
   return { pfx, passphrase: process.env.FISCAL_NFSE_PFX_PASSPHRASE };
 }
-export function signDps(input: DpsInput) {
-  const companyCnpj = fiscalCompanyCnpj();
+/** Assina o elemento `signed` (infDPS ou infPedReg) com o certificado da empresa; a assinatura vai no fim de `root`. */
+function signFiscalXml(build: () => string, root: string, signed: string, companyCnpj: string) {
   const { pfx, passphrase } = certificate();
   try {
     const store = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(pfx.toString("binary")), false, passphrase);
@@ -47,16 +47,55 @@ export function signDps(input: DpsInput) {
     const signer = new SignedXml({privateKey: pemKey, publicCert: cert.toString(),
       canonicalizationAlgorithm: "http://www.w3.org/TR/2001/REC-xml-c14n-20010315",
       signatureAlgorithm: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"});
-    signer.addReference({xpath:"//*[local-name()='infDPS']", transforms:["http://www.w3.org/2000/09/xmldsig#enveloped-signature", "http://www.w3.org/TR/2001/REC-xml-c14n-20010315"], digestAlgorithm:"http://www.w3.org/2001/04/xmlenc#sha256"});
-    signer.computeSignature(unsignedDps(input), {location:{reference:"/*[local-name()='DPS']",action:"append"}});
+    signer.addReference({xpath:`//*[local-name()='${signed}']`, transforms:["http://www.w3.org/2000/09/xmldsig#enveloped-signature", "http://www.w3.org/TR/2001/REC-xml-c14n-20010315"], digestAlgorithm:"http://www.w3.org/2001/04/xmlenc#sha256"});
+    signer.computeSignature(build(), {location:{reference:`/*[local-name()='${root}']`,action:"append"}});
     return signer.getSignedXml();
   } catch { throw new Error("CERTIFICATE_SIGNING_FAILED"); } finally { pfx.fill(0); }
 }
+export function signDps(input: DpsInput) {
+  const companyCnpj = fiscalCompanyCnpj();
+  return signFiscalXml(() => unsignedDps(input), "DPS", "infDPS", companyCnpj);
+}
+
+/** Motivos do cancelamento de NFS-e no leiaute nacional (TSCodJustCanc): 1 erro na emissão, 2 serviço não prestado, 9 outros. */
+export const NFSE_CANCEL_CODES = ["1", "2", "9"] as const;
+export type NfseCancelCode = typeof NFSE_CANCEL_CODES[number];
+export const NFSE_CANCEL_REASON_MIN = 15;
+export const NFSE_CANCEL_REASON_MAX = 255;
+export type CancellationInput = { key: string; code: NfseCancelCode; reason: string };
+/** Motivo como vai no XML (TSMotivo: 15 a 255 caracteres, só Latin-1, sem espaço nas pontas). */
+export function nfseCancelReasonText(reason: unknown) {
+  const text = typeof reason === "string" ? reason.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim() : "";
+  if (text.length < NFSE_CANCEL_REASON_MIN || text.length > NFSE_CANCEL_REASON_MAX || /[^\u0020-\u00ff]/.test(text)) throw new Error("CANCEL_REASON_INVALID");
+  return text;
+}
+/**
+ * Pedido de registro do evento de cancelamento (101101), ainda sem assinatura. Leiaute 1.01 sem nPedRegEvento:
+ * Id = "PRE" + chave (50) + tipo do evento (6). O autor é a própria empresa, a mesma da chave.
+ */
+export function unsignedCancellation(input: CancellationInput, now = new Date()) {
+  const companyCnpj = fiscalCompanyCnpj();
+  if (!/^\d{50}$/.test(input.key) || input.key[8] !== "2" || input.key.slice(9, 23) !== companyCnpj) throw new Error("CANCELLATION_KEY_INVALID");
+  if (!(NFSE_CANCEL_CODES as readonly string[]).includes(input.code)) throw new Error("CANCEL_REASON_INVALID");
+  const reason = nfseCancelReasonText(input.reason);
+  // Mesma folga da DPS: o portal recusa hora à frente do relógio dele.
+  const at = new Date(now.getTime() - 3 * 3600000 - 60000).toISOString().slice(0,19) + "-03:00";
+  return `<?xml version="1.0" encoding="UTF-8"?><pedRegEvento xmlns="${NS}" versao="1.01"><infPedReg Id="PRE${input.key}101101"><tpAmb>1</tpAmb><verAplic>VilaCorada-API-2</verAplic><dhEvento>${at}</dhEvento><CNPJAutor>${companyCnpj}</CNPJAutor><chNFSe>${input.key}</chNFSe><e101101><xDesc>Cancelamento de NFS-e</xDesc><cMotivo>${input.code}</cMotivo><xMotivo>${escape(reason)}</xMotivo></e101101></infPedReg></pedRegEvento>`;
+}
+export function signCancellation(input: CancellationInput) {
+  // Valida antes de abrir o certificado: motivo ou chave errados dão o erro deles, não "falha no certificado".
+  const xml = unsignedCancellation(input);
+  return signFiscalXml(() => xml, "pedRegEvento", "infPedReg", fiscalCompanyCnpj());
+}
 export type FiscalResponse = { status: number; data: Record<string, unknown> };
+/** POST só em /nfse (DPS) e /nfse/{chave}/eventos (pedido de evento), e só com o XML assinado; o resto é GET. */
 export async function fiscalRequest(path: string, signedXml?: string): Promise<FiscalResponse> {
-  if (!/^\/(nfse|dps\/DPS\d{42}|nfse\/\d{50}(?:\/eventos\/101101\/1)?|swagger\/docs\/v1)$/.test(path) || (signedXml && path !== "/nfse")) throw new Error("FISCAL_PATH_INVALID");
+  const eventPost = /^\/nfse\/\d{50}\/eventos$/.test(path);
+  if (!/^\/(nfse|dps\/DPS\d{42}|nfse\/\d{50}(?:\/eventos\/101101\/1)?|nfse\/\d{50}\/eventos|swagger\/docs\/v1)$/.test(path)
+    || (signedXml ? path !== "/nfse" && !eventPost : path === "/nfse" || eventPost)) throw new Error("FISCAL_PATH_INVALID");
   const cert = certificate();
-  const body = signedXml ? JSON.stringify({ dpsXmlGZipB64: gzipSync(signedXml).toString("base64") }) : undefined;
+  const body = signedXml ? JSON.stringify(eventPost ? { pedidoRegistroEventoXmlGZipB64: gzipSync(signedXml).toString("base64") }
+    : { dpsXmlGZipB64: gzipSync(signedXml).toString("base64") }) : undefined;
   try {
     return await new Promise((resolve, reject) => {
       const req = request({hostname:"sefin.nfse.gov.br",path:`/SefinNacional${path}`,method:body ? "POST":"GET",...cert,
@@ -100,18 +139,40 @@ export function verifyIssuedXml(encoded: unknown, key: string, expected: DpsInpu
   if (!/^\d{1,20}$/.test(number)) throw new Error("FISCAL_NUMBER_INVALID");
   return {xml,number,key};
 }
-export function verifyCancellation(data: Record<string,unknown>, key: string) {
-  if (data.tipoAmbiente!==1 || !Array.isArray(data.eventos) || data.eventos.length!==1) throw new Error("CANCELLATION_INVALID");
-  const event=data.eventos[0];
-  if (event.chaveAcesso!==key || event.tipoEvento!==101101 || typeof event.arquivoXml!=="string" || event.arquivoXml.length>4_000_000) throw new Error("CANCELLATION_INVALID");
-  // The live API wraps gzip base64 in another base64 layer for event files.
-  let bytes=Buffer.from(event.arquivoXml,"base64");
+/** Arquivo de evento do portal: gzip em base64, às vezes com mais uma camada de base64 por fora. */
+function eventFileXml(encoded: unknown) {
+  if (typeof encoded !== "string" || encoded.length > 4_000_000) throw new Error("CANCELLATION_INVALID");
+  let bytes=Buffer.from(encoded,"base64");
   if (bytes[0]!==31 || bytes[1]!==139) bytes=Buffer.from(bytes.toString("utf8"),"base64");
-  const xml=gunzipSync(bytes,{maxOutputLength:4_000_000}).toString("utf8");
+  try { return gunzipSync(bytes,{maxOutputLength:4_000_000}).toString("utf8"); } catch { throw new Error("CANCELLATION_INVALID"); }
+}
+/** O evento é o cancelamento (101101) desta nota, em produção. */
+export function verifyCancellationXml(xml: string, key: string) {
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error("CANCELLATION_INVALID");
   const doc=new DOMParser({onError:()=>{throw new Error("CANCELLATION_INVALID");}}).parseFromString(xml,"text/xml");
   const values=(name:string)=>Array.from(doc.getElementsByTagNameNS(NS,name));
   if (doc.documentElement?.localName!=="evento" || values("chNFSe").length!==1 || values("chNFSe")[0].textContent!==key
     || values("e101101").length!==1 || values("tpAmb").length!==1 || values("tpAmb")[0].textContent!=="1") throw new Error("CANCELLATION_INVALID");
   return {xml,event:101101};
+}
+/** Resposta da consulta GET /nfse/{chave}/eventos/101101/1. */
+export function verifyCancellation(data: Record<string,unknown>, key: string) {
+  if (data.tipoAmbiente!==1 || !Array.isArray(data.eventos) || data.eventos.length!==1) throw new Error("CANCELLATION_INVALID");
+  const event=data.eventos[0];
+  if (event.chaveAcesso!==key || event.tipoEvento!==101101) throw new Error("CANCELLATION_INVALID");
+  return verifyCancellationXml(eventFileXml(event.arquivoXml),key);
+}
+/** Resposta de sucesso do POST /nfse/{chave}/eventos: o evento gerado vem em eventoXmlGZipB64. */
+export function verifyRegisteredCancellation(data: Record<string,unknown>, key: string) {
+  if (data.tipoAmbiente!==1) throw new Error("CANCELLATION_INVALID");
+  return verifyCancellationXml(eventFileXml(data.eventoXmlGZipB64),key);
+}
+export type PortalError = { code: string; description: string };
+/** Erros de uma recusa do portal: "erro" (objeto ou lista) ou "erros". Textos curtos e sem caracteres de controle. */
+export function portalErrors(data: Record<string,unknown>): PortalError[] {
+  const raw = ([] as unknown[]).concat(data.erro ?? [], data.erros ?? []);
+  const clean = (value: unknown, max: number) => typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "";
+  return raw.filter((entry): entry is Record<string,unknown> => !!entry && typeof entry === "object")
+    .map(entry => ({code: clean(entry.codigo ?? entry.Codigo, 12), description: clean(entry.descricao ?? entry.Descricao, 300)}))
+    .filter(entry => /^[A-Z]?\d{1,6}$/.test(entry.code) || entry.description).slice(0, 5);
 }

@@ -1,6 +1,6 @@
 import {beforeEach,afterEach,describe,it,expect,vi} from "vitest";
 vi.mock("server-only",()=>({}));
-const state=vi.hoisted(()=>({row:null as Record<string,unknown>|null,checkout:"2026-09-29",guest:"Hóspede Sintético",clientName:null as string|null,channel:"Booking.com",total:11000,post:vi.fn(),sign:vi.fn(),verify:vi.fn(),cancel:vi.fn(),sourceUnavailable:false,
+const state=vi.hoisted(()=>({row:null as Record<string,unknown>|null,checkout:"2026-09-29",guest:"Hóspede Sintético",clientName:null as string|null,channel:"Booking.com",total:11000,post:vi.fn(),sign:vi.fn(),verify:vi.fn(),cancel:vi.fn(),signCancel:vi.fn(),registered:vi.fn(),sourceUnavailable:false,
   charges:[] as Record<string,unknown>[],liveNfce:[] as string[],nfceError:false,nfceReads:0,status:"booked",waived:false as boolean|"error"}));
 const manualConsumption={id:"consumption-synthetic",kind:"consumption",status:"active",amountCents:2000,distributedCents:0,revision:1};
 const importedConsumption={id:"imported-synthetic",kind:"consumption",source:"consumption_api",status:"active",amountCents:3500,distributedCents:0,revision:1};
@@ -12,7 +12,10 @@ const bills=vi.hoisted(()=>({facts:new Map<string,{paid:boolean;paidAt:string|nu
 vi.mock("./consumption-bill-facts.server",()=>({readConsumptionBillFacts:async(ids:string[])=>{bills.asked.push([...ids]);return bills.facts;}}));
 vi.mock("@/gestao/lib/finance/reservation-pricing.server",()=>({listPriceBooks:async()=>({state:"connected",books:new Map()})}));
 vi.mock("@/gestao/lib/finance/receipt-distributions.server",()=>({listStayCharges:async()=>({state:"connected",charges:structuredClone(state.charges)})}));
-vi.mock("./invoice-transport.server",()=>({dpsId:(n:number)=>`DPS${n}`,fiscalRequest:(...args:unknown[])=>state.post(...args),signDps:(...args:unknown[])=>state.sign(...args),verifyIssuedXml:(...args:unknown[])=>state.verify(...args),verifyCancellation:(...args:unknown[])=>state.cancel(...args)}));
+vi.mock("./invoice-transport.server",()=>({dpsId:(n:number)=>`DPS${n}`,fiscalRequest:(...args:unknown[])=>state.post(...args),signDps:(...args:unknown[])=>state.sign(...args),verifyIssuedXml:(...args:unknown[])=>state.verify(...args),verifyCancellation:(...args:unknown[])=>state.cancel(...args),
+  signCancellation:(...args:unknown[])=>state.signCancel(...args),verifyRegisteredCancellation:(...args:unknown[])=>state.registered(...args),
+  NFSE_CANCEL_CODES:["1","2","9"],nfseCancelReasonText:(text:unknown)=>{if(typeof text!=="string"||text.trim().length<15)throw new Error("CANCEL_REASON_INVALID");return text.trim();},
+  portalErrors:(data:Record<string,unknown>)=>([] as {codigo:string;descricao:string}[]).concat((data.erro as never)??[]).map(e=>({code:e.codigo,description:e.descricao}))}));
 vi.mock("@supabase/supabase-js",()=>({createClient:()=>({from:(table:string)=>{
   let patch:Record<string,unknown>|null=null;let insert=false;const filters=new Map<string,unknown>();
   const query={select:()=>query,eq:(key:string,value:unknown)=>{filters.set(key,value);return query;},in:()=>query,order:()=>query,limit:()=>query,is:()=>query,
@@ -37,7 +40,7 @@ vi.mock("@supabase/supabase-js",()=>({createClient:()=>({from:(table:string)=>{
       return {data:state.row?structuredClone(state.row):null,error:null};
     }};return query;
 }})}));
-import {InvoiceAmountChangedError,authorizeInvoice,checkInvoice,getInvoiceEditor,getInvoiceXmlSource,invoiceSource,listInvoices,prepareInvoice,sealFiscalPayload} from "./invoice.server";
+import {InvoiceAmountChangedError,InvoiceCancellationRejectedError,authorizeInvoice,cancelInvoice,checkInvoice,getInvoiceEditor,getInvoiceXmlSource,invoiceSource,listInvoices,prepareInvoice,sealFiscalPayload} from "./invoice.server";
 const recipient={document:"",name:"",email:""};
 /** Nota de consumo ligada em produção. Não muda a nota de hospedagem: o consumo fica fora dela de qualquer jeito. */
 const nfceInProduction=()=>{vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED","true");vi.stubEnv("FISCAL_NFCE_ENVIRONMENT","production");};
@@ -47,6 +50,7 @@ beforeEach(()=>{
   vi.stubEnv("FISCAL_NFCE_ISSUANCE_ENABLED","");vi.stubEnv("FISCAL_NFCE_ENVIRONMENT","");
   state.row=null;state.sourceUnavailable=false;state.checkout="2026-09-29";state.total=11000;state.guest="Hóspede Sintético";state.clientName=null;state.channel="Booking.com";state.charges=[manualConsumption];
   state.cancel.mockReset().mockReturnValue({xml:"verified-cancellation",event:101101});
+  state.signCancel.mockReset().mockReturnValue("signed-cancellation");state.registered.mockReset().mockReturnValue({xml:"registered-cancellation",event:101101});
   state.post.mockReset();state.sign.mockReset().mockReturnValue("signed-synthetic");state.verify.mockReset().mockReturnValue({xml:"verified",number:"999",key:"1".repeat(50)});
   for(const [key,value]of Object.entries({SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"synthetic",FISCAL_ISSUANCE_KEY_BASE64:Buffer.alloc(32,1).toString("base64"),FISCAL_NFSE_PFX_BASE64:"synthetic",FISCAL_NFSE_PFX_PASSPHRASE:"synthetic",FISCAL_NFSE_ISSUANCE_ENABLED:"true"}))vi.stubEnv(key,value);
 });
@@ -147,6 +151,77 @@ describe("explicit reservation issuance workflow",()=>{
     state.post.mockResolvedValue({status:200,data:{}});state.cancel.mockImplementation(()=>{throw new Error("CANCELLATION_INVALID");});
     await expect(checkInvoice("QA","synthetic-actor",String(state.row!.id))).rejects.toThrow("CANCELLATION_INVALID");
     expect(state.row!.status).toBe("issued");expect(state.post.mock.calls.every(c=>c.length===1)).toBe(true);
+  });
+});
+describe("cancelamento da NFS-e pelo sistema (evento 101101)",()=>{
+  async function issued(){
+    await prepareInvoice("QA",recipient,0,"synthetic-actor");
+    state.post.mockResolvedValueOnce({status:404,data:{}}).mockResolvedValueOnce({status:201,data:{}})
+      .mockResolvedValueOnce({status:200,data:{tipoAmbiente:1,chaveAcesso:"1".repeat(50)}}).mockResolvedValueOnce({status:200,data:{nfseXmlGZipB64:"synthetic"}});
+    await authorizeInvoice("QA",1,"synthetic-actor");state.post.mockReset();state.sign.mockReset();
+  }
+  const reason={code:"1",text:"Nota emitida com o valor errado"};
+  it("consulta antes, assina o pedido, envia uma vez e grava o evento devolvido pelo portal",async()=>{
+    await issued();const id=String(state.row!.id);const revision=Number(state.row!.revision);
+    state.post.mockResolvedValueOnce({status:404,data:{}}).mockResolvedValueOnce({status:201,data:{tipoAmbiente:1,eventoXmlGZipB64:"synthetic"}});
+    expect(await cancelInvoice("QA",revision,"synthetic-actor",reason,id)).toMatchObject({status:"cancelled"});
+    expect(state.post.mock.calls.map(c=>c[0])).toEqual([`/nfse/${"1".repeat(50)}/eventos/101101/1`,`/nfse/${"1".repeat(50)}/eventos`]);
+    expect(state.post.mock.calls[1][1]).toBe("signed-cancellation");
+    expect(state.signCancel).toHaveBeenCalledWith({key:"1".repeat(50),code:"1",reason:"Nota emitida com o valor errado"});
+    expect(state.row).toMatchObject({status:"cancelled",number:"999"});
+    // O evento fica guardado na nota: o XML do cancelamento sai dela.
+    expect(await getInvoiceXmlSource(id,"cancellation")).toMatchObject({xml:"registered-cancellation"});
+  });
+  it("cancelamento que já existe no portal só é gravado: nada é enviado",async()=>{
+    await issued();state.post.mockResolvedValueOnce({status:200,data:{}});
+    expect(await cancelInvoice("QA",Number(state.row!.revision),"synthetic-actor",reason,String(state.row!.id))).toMatchObject({status:"cancelled"});
+    expect(state.post).toHaveBeenCalledTimes(1);expect(state.signCancel).not.toHaveBeenCalled();expect(state.row!.status).toBe("cancelled");
+  });
+  it("recusa do portal (prazo da prefeitura) não mexe na nota e traz os códigos",async()=>{
+    await issued();const before=structuredClone(state.row);
+    state.post.mockResolvedValueOnce({status:404,data:{}}).mockResolvedValueOnce({status:400,data:{erro:[{codigo:"E0822",descricao:"Fora do prazo"}]}}).mockResolvedValueOnce({status:404,data:{}});
+    const error=await cancelInvoice("QA",Number(state.row!.revision),"synthetic-actor",reason,String(state.row!.id)).catch(e=>e);
+    expect(error).toBeInstanceOf(InvoiceCancellationRejectedError);expect(error.errors).toEqual([{code:"E0822",description:"Fora do prazo"}]);
+    expect(state.row).toEqual(before);expect(state.post).toHaveBeenCalledTimes(3);
+  });
+  it("resposta perdida: confere no portal e nunca reenvia",async()=>{
+    await issued();
+    state.post.mockResolvedValueOnce({status:404,data:{}}).mockRejectedValueOnce(new Error("FISCAL_TRANSPORT_FAILED")).mockResolvedValueOnce({status:200,data:{}});
+    expect(await cancelInvoice("QA",Number(state.row!.revision),"synthetic-actor",reason,String(state.row!.id))).toMatchObject({status:"cancelled"});
+    expect(state.signCancel).toHaveBeenCalledTimes(1);expect(state.post.mock.calls.filter(c=>c.length===2)).toHaveLength(1);
+    await issuedAgain();
+    async function issuedAgain(){ /* a nota cancelada não é cancelada de novo */
+      state.post.mockReset();
+      expect(await cancelInvoice("QA",Number(state.row!.revision),"synthetic-actor",reason,String(state.row!.id))).toMatchObject({status:"cancelled"});
+      expect(state.post).not.toHaveBeenCalled();
+    }
+  });
+  it("sem confirmação do portal, a nota continua emitida e a resposta manda conferir",async()=>{
+    await issued();
+    state.post.mockResolvedValueOnce({status:404,data:{}}).mockRejectedValueOnce(new Error("FISCAL_TRANSPORT_FAILED")).mockResolvedValueOnce({status:404,data:{}});
+    await expect(cancelInvoice("QA",Number(state.row!.revision),"synthetic-actor",reason,String(state.row!.id))).rejects.toThrow("CANCELLATION_UNCONFIRMED");
+    expect(state.row!.status).toBe("issued");
+    state.post.mockReset().mockResolvedValueOnce({status:404,data:{}}).mockResolvedValueOnce({status:502,data:{}}).mockResolvedValueOnce({status:404,data:{}});
+    await expect(cancelInvoice("QA",Number(state.row!.revision),"synthetic-actor",reason,String(state.row!.id))).rejects.toThrow("CANCELLATION_UNCONFIRMED");
+    expect(state.row!.status).toBe("issued");
+  });
+  it("evento devolvido que não confere: vale só o que a consulta mostrar",async()=>{
+    await issued();state.registered.mockImplementation(()=>{throw new Error("CANCELLATION_INVALID");});
+    state.post.mockResolvedValueOnce({status:404,data:{}}).mockResolvedValueOnce({status:201,data:{eventoXmlGZipB64:"x"}}).mockResolvedValueOnce({status:200,data:{}});
+    expect(await cancelInvoice("QA",Number(state.row!.revision),"synthetic-actor",reason,String(state.row!.id))).toMatchObject({status:"cancelled"});
+    expect(await getInvoiceXmlSource(String(state.row!.id),"cancellation")).toMatchObject({xml:"verified-cancellation"});
+  });
+  it("nada é enviado com versão velha, nota não emitida, motivo inválido ou emissão desligada",async()=>{
+    await issued();const id=String(state.row!.id);const revision=Number(state.row!.revision);
+    await expect(cancelInvoice("QA",revision-1,"synthetic-actor",reason,id)).rejects.toThrow("INVOICE_CHANGED");
+    await expect(cancelInvoice("QA",revision,"synthetic-actor",{code:"3",text:reason.text},id)).rejects.toThrow("CANCEL_REASON_INVALID");
+    await expect(cancelInvoice("QA",revision,"synthetic-actor",{code:"1",text:"curto"},id)).rejects.toThrow("CANCEL_REASON_INVALID");
+    vi.stubEnv("FISCAL_NFSE_ISSUANCE_ENABLED","");
+    await expect(cancelInvoice("QA",revision,"synthetic-actor",reason,id)).rejects.toThrow("CERTIFICATE_MISSING");
+    expect(state.post).not.toHaveBeenCalled();expect(state.signCancel).not.toHaveBeenCalled();
+    vi.stubEnv("FISCAL_NFSE_ISSUANCE_ENABLED","true");state.row={...state.row!,status:"draft"};
+    await expect(cancelInvoice("QA",revision,"synthetic-actor",reason,id)).rejects.toThrow("INVOICE_CHANGED");
+    expect(state.post).not.toHaveBeenCalled();
   });
 });
 describe("valor que a pessoa confirmou (expectedAmountCents)",()=>{

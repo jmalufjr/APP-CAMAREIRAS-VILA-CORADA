@@ -3,12 +3,14 @@ import {NextRequest} from "next/server";
 vi.mock("server-only",()=>({}));
 const mocks=vi.hoisted(()=>{
   class InvoiceAmountChangedError extends Error { constructor(readonly amountCents:number){super("AMOUNT_CHANGED");} }
-  return {allowed:true,authorize:vi.fn(),prepare:vi.fn(),check:vi.fn(),source:vi.fn(),InvoiceAmountChangedError};
+  class InvoiceCancellationRejectedError extends Error { constructor(readonly errors:{code:string;description:string}[]){super("CANCELLATION_REJECTED");} }
+  return {allowed:true,authorize:vi.fn(),prepare:vi.fn(),check:vi.fn(),cancel:vi.fn(),source:vi.fn(),InvoiceAmountChangedError,InvoiceCancellationRejectedError};
 });
 vi.mock("@/gestao/lib/auth/manual-transaction-request-auth.server",()=>({requestSessionIdentity:()=>({username:"synthetic"})}));
 vi.mock("@/gestao/lib/integrations/fiscal/fiscal-auth.server",()=>({canStartFiscalSync:async()=>mocks.allowed}));
 vi.mock("@/gestao/lib/integrations/fiscal/invoice.server",()=>({authorizeInvoice:mocks.authorize,prepareInvoice:mocks.prepare,checkInvoice:mocks.check,
-  invoiceSource:mocks.source,InvoiceAmountChangedError:mocks.InvoiceAmountChangedError}));
+  invoiceSource:mocks.source,InvoiceAmountChangedError:mocks.InvoiceAmountChangedError,
+  cancelInvoice:mocks.cancel,InvoiceCancellationRejectedError:mocks.InvoiceCancellationRejectedError}));
 import {POST} from "./route";
 const req=(body:unknown,origin="https://example.test")=>new NextRequest("https://example.test/api/fiscal/issuance",{method:"POST",headers:{origin,"Content-Type":"application/json"},body:JSON.stringify(body)});
 const recipient={document:"",name:"",email:""};
@@ -35,6 +37,33 @@ describe("fiscal authorization route",()=>{
     expect(await result.json()).toEqual({ok:true,status:"cancelled",checkedAt:"2026-10-01T12:00:00Z"});
     expect(mocks.check).toHaveBeenCalledWith("QA","synthetic",invoiceId);
     expect(mocks.prepare).not.toHaveBeenCalled();expect(mocks.authorize).not.toHaveBeenCalled();
+  });
+});
+describe("cancelamento da nota de hospedagem pelo sistema",()=>{
+  const invoiceId="11111111-1111-4111-8111-111111111111";
+  const body={action:"cancel",confirmed:true,reference:"QA",revision:4,invoiceId,cancelCode:"1",cancelReason:"Nota emitida com o valor errado"};
+  it("só cancela com confirmação, id da nota, motivo e texto; repassa a versão que a pessoa viu",async()=>{
+    mocks.cancel.mockResolvedValue({status:"cancelled",checkedAt:"2026-12-19T12:00:00Z"});
+    for(const partial of [{confirmed:undefined},{invoiceId:undefined},{cancelCode:undefined},{cancelReason:undefined}])
+      expect((await POST(req({...body,...partial}))).status).toBe(409);
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    const result=await POST(req(body));
+    expect(await result.json()).toEqual({ok:true,status:"cancelled",checkedAt:"2026-12-19T12:00:00Z"});
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith("QA",4,"synthetic",{code:"1",text:"Nota emitida com o valor errado"},invoiceId);
+    expect(mocks.authorize).not.toHaveBeenCalled();expect(mocks.prepare).not.toHaveBeenCalled();
+  });
+  it("quem não pode emitir também não cancela",async()=>{
+    mocks.allowed=false;expect((await POST(req(body))).status).toBe(403);expect(mocks.cancel).not.toHaveBeenCalled();
+  });
+  it("recusa do portal vira frase: prazo da prefeitura explica a análise fiscal; outras trazem o texto do portal",async()=>{
+    mocks.cancel.mockRejectedValueOnce(new mocks.InvoiceCancellationRejectedError([{code:"E0822",description:"Fora do prazo"}]));
+    const late=await (await POST(req(body))).json();
+    expect(late).toMatchObject({ok:false,code:"CANCELLATION_REJECTED",portalCodes:["E0822"]});
+    expect(late.message).toContain("análise fiscal");expect(late.message).toContain("A nota continua emitida.");
+    mocks.cancel.mockRejectedValueOnce(new mocks.InvoiceCancellationRejectedError([{code:"E0840",description:"Evento já registrado"}]));
+    expect((await (await POST(req(body))).json()).message).toBe("O portal nacional recusou o cancelamento (E0840: Evento já registrado). A nota continua emitida.");
+    mocks.cancel.mockRejectedValueOnce(new Error("CANCELLATION_UNCONFIRMED"));
+    expect((await (await POST(req(body))).json()).message).toContain("Não envie de novo");
   });
 });
 describe("valor confirmado pela pessoa (expectedAmountCents)",()=>{

@@ -278,32 +278,87 @@ export async function authorizeInvoice(reference: string,revision: number,actor:
     await transition(claimed,"unknown",payload,actor).catch(() => undefined);
   }
 }
+/** A nota pelo id (quando a tela mandou) ou pela reserva. */
+async function invoiceRow(reference: string, invoiceId?: string): Promise<InvoiceRow|null> {
+  if (!invoiceId) return (await getRow(reference)).row;
+  if (!/^[0-9a-f-]{36}$/i.test(invoiceId)) throw new Error("INVALID_INPUT");
+  const {db,property}=await context();
+  const result=await db.from("reservation_invoices").select("*").eq("property_id",property).eq("id",invoiceId).maybeSingle();
+  if(result.error)throw new Error("FISCAL_UNAVAILABLE");
+  const row=result.data as InvoiceRow|null;
+  if(row&&row.property_id!==property)throw new Error("FISCAL_SCOPE_INVALID");
+  return row;
+}
+/**
+ * Pergunta ao portal se a nota emitida tem cancelamento (evento 101101). Tendo, grava a nota como cancelada com o
+ * XML do evento e devolve true; sem cancelamento (404), false. Nunca envia nada.
+ */
+async function readCancellation(row: InvoiceRow, payload: Payload, actor: string) {
+  const {fiscalRequest,verifyCancellation}=await import("./invoice-transport.server");
+  if (!payload.note) throw new Error("INVOICE_CHANGED");
+  const response=await fiscalRequest(`/nfse/${payload.note.key}/eventos/101101/1`);
+  if (response.status===404) return false;
+  if (response.status!==200) throw new Error("READBACK_UNAVAILABLE");
+  const cancellation=verifyCancellation(response.data,payload.note.key);
+  await transition(row,"cancelled",{...payload,cancellation},actor,row.number);
+  return true;
+}
 export async function checkInvoice(reference: string, actor: string, invoiceId?: string) {
   // Status belongs to the archived note, not to current Stays prices/availability.
-  let row: InvoiceRow|null;
-  if (invoiceId) {
-    if (!/^[0-9a-f-]{36}$/i.test(invoiceId)) throw new Error("INVALID_INPUT");
-    const {db,property}=await context();
-    const result=await db.from("reservation_invoices").select("*").eq("property_id",property).eq("id",invoiceId).maybeSingle();
-    if(result.error)throw new Error("FISCAL_UNAVAILABLE");
-    row=result.data as InvoiceRow|null;
-    if(row&&row.property_id!==property)throw new Error("FISCAL_SCOPE_INVALID");
-  } else ({row}=await getRow(reference));
+  const row=await invoiceRow(reference,invoiceId);
   if(row?.status==="cancelled")return {status:"cancelled" as const,checkedAt:new Date().toISOString()};
   if (row?.status === "issued") {
-    const {fiscalRequest,verifyCancellation}=await import("./invoice-transport.server");
     const payload=unseal(row);
     if (!payload.note) throw new Error("INVOICE_CHANGED");
-    const response=await fiscalRequest(`/nfse/${payload.note.key}/eventos/101101/1`);
-    if (response.status===404) return {status:"no_cancellation" as const,checkedAt:new Date().toISOString()};
-    if (response.status!==200) throw new Error("READBACK_UNAVAILABLE");
-    const cancellation=verifyCancellation(response.data,payload.note.key);
-    await transition(row,"cancelled",{...payload,cancellation},actor,row.number);
+    if (!await readCancellation(row,payload,actor)) return {status:"no_cancellation" as const,checkedAt:new Date().toISOString()};
     return {status:"cancelled" as const,checkedAt:new Date().toISOString()};
   }
   if (!row || !["unknown","submitting"].includes(row.status)) throw new Error("INVOICE_CHANGED");
   if (!await readback(row,unseal(row),actor)) throw new Error("READBACK_PENDING");
   return {status:"issued" as const,checkedAt:new Date().toISOString()};
+}
+
+/** O portal nacional recusou o pedido de cancelamento; a nota continua emitida. */
+export class InvoiceCancellationRejectedError extends Error {
+  constructor(readonly errors: {code:string;description:string}[]) { super("CANCELLATION_REJECTED"); this.name = "InvoiceCancellationRejectedError"; }
+}
+/**
+ * Cancela no portal nacional a NFS-e de hospedagem emitida: assina o pedido do evento 101101 (motivo 1, 2 ou 9 e o
+ * texto) e envia. Antes, e depois de qualquer resposta que não confirme, consulta o portal: cancelamento que já existe
+ * (feito no portal ou num envio cuja resposta se perdeu) só é gravado, nunca pedido de novo.
+ * expectedRevision é a versão que a pessoa viu: se a nota mudou desde então, nada é enviado.
+ */
+export async function cancelInvoice(reference: string, expectedRevision: number, actor: string,
+  reason: { code: string; text: string }, invoiceId?: string) {
+  if (!issuanceConfigured()) throw new Error("CERTIFICATE_MISSING");
+  const {fiscalRequest,signCancellation,verifyRegisteredCancellation,portalErrors,nfseCancelReasonText,NFSE_CANCEL_CODES}=await import("./invoice-transport.server");
+  if (!(NFSE_CANCEL_CODES as readonly string[]).includes(reason.code)) throw new Error("CANCEL_REASON_INVALID");
+  const text = nfseCancelReasonText(reason.text);
+  const row=await invoiceRow(reference,invoiceId);
+  if (row?.status==="cancelled") return {status:"cancelled" as const,checkedAt:new Date().toISOString()};
+  if (!row || row.status!=="issued" || row.revision!==expectedRevision) throw new Error("INVOICE_CHANGED");
+  const payload=unseal(row);
+  if (!payload.note) throw new Error("INVOICE_CHANGED");
+  const key=payload.note.key;
+  const done={status:"cancelled" as const,checkedAt:new Date().toISOString()};
+  if (await readCancellation(row,payload,actor)) return done;
+  const signed=signCancellation({key,code:reason.code as typeof NFSE_CANCEL_CODES[number],reason:text});
+  let result: Awaited<ReturnType<typeof fiscalRequest>>;
+  try { result=await fiscalRequest(`/nfse/${key}/eventos`,signed); }
+  catch {
+    // A resposta pode ter se perdido depois do registro: o portal diz se cancelou. Nunca reenvia aqui.
+    if (await readCancellation(row,payload,actor).catch(() => false)) return done;
+    throw new Error("CANCELLATION_UNCONFIRMED");
+  }
+  if (result.status>=200 && result.status<300) {
+    let cancellation: ReturnType<typeof verifyRegisteredCancellation>|null=null;
+    try { cancellation=verifyRegisteredCancellation(result.data,key); } catch { /* confere pela consulta abaixo */ }
+    if (cancellation) { await transition(row,"cancelled",{...payload,cancellation},actor,row.number); return done; }
+  }
+  if (await readCancellation(row,payload,actor).catch(() => false)) return done;
+  const errors=portalErrors(result.data);
+  if (result.status>=400 && result.status<500 && errors.length) throw new InvoiceCancellationRejectedError(errors);
+  throw new Error("CANCELLATION_UNCONFIRMED");
 }
 
 /**

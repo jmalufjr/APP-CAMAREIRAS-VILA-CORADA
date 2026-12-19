@@ -24,7 +24,7 @@ import {
   accountActionFeedback, accountStateNotes, courtesyLines, cancelReasonError, cleanCancelReason, consumptionAccountActions, consumptionAmountLines, consumptionContentsHint, consumptionCoveredByLodging,
   feedbackForState, formatCents, formatDateTime, isOfficialConsumptionNote, isOfficialLodgingNote, isOpenNoteState, isTestEnvironment, issuedAccountWarnings, issuedNoteFacts,
   lodgingActions, lodgingBlocks, lodgingBreakdownLines, lodgingWaiverPanelActions, lodgingContentsText, lodgingXmlHref, noteConsumerLabel, notesIntroText, previewBlocks, testOnlyIssue,
-  blocksBeyondRoute, routeLink,
+  blocksBeyondRoute, routeLink, LODGING_CANCEL_MOTIVES, type LodgingCancelCode,
   type ConsumptionAccountPanel, type LodgingNotePanel, type NoteAmountLine, type NoteFact, type NoteFeedback, type ReservationNotesPanelData,
 } from "./reservation-notes-model";
 import { ISSUE_CONSUMPTION_NOTE_LABEL } from "@/gestao/lib/integrations/fiscal/consumption-note-routing";
@@ -188,26 +188,33 @@ type CardShell = { busy: boolean; feedback?: NoteFeedback | null };
 // Hospedagem (NFS-e)
 // ---------------------------------------------------------------------------------------------------------------
 
-/** O que a pessoa lê antes de conferir o cancelamento: a nota de hospedagem é cancelada no portal, não aqui. */
-export function LodgingCancelContent({ number }: { number: string | null }) {
+/** O que a pessoa lê antes de cancelar a nota de hospedagem: o cancelamento vai para o portal e não tem volta. */
+export function LodgingCancelContent({ number, amountCents }: { number: string | null; amountCents?: number | null }) {
+  const amount = formatCents(amountCents ?? null, "");
   return <>
-    <p className={styles.confirmSentence}>A nota de hospedagem{number ? ` NFS-e ${number}` : ""} é cancelada no portal nacional da nota de serviço.</p>
-    <p className={styles.hint}>Depois de cancelar lá, confirme aqui para liberar uma nova emissão. Este botão só consulta: não cancela nem emite nada.</p>
+    <p className={styles.confirmSentence}>Cancelar a nota de hospedagem{number ? ` NFS-e ${number}` : ""}{amount ? ` de ${amount}` : ""} no portal nacional da nota de serviço?</p>
+    <p className={styles.hint}>O cancelamento é definitivo: a nota deixa de valer e fica no histórico. Depois dá para emitir uma nota nova.
+      {" "}Se o prazo da prefeitura já passou, o portal recusa e nada muda aqui.</p>
   </>;
 }
 
-export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy, feedback, expected, onIssue, onCheck, onWaiver }: CardShell & {
+export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy, feedback, expected, onIssue, onCheck, onCancel, onWaiver }: CardShell & {
   lodging: LodgingNotePanel; canWrite: boolean; checkoutPassed: boolean;
   /** Estágio da estadia, o mesmo que os selos usam: reserva cancelada sem nota não tem o que emitir. */
   stage?: string | null;
   /** Valor atual da reserva, para avisar quando a nota emitida ficou diferente. */
   expected?: LodgingExpectedAmounts | null;
   /** Abre a confirmação de emissão. */ onIssue: () => void; onCheck: () => Promise<void>;
+  /** Cancela a nota emitida no portal (motivo 1, 2 ou 9 e o texto); true = cancelada. Sem ele, o diálogo só confere. */
+  onCancel?: (code: LodgingCancelCode, reason: string) => Promise<boolean>;
   /** Marca ("mark") ou desfaz ("remove") a cortesia 100% sem nota; true = deu certo. Sem ele, os botões não aparecem. */
   onWaiver?: (mode: "mark" | "remove", note: string) => Promise<boolean>;
 }) {
   const fieldId = useId();
   const [cancelling, setCancelling] = useState(false);
+  const [cancelCode, setCancelCode] = useState<LodgingCancelCode | "">("");
+  const [cancelReason, setCancelReason] = useState("");
+  const cancelReasonProblem = cancelReasonError(cancelReason);
   const [waiving, setWaiving] = useState<"mark" | "remove" | null>(null);
   const [waiverNote, setWaiverNote] = useState("");
   const waiverActions = onWaiver ? lodgingWaiverPanelActions(lodging, canWrite) : { waive: false, unwaive: false };
@@ -237,6 +244,14 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
   const cancelXmlHref = showXml && lodging.status === "cancelled" ? `${xmlHref}${xmlHref!.includes("?") ? "&" : "?"}tipo=cancelamento` : null;
 
   async function confirmCancel() {
+    if (!onCancel) { await onCheck(); setCancelling(false); return; }
+    if (!cancelCode || cancelReasonProblem) return;
+    // Deu certo ou não, a confirmação fecha: o resultado aparece no cartão (feedback).
+    const done = await onCancel(cancelCode, cleanCancelReason(cancelReason));
+    if (done) { setCancelCode(""); setCancelReason(""); }
+    setCancelling(false);
+  }
+  async function checkInstead() {
     await onCheck();
     setCancelling(false);
   }
@@ -311,10 +326,26 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
           onChange={event => setWaiverNote(event.target.value)} placeholder="Ex.: cortesia autorizada pela direção."/></label> : null}
     </ConfirmDialog>
 
-    <ConfirmDialog open={cancelling} title="Cancelar nota de hospedagem" confirmLabel="Já cancelei no portal — conferir" busyLabel="Consultando…" busy={busy}
+    {onCancel ? <ConfirmDialog open={cancelling} title="Cancelar nota de hospedagem" confirmLabel="Cancelar a nota" busyLabel="Cancelando…" busy={busy} danger
+      disabled={!cancelCode || cancelReasonProblem !== null} onClose={() => setCancelling(false)} onConfirm={() => void confirmCancel()}>
+      <LodgingCancelContent number={lodging.number} amountCents={issuedCents}/>
+      <label className={styles.reason} htmlFor={`${fieldId}-cancel-code`}><span>Motivo</span>
+        <select id={`${fieldId}-cancel-code`} value={cancelCode} disabled={busy} onChange={event => setCancelCode(event.target.value as LodgingCancelCode | "")}>
+          <option value="">Escolha o motivo</option>
+          {LODGING_CANCEL_MOTIVES.map(motive => <option key={motive.code} value={motive.code}>{motive.label}</option>)}
+        </select></label>
+      <label className={styles.reason} htmlFor={`${fieldId}-cancel-reason`}><span>Explique o cancelamento</span>
+        <textarea id={`${fieldId}-cancel-reason`} rows={3} maxLength={CANCEL_REASON_MAX} value={cancelReason} disabled={busy} onChange={event => setCancelReason(event.target.value)}
+          aria-invalid={cancelReason.length > 0 && cancelReasonProblem !== null} aria-describedby={`${fieldId}-cancel-reason-help`}
+          placeholder="Ex.: nota emitida com o valor errado, será emitida de novo."/></label>
+      <p id={`${fieldId}-cancel-reason-help`} className={cancelReason.length > 0 && cancelReasonProblem ? styles.inlineError : styles.hint}>
+        {cancelReasonProblem ?? `Explicação com ${cleanCancelReason(cancelReason).length} caracteres.`} Mínimo de {CANCEL_REASON_MIN}, máximo de {CANCEL_REASON_MAX}.</p>
+      <p className={styles.hint}>Já cancelou no portal? <button type="button" className={styles.ghost} disabled={busy} onClick={() => void checkInstead()}>Só conferir no portal</button></p>
+    </ConfirmDialog> : <ConfirmDialog open={cancelling} title="Cancelar nota de hospedagem" confirmLabel="Já cancelei no portal — conferir" busyLabel="Consultando…" busy={busy}
       onClose={() => setCancelling(false)} onConfirm={() => void confirmCancel()}>
-      <LodgingCancelContent number={lodging.number}/>
-    </ConfirmDialog>
+      <p className={styles.confirmSentence}>A nota de hospedagem{lodging.number ? ` NFS-e ${lodging.number}` : ""} é cancelada no portal nacional da nota de serviço.</p>
+      <p className={styles.hint}>Depois de cancelar lá, confirme aqui para liberar uma nova emissão. Este botão só consulta: não cancela nem emite nada.</p>
+    </ConfirmDialog>}
   </article>;
 }
 
@@ -635,6 +666,17 @@ export function ReservationNotesPanel({ reference, initial, checkoutPassed, stag
     else say("lodging", fresh ? feedbackForState("lodging", fresh.lodging.state) : UNREAD_FEEDBACK);
   });
 
+  /** Cancela a nota de hospedagem no portal nacional; relê o painel e diz no cartão o que aconteceu. */
+  const cancelLodging = (code: LodgingCancelCode, reason: string) => run<boolean>("lodging", false, async () => {
+    if (!data || !data.lodging.invoiceId) return false;
+    const result = await postFiscal("/api/fiscal/issuance", { action: "cancel", confirmed: true, reference, revision: data.lodging.revision,
+      invoiceId: data.lodging.invoiceId, cancelCode: code, cancelReason: reason }, "Não foi possível cancelar agora. Confira a situação da nota antes de tentar de novo.");
+    const fresh = await reread();
+    if (!result.ok) { say("lodging", { tone: "danger", message: result.message }); return false; }
+    say("lodging", { tone: "success", message: `Nota de hospedagem${data.lodging.number ? ` NFS-e ${data.lodging.number}` : ""} cancelada no portal nacional.${fresh ? "" : " Atualize a página para ver a situação."}` });
+    return true;
+  });
+
   /** Cortesia 100% sem nota de hospedagem: marca ou desfaz, relê o painel e avisa o resto da página. */
   const changeWaiver = (mode: "mark" | "remove", note: string) => run<boolean>("lodging", false, async () => {
     const result = await postFiscal("/api/fiscal/cortesia", mode === "mark" ? { action: "mark", reference, note: note.trim() || undefined } : { action: "remove", reference },
@@ -688,7 +730,7 @@ export function ReservationNotesPanel({ reference, initial, checkoutPassed, stag
       {data ? <>
         <LodgingNoteCard key={`${data.lodging.invoiceId ?? "nova"}:${data.lodging.revision}`} lodging={data.lodging} canWrite={data.canWrite}
           checkoutPassed={checkoutPassed} stage={stage} busy={busyKey !== null} feedback={feedback.lodging} expected={expected}
-          onIssue={() => startIssue({ kind: "lodging" })} onCheck={checkLodging} onWaiver={changeWaiver}/>
+          onIssue={() => startIssue({ kind: "lodging" })} onCheck={checkLodging} onCancel={cancelLodging} onWaiver={changeWaiver}/>
         <ConsumptionNoteCard consumption={data.consumption} lodging={data.lodging} canWrite={data.canWrite} busyKey={busyKey} feedback={feedback}
           onIssue={accountId => startIssue({ kind: "consumption", accountId })} onQuery={queryConsumption} onCancel={cancelConsumption}/>
       </> : <>

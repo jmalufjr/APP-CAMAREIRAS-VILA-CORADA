@@ -552,6 +552,13 @@ export function parseConsumerCpf(input: string): ConsumerCpfResult {
   return { ok: true, cpf: digits };
 }
 
+/** Motivos do cancelamento da NFS-e no leiaute nacional (cMotivo): o código vai para o portal. */
+export const LODGING_CANCEL_MOTIVES = [
+  { code: "1", label: "Erro na emissão" },
+  { code: "2", label: "Serviço não prestado" },
+  { code: "9", label: "Outro motivo" },
+] as const;
+export type LodgingCancelCode = typeof LODGING_CANCEL_MOTIVES[number]["code"];
 export const CANCEL_REASON_MIN = 15;
 export const CANCEL_REASON_MAX = 255;
 /** Motivo do cancelamento sem espaços sobrando; a SEFAZ exige de 15 a 255 caracteres. */
@@ -806,7 +813,7 @@ export function lodgingActions(lodging: LodgingNotePanel, canWrite: boolean, blo
     issue: canWrite && !blocked && open && !lodging.waiver && isOpenNoteState(lodging.state) && typeof lodging.amountCents === "number" && lodging.amountCents > 0,
     query: canWrite && lodging.state === "processing",
     files: !!lodging.invoiceId && (lodging.status === "issued" || lodging.status === "cancelled") && lodging.filesAvailable !== false,
-    // A nota de hospedagem é cancelada no portal nacional; aqui só se confere se o cancelamento já consta.
+    // Cancela no portal nacional pelo sistema (ou só confere um cancelamento feito lá).
     cancel: canWrite && lodging.status === "issued",
   };
 }

@@ -130,10 +130,11 @@ describe("cartão da nota de hospedagem", () => {
     for (const text of ["Emitida", "NFS-e 321", "Ver PDF", "Empresa Sintética Ltda (CNPJ **.222.333/0001-**)", "Cancelar nota"])
       expect(html).toContain(text);
     expect(html).not.toContain(">Emitir nota<");
-    // "Cancelar nota" abre a explicação: a nota de hospedagem é cancelada no portal, e o botão de lá só confere.
-    const cancel = plain(renderToStaticMarkup(<LodgingCancelContent number="321"/>));
-    expect(cancel).toContain("A nota de hospedagem NFS-e 321 é cancelada no portal nacional da nota de serviço.");
-    expect(cancel).toContain("Este botão só consulta: não cancela nem emite nada.");
+    // "Cancelar nota" abre a confirmação do cancelamento de verdade, no portal nacional, com o valor.
+    const cancel = plain(renderToStaticMarkup(<LodgingCancelContent number="321" amountCents={416900}/>));
+    expect(cancel).toContain("Cancelar a nota de hospedagem NFS-e 321 de R$");
+    expect(cancel).toContain("no portal nacional da nota de serviço?");
+    expect(cancel).toContain("O cancelamento é definitivo");
     expect(html).not.toContain("portal nacional");
     // Nota emitida sem ninguém identificado diz isso, em vez de "a definir".
     expect(lodgingCard(lodging({ state: "issued", status: "issued", invoiceId: INVOICE, number: "321" }))).toContain("<strong>Sem identificação</strong>");

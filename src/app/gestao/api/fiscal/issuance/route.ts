@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requestSessionIdentity } from "@/gestao/lib/auth/manual-transaction-request-auth.server";
 import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
-import { InvoiceAmountChangedError, authorizeInvoice, checkInvoice, invoiceSource, prepareInvoice } from "@/gestao/lib/integrations/fiscal/invoice.server";
+import { InvoiceAmountChangedError, InvoiceCancellationRejectedError, authorizeInvoice, cancelInvoice, checkInvoice, invoiceSource, prepareInvoice } from "@/gestao/lib/integrations/fiscal/invoice.server";
 import { parseRecipient } from "@/gestao/lib/integrations/fiscal/invoice";
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -27,10 +27,22 @@ const MESSAGES: Record<string,string> = {
   READBACK_UNAVAILABLE:"O portal nacional não respondeu à consulta. A nota não foi alterada; tente novamente em instantes.",
   CANCELLATION_INVALID:"O evento recebido não confirmou um cancelamento válido desta nota. A emissão continua bloqueada; confira no portal e tente consultar novamente.",
   FISCAL_TRANSPORT_FAILED:"Não foi possível conectar ao portal nacional. Nenhuma nota foi emitida ou cancelada por esta consulta.",
+  CANCEL_REASON_INVALID:"Escolha o motivo e explique o cancelamento com 15 a 255 caracteres, sem emojis. Nada foi enviado.",
+  CANCELLATION_KEY_INVALID:"A chave desta nota não é de uma nota da Vila Corada. Nada foi enviado.",
+  CANCELLATION_UNCONFIRMED:"O pedido de cancelamento foi enviado, mas o portal nacional não confirmou. Não envie de novo: use \"Já cancelei no portal: conferir\" em instantes para ver o resultado.",
 };
+/** Recusa do portal ao pedido de cancelamento: o que fazer em cada regra conhecida, e o texto do portal nas outras. */
+function cancellationRejected(error: InvoiceCancellationRejectedError) {
+  const codes = error.errors.map(entry => entry.code);
+  if (codes.includes("E0822")) return "Passou o prazo da prefeitura para cancelar esta nota direto. Agora o cancelamento só sai por análise fiscal, pedida no portal nacional. A nota continua emitida.";
+  if (codes.includes("E0823")) return "A prefeitura não permite cancelar direto uma nota com esse valor. O cancelamento só sai por análise fiscal, pedida no portal nacional. A nota continua emitida.";
+  if (codes.includes("E0824")) return "A prefeitura não permite cancelar direto uma nota sem tomador identificado. O cancelamento só sai por análise fiscal, pedida no portal nacional. A nota continua emitida.";
+  const detail = error.errors.map(entry => [entry.code, entry.description].filter(Boolean).join(": ")).join("; ");
+  return `O portal nacional recusou o cancelamento${detail ? ` (${detail})` : ""}. A nota continua emitida.`;
+}
 const FALLBACK = "Não foi possível concluir. Atualize a página e confira a situação da nota antes de tentar novamente.";
 /**
- * Nota de hospedagem (NFS-e): preparar, emitir e consultar.
+ * Nota de hospedagem (NFS-e): preparar, emitir, consultar e cancelar.
  * expectedAmountCents é o valor que a pessoa VIU na confirmação. Em "authorize" ele é obrigatório; em "prepare" é
  * conferido quando vem. Se o valor recalculado agora for outro, nada é gravado nem enviado e a resposta é
  * 409 { ok:false, code:"AMOUNT_CHANGED", message, amountCents }, para a tela pedir a confirmação com o valor novo.
@@ -63,12 +75,20 @@ export async function POST(request: NextRequest) {
       if(body.invoiceId!==undefined&&(typeof body.invoiceId!=="string"||!/^[0-9a-f-]{36}$/i.test(body.invoiceId)))throw new Error("INVALID_INPUT");
       const result=await checkInvoice(body.reference,identity!.username,body.invoiceId);
       return NextResponse.json({ok:true,...result},{headers});
+    } else if (body.action === "cancel" && body.confirmed === true) {
+      // Cancelamento de verdade no portal: exige o id da nota que a pessoa viu, o motivo (1, 2 ou 9) e o texto.
+      if(typeof body.invoiceId!=="string"||!/^[0-9a-f-]{36}$/i.test(body.invoiceId))throw new Error("INVALID_INPUT");
+      if(typeof body.cancelCode!=="string"||typeof body.cancelReason!=="string")throw new Error("CANCEL_REASON_INVALID");
+      const result=await cancelInvoice(body.reference,body.revision,identity!.username,{code:body.cancelCode,text:body.cancelReason},body.invoiceId);
+      return NextResponse.json({ok:true,...result},{headers});
     }
     else throw new Error("INVALID_INPUT");
     return NextResponse.json({ok:true},{headers});
   } catch (error) {
     if (error instanceof InvoiceAmountChangedError)
       return failure("AMOUNT_CHANGED",`O valor da nota mudou para ${money(error.amountCents)}. Confira e confirme de novo.`,409,{amountCents:error.amountCents});
+    if (error instanceof InvoiceCancellationRejectedError)
+      return failure("CANCELLATION_REJECTED",cancellationRejected(error),409,{portalCodes:error.errors.map(entry => entry.code)});
     const code = error instanceof Error ? error.message : "";
     return failure(MESSAGES[code] ? code : "ISSUANCE_FAILED",MESSAGES[code] ?? FALLBACK,409);
   }
