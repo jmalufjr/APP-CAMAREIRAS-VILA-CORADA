@@ -104,6 +104,8 @@ export type LodgingNoteCard = {
   canWaive: boolean;
   /** false = nota emitida fora do sistema que ainda não foi ligada à nota do portal nacional: não há PDF nem XML. */
   filesAvailable?: boolean;
+  /** Notas de hospedagem desta reserva canceladas antes da nota de agora (a mais recente primeiro): o PDF continua disponível. */
+  cancelledNotes?: { number: string; cancelledAt: string | null }[];
 };
 export type ConsumptionAccountCard = {
   /** Chave da nota: a conta do aplicativo ou, no consumo lançado à mão, a cobrança da reserva. */
@@ -298,6 +300,7 @@ async function lodgingCard(reference: string, externalId: string): Promise<{ car
       blocks, manageHref, pdfHref: downloadable ? pdfHref(invoice!.id) : null, xmlHref: downloadable ? xmlHref(invoice!.id) : null,
       // A nota aqui tem valor (> R$ 0,00): cortesia 100% não se aplica; só desfazer, se houver marcação.
       waiver, canWaive: false,
+      cancelledNotes: earlierCancelledNotes(editor.history, invoice),
     } };
   }
   // Sem os valores de hoje (Stays fora do ar, reserva cancelada...), a nota que já existe continua visível.
@@ -506,4 +509,21 @@ export function guestForNote(client: { name: string; email: string | null; cpf?:
 /** Bloqueios de uma conta numa lista só (os da conta primeiro, depois os de cada produto), para a tela. */
 export function accountBlocks(preview: NfceIssuePreview): NfceBlock[] {
   return [...preview.blocks, ...preview.items.flatMap(item => item.blocks)];
+}
+
+/**
+ * Notas canceladas da reserva que não são a nota de agora (a de agora já tem os próprios botões): uma por número,
+ * a mais recente primeiro. O histórico vem de reservation_invoice_events (getInvoiceEditor).
+ */
+export function earlierCancelledNotes(history: readonly { number: string | null; status: string; created_at: string }[] | null | undefined,
+  invoice: { status: string; number: string | null } | null | undefined): { number: string; cancelledAt: string | null }[] {
+  const current = invoice && (invoice.status === "issued" || invoice.status === "cancelled") ? invoice.number : null;
+  const seen = new Set<string>();
+  const notes: { number: string; cancelledAt: string | null }[] = [];
+  for (const event of history ?? []) {
+    if (event.status !== "cancelled" || !event.number || !/^\d{1,20}$/.test(event.number) || event.number === current || seen.has(event.number)) continue;
+    seen.add(event.number);
+    notes.push({ number: event.number, cancelledAt: typeof event.created_at === "string" ? event.created_at : null });
+  }
+  return notes.slice(0, 10);
 }

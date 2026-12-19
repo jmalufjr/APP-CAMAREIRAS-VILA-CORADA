@@ -18,7 +18,7 @@ type Props = {
 /**
  * A nota de hospedagem de uma reserva, na tela própria da área fiscal. A emissão usa a MESMA confirmação do painel da
  * reserva e da lista "Emitir notas" (CPF ou CNPJ com conferência e busca, valor e confirmação num passo só). Aqui
- * ficam só as consultas ao portal: o cancelamento de uma nota emitida e o resultado de um envio sem resposta.
+ * fica só a consulta do resultado de um envio sem resposta; o cancelamento é feito no cartão da reserva.
  */
 export function InvoiceFormView(props: Props) {
   const router = useRouter();
@@ -39,9 +39,7 @@ export function InvoiceFormView(props: Props) {
       const response = await fetch(gestaoPath("/api/fiscal/issuance"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const result = await response.json().catch(() => null);
       if (!response.ok || result?.ok === false) { setError(invoiceFailure(result).message); return; }
-      setFeedback(result.status === "cancelled" ? "Cancelamento confirmado. Já dá para emitir uma nota nova, que só sai com a sua confirmação."
-        : result.status === "issued" ? "Emissão confirmada no portal nacional."
-        : "Consulta concluída: o portal nacional não mostra cancelamento desta nota. Nada foi alterado.");
+      setFeedback(result.status === "issued" ? "Emissão confirmada no portal nacional." : "Consulta concluída. Nada foi alterado.");
       if (result.status !== "no_cancellation") startRefresh(() => router.refresh());
     } catch {
       setError("Falha de comunicação. Atualize a página e confira a situação antes de continuar.");
@@ -56,15 +54,9 @@ export function InvoiceFormView(props: Props) {
   </>;
   const readOnly = !props.canWrite ? <InlineNotice>Seu acesso permite consultar. A emissão e as consultas ao portal exigem um administrador.</InlineNotice> : null;
 
-  if (props.status === "issued") return <div className={styles.form} aria-busy={busy}>
-    <div className={styles.approval}><strong>Cancelou esta nota no portal?</strong>
-      <p className={styles.hint}>Consulte o cancelamento para liberar uma nota nova. Esta ação só consulta o portal nacional: não cancela nem emite notas.
-        {" "}Para cancelar pelo sistema, abra a reserva e use “Cancelar nota” no cartão da hospedagem.</p>
-      <div className={styles.formActions}><Button variant="secondary" icon="refresh" disabled={busy || !props.canWrite} onClick={check}>{busy ? "Consultando cancelamento…" : "Verificar cancelamento no portal"}</Button></div>
-      {messages}
-    </div>
-    <p className={styles.hint}>Enquanto não houver cancelamento confirmado, outra emissão fica bloqueada para evitar duplicidade.</p>
-    {readOnly}
+  if (props.status === "issued") return <div className={styles.form}>
+    <p className={styles.hint}>Para cancelar esta nota, abra a reserva e use “Cancelar nota” no cartão da hospedagem: o cancelamento vai direto para o portal nacional.
+      {" "}Enquanto ela estiver emitida, outra emissão fica bloqueada para evitar duplicidade.</p>
   </div>;
 
   if (props.status === "unknown" || props.status === "submitting") return <div className={styles.form} aria-busy={busy}>

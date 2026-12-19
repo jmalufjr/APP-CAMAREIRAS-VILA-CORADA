@@ -42,7 +42,7 @@ const consumption = (accounts: ConsumptionAccountPanel[], extra: Partial<Reserva
 const lodgingCard = (value: LodgingNotePanel, options: { canWrite?: boolean; checkoutPassed?: boolean; busy?: boolean; stage?: string;
   expected?: { totalCents?: number | null; lodgingOnlyCents?: number | null } | null } = {}) =>
   plain(renderToStaticMarkup(<LodgingNoteCard lodging={value} canWrite={options.canWrite ?? true} checkoutPassed={options.checkoutPassed ?? true}
-    stage={options.stage} expected={options.expected} busy={options.busy ?? false} onIssue={open} onCheck={noop}/>));
+    stage={options.stage} expected={options.expected} busy={options.busy ?? false} onIssue={open} onCheck={noop} onCancel={never}/>));
 const accountCard = (value: ConsumptionAccountPanel, options: { canWrite?: boolean; test?: boolean; busy?: boolean; covered?: boolean; feedback?: NoteFeedback | null } = {}) =>
   plain(renderToStaticMarkup(<ConsumptionAccountCard account={value} canWrite={options.canWrite ?? true} test={options.test ?? false}
     covered={options.covered} busy={options.busy ?? false} feedback={options.feedback} onIssue={open} onQuery={noop} onCancel={never}/>));
@@ -136,6 +136,10 @@ describe("cartão da nota de hospedagem", () => {
     expect(cancel).toContain("no portal nacional da nota de serviço?");
     expect(cancel).toContain("O cancelamento é definitivo");
     expect(html).not.toContain("portal nacional");
+    // Sem quem cancele (onCancel), o botão não aparece: não sobra mais a opção de só conferir no portal.
+    const withoutCancel = plain(renderToStaticMarkup(<LodgingNoteCard lodging={lodging({ state: "issued", status: "issued", invoiceId: INVOICE, number: "321" })}
+      canWrite checkoutPassed busy={false} onIssue={open} onCheck={noop}/>));
+    expect(withoutCancel).not.toContain("Cancelar nota");expect(withoutCancel).not.toContain("conferir no portal");
     // Nota emitida sem ninguém identificado diz isso, em vez de "a definir".
     expect(lodgingCard(lodging({ state: "issued", status: "issued", invoiceId: INVOICE, number: "321" }))).toContain("<strong>Sem identificação</strong>");
   });
@@ -861,5 +865,16 @@ describe("os dois cartões ficam alinhados mesmo com aviso da reserva no consumo
     expect(two.split("AVISO-DA-RESERVA").length).toBe(2);
     // Sem conta nenhuma, o aviso também fica dentro da folha.
     expect(consumptionCard(consumption([], { blocks: [{ code: "SOURCE_UNAVAILABLE", message: "AVISO-DA-RESERVA" }] }))).toMatch(/<\/header><div class="[^"]*sheet[^"]*">.*AVISO-DA-RESERVA/);
+  });
+});
+
+describe("notas de hospedagem canceladas antes da nota de agora", () => {
+  it("o PDF de cada nota cancelada continua no cartão, mesmo depois de uma nota nova", () => {
+    const html = lodgingCard(lodging({ state: "issued", status: "issued", invoiceId: INVOICE, number: "330", cancelledNotes: [{ number: "316", cancelledAt: "2026-12-19T17:47:09Z" }] }));
+    expect(html).toContain("PDF da NFS-e 316 (cancelada)");
+    expect(lodgingCard(lodging({ state: "pending", status: "draft", invoiceId: INVOICE, cancelledNotes: [{ number: "316", cancelledAt: null }] }))).toContain("PDF da NFS-e 316 (cancelada)");
+    // Sem a linha da nota, ou com arquivos indisponíveis, não há de onde abrir o PDF.
+    expect(lodgingCard(lodging({ cancelledNotes: [{ number: "316", cancelledAt: null }] }))).not.toContain("PDF da NFS-e 316");
+    expect(lodgingCard(lodging({ invoiceId: INVOICE, filesAvailable: false, cancelledNotes: [{ number: "316", cancelledAt: null }] }))).not.toContain("PDF da NFS-e 316");
   });
 });

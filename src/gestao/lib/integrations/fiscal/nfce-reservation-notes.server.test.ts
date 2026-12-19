@@ -47,7 +47,7 @@ vi.mock("./notes-read.server", () => ({
   listNfceConsumers: async (ids: string[]) => { state.consumerCalls.push([...ids]); if (state.consumersError) throw state.consumersError; return state.consumers; } }));
 
 import { NfceError } from "./nfce-errors";
-import { ReservationNotesError, accountBlocks, getReservationNotesPanel, reservationNotesErrorMessage } from "./nfce-reservation-notes.server";
+import { ReservationNotesError, accountBlocks, earlierCancelledNotes, getReservationNotesPanel, reservationNotesErrorMessage } from "./nfce-reservation-notes.server";
 
 const PAID = "11111111-1111-4111-8111-111111111111";
 const OPEN = "22222222-2222-4222-8222-222222222222";
@@ -577,5 +577,24 @@ describe("painel da reserva: o cliente da nota de consumo (documento mascarado e
     // leitura que não achou a nota (mapa vazio) também vira null
     state.consumersError = null; state.consumers = new Map();
     expect((await getReservationNotesPanel("QA01")).consumption.accounts[0].consumer).toBeNull();
+  });
+});
+
+describe("earlierCancelledNotes", () => {
+  const history = [
+    { number: "330", status: "issued", created_at: "2026-12-20T10:00:00Z" },
+    { number: "316", status: "cancelled", created_at: "2026-12-19T17:47:09Z" },
+    { number: "316", status: "issued", created_at: "2026-12-14T21:10:55Z" },
+    { number: "301", status: "cancelled", created_at: "2026-12-01T10:00:00Z" },
+    { number: null, status: "cancelled", created_at: "2026-11-01T10:00:00Z" },
+  ];
+  it("lista as canceladas uma vez por número, sem a nota de agora", () => {
+    expect(earlierCancelledNotes(history, { status: "issued", number: "330" })).toEqual([
+      { number: "316", cancelledAt: "2026-12-19T17:47:09Z" }, { number: "301", cancelledAt: "2026-12-01T10:00:00Z" }]);
+    // A nota de agora é a própria 316 cancelada: ela já tem os botões dela.
+    expect(earlierCancelledNotes(history, { status: "cancelled", number: "316" }).map(note => note.number)).toEqual(["301"]);
+    // Rascunho novo depois do cancelamento: a 316 aparece.
+    expect(earlierCancelledNotes(history, { status: "draft", number: null }).map(note => note.number)).toEqual(["316", "301"]);
+    expect(earlierCancelledNotes(null, null)).toEqual([]);
   });
 });

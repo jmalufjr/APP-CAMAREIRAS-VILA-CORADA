@@ -29,7 +29,7 @@ const MESSAGES: Record<string,string> = {
   FISCAL_TRANSPORT_FAILED:"Não foi possível conectar ao portal nacional. Nenhuma nota foi emitida ou cancelada por esta consulta.",
   CANCEL_REASON_INVALID:"Escolha o motivo e explique o cancelamento com 15 a 255 caracteres, sem emojis. Nada foi enviado.",
   CANCELLATION_KEY_INVALID:"A chave desta nota não é de uma nota da Vila Corada. Nada foi enviado.",
-  CANCELLATION_UNCONFIRMED:"O pedido de cancelamento foi enviado, mas o portal nacional não confirmou. Não envie de novo: use \"Já cancelei no portal: conferir\" em instantes para ver o resultado.",
+  CANCELLATION_UNCONFIRMED:"O pedido de cancelamento foi enviado, mas o portal nacional não confirmou. Atualize a página em instantes: se a nota ainda aparecer emitida, pode pedir o cancelamento de novo, porque o sistema confere no portal antes de enviar.",
 };
 /** Recusa do portal ao pedido de cancelamento: o que fazer em cada regra conhecida, e o texto do portal nas outras. */
 function cancellationRejected(error: InvoiceCancellationRejectedError) {

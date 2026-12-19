@@ -47,9 +47,10 @@ describe("a nota de hospedagem da reserva na área fiscal usa a mesma confirmaç
 });
 
 describe("consultas ao portal ficam nesta tela", () => {
-  it("nota emitida: só a consulta do cancelamento, que não cancela nem emite", () => {
+  it("nota emitida: sem consulta ao portal; o cancelamento é feito no cartão da reserva", () => {
     const html = renderToStaticMarkup(<InvoiceFormView {...base} status="issued" />);
-    expect(html).toContain("Verificar cancelamento no portal"); expect(html).toContain("não cancela nem emite notas");
+    expect(html).not.toContain("Verificar cancelamento no portal"); expect(html).not.toContain("<button");
+    expect(html).toContain("use “Cancelar nota” no cartão da hospedagem");
     expect(html).not.toContain(">Emitir nota<");
   });
   it("envio sem resposta: só a consulta do resultado, sem reenviar", () => {

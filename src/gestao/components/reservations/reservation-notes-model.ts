@@ -209,6 +209,8 @@ export type LodgingNotePanel = {
   canWaive?: boolean;
   /** false = nota emitida fora do sistema ainda sem o arquivo (não ligada à nota do portal nacional). */
   filesAvailable?: boolean;
+  /** Notas canceladas antes da nota de agora; o PDF delas continua disponível. */
+  cancelledNotes?: { number: string; cancelledAt: string | null }[];
 };
 /** O titular da reserva como a Stays tem cadastrado (ver ReservationNotesPanelData.guest). */
 export type ReservationGuest = {
@@ -471,6 +473,9 @@ function lodging(raw: unknown): LodgingNotePanel {
     xmlHref: safeAreaHref(source.xmlHref), manageHref: safeAreaHref(source.manageHref), blocks: noteBlocks,
     waiver: parseLodgingWaiver(source.waiver), canWaive: source.canWaive === true,
     ...(source.filesAvailable === false ? { filesAvailable: false } : {}),
+    cancelledNotes: Array.isArray(source.cancelledNotes) ? source.cancelledNotes.filter(isRecord)
+      .map(entry => ({ number: text(entry.number, 20), cancelledAt: text(entry.cancelledAt, 40) }))
+      .filter((entry): entry is { number: string; cancelledAt: string | null } => !!entry.number && /^\d{1,20}$/.test(entry.number)).slice(0, 10) : [],
   };
 }
 

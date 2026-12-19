@@ -63,7 +63,7 @@ describe("cancelamento da nota de hospedagem pelo sistema",()=>{
     mocks.cancel.mockRejectedValueOnce(new mocks.InvoiceCancellationRejectedError([{code:"E0840",description:"Evento já registrado"}]));
     expect((await (await POST(req(body))).json()).message).toBe("O portal nacional recusou o cancelamento (E0840: Evento já registrado). A nota continua emitida.");
     mocks.cancel.mockRejectedValueOnce(new Error("CANCELLATION_UNCONFIRMED"));
-    expect((await (await POST(req(body))).json()).message).toContain("Não envie de novo");
+    expect((await (await POST(req(body))).json()).message).toContain("o sistema confere no portal antes de enviar");
   });
 });
 describe("valor confirmado pela pessoa (expectedAmountCents)",()=>{

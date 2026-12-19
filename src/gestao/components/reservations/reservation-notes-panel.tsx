@@ -205,7 +205,7 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
   /** Valor atual da reserva, para avisar quando a nota emitida ficou diferente. */
   expected?: LodgingExpectedAmounts | null;
   /** Abre a confirmação de emissão. */ onIssue: () => void; onCheck: () => Promise<void>;
-  /** Cancela a nota emitida no portal (motivo 1, 2 ou 9 e o texto); true = cancelada. Sem ele, o diálogo só confere. */
+  /** Cancela a nota emitida no portal (motivo 1, 2 ou 9 e o texto); true = cancelada. Sem ele, o botão não aparece. */
   onCancel?: (code: LodgingCancelCode, reason: string) => Promise<boolean>;
   /** Marca ("mark") ou desfaz ("remove") a cortesia 100% sem nota; true = deu certo. Sem ele, os botões não aparecem. */
   onWaiver?: (mode: "mark" | "remove", note: string) => Promise<boolean>;
@@ -241,18 +241,15 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
     : open ? RECIPIENT_TO_CHOOSE : { value: lodging.recipient ? "Sem identificação" : "Não informado", note: null };
   const showPdf = actions.files && !!lodging.invoiceId;
   const showXml = actions.files && !!xmlHref;
+  // Notas canceladas antes da nota de agora: o PDF de cada uma continua à mão (pelo número, na mesma linha da nota).
+  const earlierCancelled = lodging.invoiceId && lodging.filesAvailable !== false ? lodging.cancelledNotes ?? [] : [];
   const cancelXmlHref = showXml && lodging.status === "cancelled" ? `${xmlHref}${xmlHref!.includes("?") ? "&" : "?"}tipo=cancelamento` : null;
 
   async function confirmCancel() {
-    if (!onCancel) { await onCheck(); setCancelling(false); return; }
-    if (!cancelCode || cancelReasonProblem) return;
+    if (!onCancel || !cancelCode || cancelReasonProblem) return;
     // Deu certo ou não, a confirmação fecha: o resultado aparece no cartão (feedback).
     const done = await onCancel(cancelCode, cleanCancelReason(cancelReason));
     if (done) { setCancelCode(""); setCancelReason(""); }
-    setCancelling(false);
-  }
-  async function checkInstead() {
-    await onCheck();
     setCancelling(false);
   }
   function openWaiver(mode: "mark" | "remove") { setWaiverNote(""); setWaiving(mode); }
@@ -293,6 +290,10 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
       {canPrepare ? <NoteBlockList blocks={blocks}/> : null}
       {canPrepare && !blocks.length && !actions.issue ? <p className={styles.notice}>Não foi possível calcular o valor desta nota agora. Atualize para tentar de novo; nada foi enviado.</p> : null}
       {!canWrite && open ? <p className={styles.hint}>Seu acesso permite consultar. Emitir a nota exige um administrador.</p> : null}
+      {earlierCancelled.length ? <div className={styles.detailsActions} aria-label="Notas de hospedagem canceladas desta reserva">
+        {earlierCancelled.map(note => <ReservationInvoicePdf key={note.number} id={lodging.invoiceId!} number={note.number} cancelled
+          label={`PDF da NFS-e ${note.number} (cancelada)`} triggerClassName={styles.secondary}/>)}
+      </div> : null}
       <Feedback value={feedback}/>
 
       {lodging.description || lodging.manageHref || cancelXmlHref ? <details className={styles.details}><summary>Detalhes</summary>
@@ -305,9 +306,9 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
       </details> : null}
 
       {canPrepare && actions.issue ? <p className={styles.barHint}>{ISSUE_HINT}</p> : null}
-      <ActionBar empty={!canPrepare && !showPdf && !showXml && !actions.cancel && !waiverActions.waive && !waiverActions.unwaive}
+      <ActionBar empty={!canPrepare && !showPdf && !showXml && !(actions.cancel && onCancel) && !waiverActions.waive && !waiverActions.unwaive}
         emptyNote={actions.query ? AWAITING_BAR_NOTE : undefined}
-        cancel={actions.cancel ? <button type="button" className={styles.dangerQuiet} disabled={busy} onClick={() => setCancelling(true)}>Cancelar nota</button> : null}>
+        cancel={actions.cancel && onCancel ? <button type="button" className={styles.dangerQuiet} disabled={busy} onClick={() => setCancelling(true)}>Cancelar nota</button> : null}>
         {canPrepare ? <button type="button" className={styles.button} disabled={busy || !actions.issue} onClick={onIssue}>
           {lodging.state === "cancelled" ? "Emitir nova nota" : "Emitir nota"}</button> : null}
         {showPdf ? <ReservationInvoicePdf id={lodging.invoiceId!} number={lodging.number} cancelled={lodging.status === "cancelled"} label="Ver PDF" triggerClassName={styles.secondary}/> : null}
@@ -340,12 +341,7 @@ export function LodgingNoteCard({ lodging, canWrite, checkoutPassed, stage, busy
           placeholder="Ex.: nota emitida com o valor errado, será emitida de novo."/></label>
       <p id={`${fieldId}-cancel-reason-help`} className={cancelReason.length > 0 && cancelReasonProblem ? styles.inlineError : styles.hint}>
         {cancelReasonProblem ?? `Explicação com ${cleanCancelReason(cancelReason).length} caracteres.`} Mínimo de {CANCEL_REASON_MIN}, máximo de {CANCEL_REASON_MAX}.</p>
-      <p className={styles.hint}>Já cancelou no portal? <button type="button" className={styles.ghost} disabled={busy} onClick={() => void checkInstead()}>Só conferir no portal</button></p>
-    </ConfirmDialog> : <ConfirmDialog open={cancelling} title="Cancelar nota de hospedagem" confirmLabel="Já cancelei no portal — conferir" busyLabel="Consultando…" busy={busy}
-      onClose={() => setCancelling(false)} onConfirm={() => void confirmCancel()}>
-      <p className={styles.confirmSentence}>A nota de hospedagem{lodging.number ? ` NFS-e ${lodging.number}` : ""} é cancelada no portal nacional da nota de serviço.</p>
-      <p className={styles.hint}>Depois de cancelar lá, confirme aqui para liberar uma nova emissão. Este botão só consulta: não cancela nem emite nada.</p>
-    </ConfirmDialog>}
+    </ConfirmDialog> : null}
   </article>;
 }
 

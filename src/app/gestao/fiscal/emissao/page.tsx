@@ -9,6 +9,7 @@ import { listPriceBooks } from "@/gestao/lib/finance/reservation-pricing.server"
 import { canStartFiscalSync } from "@/gestao/lib/integrations/fiscal/fiscal-auth.server";
 import { invoiceCheckoutPassed } from "@/gestao/lib/integrations/fiscal/invoice";
 import { getInvoiceEditor, issuanceConfigured } from "@/gestao/lib/integrations/fiscal/invoice.server";
+import { ReservationInvoicePdf } from "@/gestao/components/reservations/reservation-invoice-pdf";
 import { FISCAL_ENV } from "@/gestao/lib/integrations/fiscal/notes-contract";
 import { lodgingWaiverActions } from "@/gestao/lib/integrations/fiscal/lodging-waiver";
 import { getVisiblePrimaryGuestNames } from "@/gestao/lib/integrations/stays/stays-hospitality.server";
@@ -70,7 +71,8 @@ async function SelectedInvoice({ reference }: { reference: string }) {
         configured={issuanceConfigured()} canWrite={canWrite} />
     </Stack></div>
     {editor.history.length > 0 ? <Disclosure summary="Notas anteriores desta reserva">{editor.history.map((event, index) =>
-      <p className={styles.hint} key={index}>Nota nº {event.number} · {event.status === "cancelled" ? "Cancelada" : "Emitida"} · {new Date(event.created_at).toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" })}</p>)}</Disclosure> : null}
+      <p className={styles.hint} key={index}>Nota nº {event.number} · {event.status === "cancelled" ? "Cancelada" : "Emitida"} · {new Date(event.created_at).toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" })}
+        {invoice && event.number ? <>{" "}<ReservationInvoicePdf id={invoice.id} number={event.number} cancelled={event.status === "cancelled"} label="Ver PDF" quiet/></> : null}</p>)}</Disclosure> : null}
   </Section>;
 }
 
