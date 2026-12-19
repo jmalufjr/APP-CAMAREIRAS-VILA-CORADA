@@ -3,7 +3,7 @@
 import { useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import type { RecentlyPaidBill } from "@/lib/actions/room-bills";
+import type { RecentlyPaidBill, CancelledBill } from "@/lib/actions/room-bills";
 import { resendRoomBillReceipt, resurrectRoomBill } from "@/lib/actions/room-bills";
 import { ConsumptionMatrixTable } from "@/components/shared/consumption-matrix-table";
 import { ReactivationNotes } from "@/components/shared/reactivation-notes";
@@ -204,5 +204,110 @@ function PaidBillAccordionItem({ bill, isAdmin }: { bill: RecentlyPaidBill; isAd
         </div>
       </AccordionPanel>
     </AccordionItem>
+  );
+}
+
+const CANCEL_REASON_LABELS: Record<CancelledBill["reason"], string> = {
+  nao_consumiu: "Hóspede não consumiu (produtos voltaram ao estoque)",
+  cortesia: "Cortesia (produtos não voltaram ao estoque)",
+};
+
+// Contas canceladas pelo administrador: o que havia na conta quando foi cancelada, motivo, quem e quando.
+export function CancelledBillsCard({ bills, title, emptyText }: { bills: CancelledBill[]; title: string; emptyText: string }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        {bills.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-4 text-center">{emptyText}</p>
+        ) : (
+          <Accordion className="space-y-2">
+            {bills.map((bill) => (
+              <AccordionItem key={bill.bill_id} value={bill.bill_id}>
+                <AccordionTrigger>
+                  <span className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                    <span className="font-heading text-base">
+                      {roomSlotLabel(
+                        { room_number: bill.room_number, guestNameHint: bill.guestNameHint, stayCheckIn: bill.stayCheckIn, stayCheckOut: bill.stayCheckOut, isWalkin: bill.isWalkin },
+                        { withDates: true }
+                      )}
+                    </span>
+                    <Badge variant="destructive">Cancelada</Badge>
+                    <span className="text-xs text-muted-foreground">em {formatDateTimePt(bill.cancelledAt)}</span>
+                  </span>
+                  <span className="text-xs text-muted-foreground mr-2 line-through">R$ {bill.grandTotal.toFixed(2)}</span>
+                </AccordionTrigger>
+                <AccordionPanel>
+                  <div className="space-y-3 pt-3 text-sm">
+                    <p>
+                      <span className="font-medium">Motivo:</span> {CANCEL_REASON_LABELS[bill.reason]}
+                    </p>
+                    {bill.cancelledByName && <p className="text-xs text-muted-foreground">Cancelada por: {bill.cancelledByName}</p>}
+                    <div className="grid sm:grid-cols-2 gap-x-8 gap-y-4">
+                      {!bill.isWalkin && (
+                        <div className="space-y-1.5">
+                          <p className="text-xs font-medium text-muted-foreground">Frigobar (cancelado)</p>
+                          {bill.minibar.length === 0 ? (
+                            <p className="text-muted-foreground">Sem consumo.</p>
+                          ) : (
+                            bill.minibar.map((l) => (
+                              <div key={l.item} className="flex justify-between gap-3">
+                                <span>
+                                  {l.item} <span className="text-muted-foreground">× {l.quantity}</span>
+                                </span>
+                                <span>R$ {(l.quantity * l.price).toFixed(2)}</span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-medium text-muted-foreground">Comandas do bar (canceladas)</p>
+                        {bill.comandas.length === 0 ? (
+                          <p className="text-muted-foreground">Nenhuma comanda.</p>
+                        ) : (
+                          bill.comandas.map((c, i) => (
+                            <div key={`${c.number}-${i}`} className="space-y-0.5">
+                              <p className="text-xs font-medium">Comanda #{c.number ?? "—"} · R$ {c.total.toFixed(2)}</p>
+                              {c.items.map((l) => (
+                                <p key={l.item} className="text-xs text-muted-foreground">
+                                  {l.item} × {l.quantity}
+                                </p>
+                              ))}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                    <div className="border-t border-border pt-2 space-y-1 max-w-md text-xs text-muted-foreground">
+                      {!bill.isWalkin && (
+                        <div className="flex justify-between">
+                          <span>Frigobar</span>
+                          <span>R$ {bill.minibarTotal.toFixed(2)}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between">
+                        <span>Bar da piscina</span>
+                        <span>R$ {bill.barSubtotal.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Taxa de serviço (10%)</span>
+                        <span>R$ {bill.serviceCharge.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between text-sm font-medium text-foreground">
+                        <span>Valor cancelado</span>
+                        <span>R$ {bill.grandTotal.toFixed(2)}</span>
+                      </div>
+                    </div>
+                  </div>
+                </AccordionPanel>
+              </AccordionItem>
+            ))}
+          </Accordion>
+        )}
+      </CardContent>
+    </Card>
   );
 }

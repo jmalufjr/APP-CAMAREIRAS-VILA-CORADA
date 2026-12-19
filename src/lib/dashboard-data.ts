@@ -135,18 +135,37 @@ async function getTopConsumption(months: string[]): Promise<OperationalDashboard
   const frigAll = new Map<string, number>();
   mini.forEach((r) => add(frigAll, r.minibar_items?.name ?? "—", r.quantity));
 
-  type LaunchRow = { delta: number; launched_on: string; minibar_items: { name: string } | null };
+  // Contas canceladas como cortesia: o consumo aconteceu e continua nos gráficos (vem do retrato do cancelamento,
+  // já que o frigobar foi zerado e as comandas ficaram canceladas). "Hóspede não consumiu" não entra.
+  type CourtesySnap = {
+    minibar?: { item: string; quantity: number | string }[];
+    comandas?: { created_at: string | null; items: { item: string; quantity: number | string }[] }[];
+  };
+  const { data: courtesyRows } = await supabase.from("room_bills").select("cancellation_snapshot").eq("cancellation_reason", "cortesia");
+  const courtesy = ((courtesyRows ?? []) as { cancellation_snapshot: CourtesySnap | null }[]).map((r) => r.cancellation_snapshot ?? {});
+  courtesy.forEach((snap) => (snap.minibar ?? []).forEach((l) => add(frigAll, l.item, Number(l.quantity))));
+
+  type LaunchRow = {
+    delta: number;
+    launched_on: string;
+    source: string | null;
+    minibar_items: { name: string } | null;
+    room_bills: { cancellation_reason: string | null } | null;
+  };
   const launches = await fetchAll<LaunchRow>((from, to) =>
     supabase
       .from("minibar_launches")
-      .select("delta, launched_on, minibar_items(name)")
+      .select("delta, launched_on, source, minibar_items(name), room_bills(cancellation_reason)")
       .gte("launched_on", `${oldest}-01`)
       .lt("launched_on", `${nextMonth}-01`)
       .order("id")
       .range(from, to)
   );
   const frigByMonth = new Map<string, Map<string, number>>();
-  launches.forEach((r) => addMonth(frigByMonth, r.launched_on.slice(0, 7), r.minibar_items?.name ?? "—", r.delta));
+  launches.forEach((r) => {
+    if (r.room_bills?.cancellation_reason === "nao_consumiu" || r.source === "cancelamento") return;
+    addMonth(frigByMonth, r.launched_on.slice(0, 7), r.minibar_items?.name ?? "—", r.delta);
+  });
 
   type BarRow = {
     quantity: number;
@@ -174,6 +193,19 @@ async function getTopConsumption(months: string[]): Promise<OperationalDashboard
     const created = r.bar_comandas.created_at;
     if (created >= fromIso && created < toIso) addMonth(c.byMonth, dateKeyInBrazil(created).slice(0, 7), item.name, r.quantity);
   });
+  const { data: poolbarCats } = await supabase.from("poolbar_items").select("name, category");
+  const categoryByName = new Map((poolbarCats ?? []).map((p) => [p.name as string, (p.category as string | null) ?? ""]));
+  courtesy.forEach((snap) =>
+    (snap.comandas ?? []).forEach((cmd) =>
+      cmd.items.forEach((l) => {
+        const cat = categoryByName.get(l.item);
+        const c = cat === "Petiscos" ? cats.petiscos : cat === "Drinks" ? cats.drinks : cats.bebidas;
+        const q = Number(l.quantity);
+        add(c.all, l.item, q);
+        if (cmd.created_at && cmd.created_at >= fromIso && cmd.created_at < toIso) addMonth(c.byMonth, dateKeyInBrazil(cmd.created_at).slice(0, 7), l.item, q);
+      })
+    )
+  );
 
   return {
     frigobar: buildBlock(frigAll, frigByMonth, months),

@@ -1,9 +1,9 @@
 import { BackLink } from "@/components/shared/back-link";
 import { PageHeader } from "@/components/shared/page-header";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { getRoomBillsOverview, getRecentlyPaidRoomBills } from "@/lib/actions/room-bills";
+import { getRoomBillsOverview, getRecentlyPaidRoomBills, getRecentlyCancelledRoomBills } from "@/lib/actions/room-bills";
 import { getActiveComandas, getInactiveComandas } from "@/lib/actions/comandas";
-import { PaidBillsCard } from "./frigobar-rooms-panel";
+import { PaidBillsCard, CancelledBillsCard } from "./frigobar-rooms-panel";
 import { ConsumoQuartosPanel } from "@/app/(camareira)/bar-piscina/consumo-quartos-panel";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/actions/session";
@@ -13,9 +13,10 @@ import { ComandasListPanel } from "./comandas-list-panel";
 export default async function FrigobarPage() {
   const supabase = await createClient();
   const profile = await getCurrentProfile();
-  const [overview, recentlyPaid, activeComandas, inactiveComandas, { data: minibarItems }] = await Promise.all([
+  const [overview, recentlyPaid, recentlyCancelled, activeComandas, inactiveComandas, { data: minibarItems }] = await Promise.all([
     getRoomBillsOverview(),
     getRecentlyPaidRoomBills(),
+    getRecentlyCancelledRoomBills(),
     getActiveComandas(),
     getInactiveComandas(),
     supabase.from("minibar_items").select("*").eq("active", true).order("position"),
@@ -42,6 +43,8 @@ export default async function FrigobarPage() {
             minibarItems={(minibarItems ?? []) as MinibarItem[]}
             recentlyPaid={recentlyPaid}
             isAdmin
+            canCancelBills={profile.role === "admin"}
+            cancelledCard={<CancelledBillsCard bills={recentlyCancelled} title="Contas canceladas nos últimos 30 dias" emptyText="Nenhuma conta cancelada nos últimos 30 dias." />}
             paidCard={<PaidBillsCard bills={recentlyPaid} title="Contas pagas nos últimos 30 dias" emptyText="Nenhuma conta paga nos últimos 30 dias." isAdmin={profile.role === "admin"} />}
           />
         </TabsContent>

@@ -31,21 +31,28 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { PAYMENT_METHOD_LABELS, GUEST_PAYMENT_METHOD_OPTIONS } from "@/lib/payment-method";
 import type { PaymentMethod } from "@/lib/types";
 import { roomSlotLabel } from "@/lib/room-bill-label";
+import { CancelBillButton } from "@/components/shared/cancel-bill-button";
 
 export function ConsumoQuartosPanel({
   overview,
   minibarItems,
   recentlyPaid,
   paidCard,
+  cancelledCard,
   isAdmin = false,
+  canCancelBills = false,
 }: {
   overview: RoomBillOverview[];
   minibarItems: MinibarItem[];
   recentlyPaid: RecentlyPaidBill[];
   // Admin: no lugar do card simples de contas pagas, passa o card com PDF e reenvio de e-mail.
   paidCard?: React.ReactNode;
+  // Admin: card das contas canceladas, logo abaixo do de contas pagas.
+  cancelledCard?: React.ReactNode;
   // Admin: as colunas de serviço do frigobar abrem a tela do serviço.
   isAdmin?: boolean;
+  // Só o administrador (não o gerente): botão "Cancelar a conta".
+  canCancelBills?: boolean;
 }) {
   const inHouse = overview.filter((r) => r.group === "in_house");
   const former = overview.filter((r) => r.group === "former");
@@ -68,7 +75,7 @@ export function ConsumoQuartosPanel({
           ) : (
             <Accordion className="space-y-2">
               {inHouse.map((room) => (
-                <RoomAccordionItem key={room.bill_id} room={room} minibarItems={minibarItems} isAdmin={isAdmin} />
+                <RoomAccordionItem key={room.bill_id} room={room} minibarItems={minibarItems} isAdmin={isAdmin} canCancelBills={canCancelBills} />
               ))}
             </Accordion>
           )}
@@ -88,7 +95,7 @@ export function ConsumoQuartosPanel({
           ) : (
             <Accordion className="space-y-2">
               {former.map((room) => (
-                <RoomAccordionItem key={room.bill_id} room={room} minibarItems={minibarItems} isAdmin={isAdmin} />
+                <RoomAccordionItem key={room.bill_id} room={room} minibarItems={minibarItems} isAdmin={isAdmin} canCancelBills={canCancelBills} />
               ))}
             </Accordion>
           )}
@@ -127,6 +134,7 @@ export function ConsumoQuartosPanel({
         </CardContent>
       </Card>
       )}
+      {cancelledCard}
     </div>
   );
 }
@@ -199,7 +207,7 @@ function WalkinDialogButton() {
   );
 }
 
-function RoomAccordionItem({ room, minibarItems, isAdmin }: { room: RoomBillOverview; minibarItems: MinibarItem[]; isAdmin: boolean }) {
+function RoomAccordionItem({ room, minibarItems, isAdmin, canCancelBills }: { room: RoomBillOverview; minibarItems: MinibarItem[]; isAdmin: boolean; canCancelBills: boolean }) {
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
 
@@ -451,6 +459,12 @@ function RoomAccordionItem({ room, minibarItems, isAdmin }: { room: RoomBillOver
                 <Button size="sm" disabled={isPending} onClick={() => setPaymentDialogOpen(true)}>
                   A conta foi paga
                 </Button>
+              </div>
+            )}
+
+            {canCancelBills && (
+              <div className="flex justify-end border-t border-border pt-3">
+                <CancelBillButton billId={room.bill_id} label={roomSlotLabel(room)} total={room.grandTotal} />
               </div>
             )}
 

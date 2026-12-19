@@ -37,6 +37,8 @@ interface BillInfo {
   service_charge_waived: boolean;
   guest_name_hint: string | null;
   room_id: string;
+  cancelled_at: string | null;
+  cancellation_reason: string | null;
 }
 
 export async function getMonthlyResult(month: string): Promise<MonthlyResult | { error: string }> {
@@ -95,7 +97,7 @@ export async function getMonthlyResult(month: string): Promise<MonthlyResult | {
   const { data: comandas } = await supabase
     .from("bar_comandas")
     .select(
-      "id, bill_id, status, room_bills(id, room_id, status, closed_at, paid_at, service_charge_waived, guest_name_hint), bar_comanda_items(quantity, price_snapshot, poolbar_items(category))"
+      "id, bill_id, status, room_bills(id, room_id, status, closed_at, paid_at, service_charge_waived, guest_name_hint, cancelled_at, cancellation_reason), bar_comanda_items(quantity, price_snapshot, poolbar_items(category))"
     )
     .gte("created_at", fromTs)
     .lt("created_at", toTs)
@@ -103,9 +105,17 @@ export async function getMonthlyResult(month: string): Promise<MonthlyResult | {
 
   const { data: launches } = await supabase
     .from("minibar_launches")
-    .select("bill_id, delta, unit_price, room_bills(id, room_id, status, closed_at, paid_at, service_charge_waived, guest_name_hint)")
+    .select("bill_id, delta, unit_price, source, room_bills(id, room_id, status, closed_at, paid_at, service_charge_waived, guest_name_hint, cancelled_at, cancellation_reason)")
     .gte("launched_on", first)
     .lte("launched_on", last);
+
+  // Contas canceladas como cortesia: as comandas ficaram canceladas (sem receita), mas o que foi consumido
+  // continua valendo para a divisão bar × frigobar. As quantidades vêm do retrato guardado no cancelamento.
+  const [{ data: courtesyBills }, { data: poolbarCats }] = await Promise.all([
+    supabase.from("room_bills").select("cancellation_snapshot").eq("cancellation_reason", "cortesia"),
+    supabase.from("poolbar_items").select("name, category"),
+  ]);
+  const categoryByName = new Map((poolbarCats ?? []).map((p) => [p.name as string, (p.category as string | null) ?? ""]));
 
   const one = <T,>(v: T | T[] | null): T | null => (Array.isArray(v) ? (v[0] ?? null) : v);
 
@@ -165,9 +175,23 @@ export async function getMonthlyResult(month: string): Promise<MonthlyResult | {
     else if (state === "pendente" && bill) addPending(bill, "bar", sub + service);
   }
 
-  type LaunchRow = { delta: number; unit_price: number | string; room_bills: BillInfo | BillInfo[] | null };
+  type SnapComanda = { created_at: string | null; items: { item: string; quantity: number | string }[] };
+  for (const b of (courtesyBills ?? []) as { cancellation_snapshot: { comandas?: SnapComanda[] } | null }[]) {
+    for (const c of b.cancellation_snapshot?.comandas ?? []) {
+      if (!c.created_at || c.created_at < fromTs || c.created_at >= toTs) continue;
+      for (const it of c.items) if (isBeverageCategory(categoryByName.get(it.item) ?? "")) barBeverageQty += Number(it.quantity);
+    }
+  }
+
+  type LaunchRow = { delta: number; unit_price: number | string; source: string | null; room_bills: BillInfo | BillInfo[] | null };
   for (const l of (launches ?? []) as unknown as LaunchRow[]) {
     const bill = one(l.room_bills);
+    // Conta cancelada: nunca é receita. Na cortesia o consumo aconteceu (vale para a divisão bar × frigobar);
+    // quando o hóspede não consumiu, nada dela conta.
+    if (bill?.cancelled_at) {
+      if (bill.cancellation_reason === "cortesia" && l.source !== "cancelamento") minibarQty += l.delta;
+      continue;
+    }
     const v = l.delta * Number(l.unit_price);
     minibarQty += l.delta;
     const state = classify(bill);

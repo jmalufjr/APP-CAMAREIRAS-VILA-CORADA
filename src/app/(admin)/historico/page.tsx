@@ -9,8 +9,8 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { getMinibarConsumptionForPeriod } from "@/lib/actions/minibar";
 import { getPoolbarConsumptionForPeriod } from "@/lib/actions/poolbar";
 import { getBarCommissionByCamareiraForPeriod, getInactiveComandasForPeriod } from "@/lib/actions/comandas";
-import { getPaidRoomBillsForPeriod } from "@/lib/actions/room-bills";
-import { PaidBillsCard } from "@/app/(admin)/frigobar/frigobar-rooms-panel";
+import { getPaidRoomBillsForPeriod, getCancelledRoomBillsForPeriod } from "@/lib/actions/room-bills";
+import { PaidBillsCard, CancelledBillsCard } from "@/app/(admin)/frigobar/frigobar-rooms-panel";
 import { InactiveComandasList } from "@/app/(admin)/frigobar/comandas-list-panel";
 import { getSuitesCafeCommissionForPeriod } from "@/lib/actions/commission";
 import { getExpenses, getExpenseSummaryBySupplier } from "@/lib/actions/expenses";
@@ -76,6 +76,7 @@ export default async function HistoricoPage({
     serviceLogRows,
     paidBills,
     inactiveComandas,
+    cancelledBills,
   ] = await Promise.all([
     // Comissão = quantidade de suítes elegíveis pro café da manhã por dia
     // (independente de terem sido de fato alocadas a uma mesa) × valor por
@@ -108,6 +109,7 @@ export default async function HistoricoPage({
     getServiceLogRows(supabase, from, to),
     getPaidRoomBillsForPeriod(from, to),
     getInactiveComandasForPeriod(from, to),
+    getCancelledRoomBillsForPeriod(from, to),
   ]);
 
   const commissionRate = Number(commissionSettings?.value_per_table ?? 0);
@@ -194,6 +196,12 @@ export default async function HistoricoPage({
         bills={paidBills}
         title={`Contas pagas no período · ${paidBills.length}`}
         emptyText="Nenhuma conta paga no período."
+      />
+
+      <CancelledBillsCard
+        bills={cancelledBills}
+        title={`Contas canceladas no período · ${cancelledBills.length}`}
+        emptyText="Nenhuma conta cancelada no período."
       />
 
       <Card>

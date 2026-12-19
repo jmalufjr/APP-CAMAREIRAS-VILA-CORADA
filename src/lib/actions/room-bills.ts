@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { createClient as createSupabaseJsClient } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import {
   computeBillTotals,
@@ -55,6 +56,54 @@ export async function resurrectRoomBill(billId: string) {
   revalidatePath("/comanda");
   revalidatePath("/historico");
   revalidatePath("/dashboard");
+  return { success: true };
+}
+
+// ---------- Cancelamento de conta (só o administrador, com a senha dele) ----------
+
+export type BillCancellationReason = "nao_consumiu" | "cortesia";
+
+// Confere a senha do administrador logado num cliente à parte (sem mexer na sessão do navegador) e encerra
+// essa sessão de conferência logo em seguida.
+async function checkAdminPassword(password: string): Promise<{ error: string } | null> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user?.email) return { error: "Não autenticado." };
+  const { data: profile } = await supabase.from("profiles").select("role, active").eq("id", user.id).single();
+  if (!profile?.active || profile.role !== "admin") return { error: "Somente o administrador pode cancelar uma conta." };
+  if (!password) return { error: "Informe a sua senha." };
+
+  const checker = createSupabaseJsClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+  const { data, error } = await checker.auth.signInWithPassword({ email: user.email, password });
+  if (error || data.user?.id !== user.id) return { error: "Senha incorreta." };
+  await checker.auth.signOut({ scope: "local" });
+  return null;
+}
+
+export async function verifyAdminPasswordForCancel(password: string) {
+  const denied = await checkAdminPassword(password);
+  if (denied) return denied;
+  return { success: true };
+}
+
+export async function cancelRoomBill(billId: string, reason: BillCancellationReason, password: string) {
+  if (reason !== "nao_consumiu" && reason !== "cortesia") return { error: "Escolha o motivo do cancelamento." };
+  const denied = await checkAdminPassword(password);
+  if (denied) return denied;
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("cancel_room_bill", { p_bill_id: billId, p_reason: reason });
+  if (error) return { error: error.message };
+  revalidatePath("/frigobar");
+  revalidatePath("/bar-piscina");
+  revalidatePath("/comanda");
+  revalidatePath("/tarefas");
+  revalidatePath("/historico");
+  revalidatePath("/dashboard");
+  revalidatePath("/contabil/resultado-mensal");
   return { success: true };
 }
 
@@ -603,6 +652,7 @@ async function fetchPaidRoomBills(cutoff: string, until: string | null): Promise
       "id, room_id, paid_at, payment_method, receipt_email_sent, service_charge_waived, guest_name_hint, is_walkin, stay_check_in, stay_check_out, reactivation_log, rooms(number), paid_by_profile:profiles!room_bills_paid_by_fkey(name)"
     )
     .eq("status", "paga")
+    .is("cancelled_at", null)
     .gte("paid_at", cutoff)
     .order("paid_at", { ascending: false });
   if (until) billsQuery = billsQuery.lt("paid_at", until);
@@ -691,6 +741,7 @@ export async function getReceiptsByPaymentMethodForPeriod(from: string, to: stri
     .from("room_bills")
     .select("id, payment_method, service_charge_waived")
     .eq("status", "paga")
+    .is("cancelled_at", null)
     .gte("paid_at", startOfDayBrasiliaUtc(from))
     .lt("paid_at", nextDayBrasiliaUtcBoundary(to));
 
@@ -725,4 +776,95 @@ export async function getReceiptsByPaymentMethodForPeriod(from: string, to: stri
     byMethod.set(key, entry);
   });
   return Array.from(byMethod.values()).sort((a, b) => b.total - a.total);
+}
+
+// ---------- Leitura: contas canceladas (Consumo total por suíte e Histórico) ----------
+
+export interface CancelledBillLine {
+  item: string;
+  quantity: number;
+  price: number;
+}
+
+export interface CancelledBill {
+  bill_id: string;
+  isWalkin: boolean;
+  room_number: string;
+  guestNameHint: string | null;
+  stayCheckIn: string | null;
+  stayCheckOut: string | null;
+  cancelledAt: string;
+  cancelledByName: string | null;
+  reason: BillCancellationReason;
+  minibar: CancelledBillLine[];
+  comandas: { number: number | null; created_at: string | null; items: CancelledBillLine[]; total: number }[];
+  minibarTotal: number;
+  barSubtotal: number;
+  serviceCharge: number;
+  grandTotal: number;
+}
+
+export async function getRecentlyCancelledRoomBills(days = 30): Promise<CancelledBill[]> {
+  return fetchCancelledRoomBills(new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString(), null);
+}
+
+export async function getCancelledRoomBillsForPeriod(from: string, to: string): Promise<CancelledBill[]> {
+  return fetchCancelledRoomBills(startOfDayBrasiliaUtc(from), nextDayBrasiliaUtcBoundary(to));
+}
+
+async function fetchCancelledRoomBills(cutoff: string, until: string | null): Promise<CancelledBill[]> {
+  const supabase = await createClient();
+  let q = supabase
+    .from("room_bills")
+    .select(
+      "id, is_walkin, guest_name_hint, stay_check_in, stay_check_out, cancelled_at, cancellation_reason, cancellation_snapshot, rooms(number), cancelled_by_profile:profiles!room_bills_cancelled_by_fkey(name)"
+    )
+    .not("cancelled_at", "is", null)
+    .gte("cancelled_at", cutoff)
+    .order("cancelled_at", { ascending: false });
+  if (until) q = q.lt("cancelled_at", until);
+  const { data } = await q;
+
+  type Snap = {
+    minibar?: CancelledBillLine[];
+    comandas?: { number: number | null; created_at: string | null; items: CancelledBillLine[]; total: number | string }[];
+    minibar_total?: number | string;
+    bar_subtotal?: number | string;
+    service_charge?: number | string;
+    grand_total?: number | string;
+  };
+  type Row = {
+    id: string;
+    is_walkin: boolean;
+    guest_name_hint: string | null;
+    stay_check_in: string | null;
+    stay_check_out: string | null;
+    cancelled_at: string;
+    cancellation_reason: BillCancellationReason;
+    cancellation_snapshot: Snap | null;
+    rooms: { number: string } | null;
+    cancelled_by_profile: { name: string } | null;
+  };
+  const lines = (l: CancelledBillLine[] | undefined) =>
+    (l ?? []).map((x) => ({ item: x.item, quantity: Number(x.quantity), price: Number(x.price) }));
+  return ((data ?? []) as unknown as Row[]).map((r) => {
+    const s = r.cancellation_snapshot ?? {};
+    return {
+      bill_id: r.id,
+      isWalkin: r.is_walkin,
+      room_number: r.rooms?.number ?? "—",
+      guestNameHint: r.guest_name_hint,
+      stayCheckIn: r.stay_check_in,
+      stayCheckOut: r.stay_check_out,
+      cancelledAt: r.cancelled_at,
+      cancelledByName: r.cancelled_by_profile?.name ?? null,
+      reason: r.cancellation_reason,
+      minibar: lines(s.minibar),
+      comandas: (s.comandas ?? []).map((c) => ({ number: c.number, created_at: c.created_at, items: lines(c.items), total: Number(c.total) })),
+      minibarTotal: Number(s.minibar_total ?? 0),
+      barSubtotal: Number(s.bar_subtotal ?? 0),
+      serviceCharge: Number(s.service_charge ?? 0),
+      grandTotal: Number(s.grand_total ?? 0),
+    };
+  });
 }
