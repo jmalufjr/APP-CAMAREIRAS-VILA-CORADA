@@ -108,15 +108,15 @@ async function syncRoomBillsForSuite(
     .from("room_bills")
     .select("id, stays_reservation_id, guest_name_hint, stay_check_in, stay_check_out")
     .eq("room_id", roomId)
-    .neq("status", "paga");
+    .not("status", "in", "(paga,cancelada)");
   if (billsError) return 1;
 
-  // Reservas que já têm conta PAGA: a conta paga nunca é recriada pelo sistema.
+  // Reservas que já têm conta PAGA ou CANCELADA: essa conta nunca é recriada pelo sistema.
   const { data: paidRows } = await supabase
     .from("room_bills")
     .select("stays_reservation_id")
     .eq("room_id", roomId)
-    .eq("status", "paga")
+    .in("status", ["paga", "cancelada"])
     .not("stays_reservation_id", "is", null);
   const paidReservationIds = new Set((paidRows ?? []).map((r) => r.stays_reservation_id as string));
 
@@ -175,7 +175,7 @@ async function syncRoomBillsForSuite(
         .update({ available_for_new_orders: false })
         .eq("room_id", roomId)
         .eq("stays_reservation_id", checkingOut._id)
-        .neq("status", "paga");
+        .not("status", "in", "(paga,cancelada)");
       if (error) errors++;
     }
   }

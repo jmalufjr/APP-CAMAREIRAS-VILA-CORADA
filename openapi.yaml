@@ -223,8 +223,8 @@ components:
         version: { type: integer }
         status:
           type: string
-          enum: [open, closed_pending_payment, paid]
-          description: "Diverge do contrato original (open/closed/cancelled) — ver Divergências."
+          enum: [open, closed_pending_payment, paid, cancelled]
+          description: "cancelled = conta cancelada pelo administrador (hóspede já saiu; sem pagamento, consumo zerado). Ver Divergências."
         currency: { type: string, enum: [BRL] }
         room_id: { type: string }
         room_number: { type: string }
@@ -269,7 +269,7 @@ components:
         updated_at: { type: string, format: date-time }
         closed_at: { type: [string, "null"], format: date-time }
         paid_at: { type: [string, "null"], format: date-time }
-        cancelled_at: { type: "null", description: "Sempre null — não existe cancelamento de conta inteira neste app." }
+        cancelled_at: { type: [string, "null"], format: date-time, description: "Quando a conta foi cancelada pelo administrador (status cancelled); null nas demais." }
 
     ChangeEvent:
       type: object
@@ -294,9 +294,11 @@ components:
 #   não existe pagamento parcial nem estorno neste app.
 # - `reservation.reference` é sempre null — só o `_id` opaco da reserva é
 #   guardado, nunca o código legível.
-# - `status` da conta tem 3 valores (open/closed_pending_payment/paid), não
-#   os 3 originais (open/closed/cancelled) — o "closed" original não tinha
+# - `status` da conta tem 4 valores (open/closed_pending_payment/paid/cancelled),
+#   não os 3 originais (open/closed/cancelled) — o "closed" original não tinha
 #   equivalente claro no ciclo real deste app (fechada != paga aqui).
+#   `cancelled` (desde 19/12/2026): conta de hóspede que já saiu, cancelada pelo
+#   administrador; itens zerados e nenhum pagamento.
 # - `guest_slot` é um campo novo, sem equivalente no contrato original —
 #   sinaliza quando uma suíte tem duas contas simultâneas (Saída com
 #   Chegada, ou troca de ocupante sem pagamento entre um hóspede e outro).

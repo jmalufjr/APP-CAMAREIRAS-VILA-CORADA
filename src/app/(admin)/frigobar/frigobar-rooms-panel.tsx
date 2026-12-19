@@ -208,7 +208,7 @@ function PaidBillAccordionItem({ bill, isAdmin }: { bill: RecentlyPaidBill; isAd
 }
 
 const CANCEL_REASON_LABELS: Record<CancelledBill["reason"], string> = {
-  nao_consumiu: "Hóspede não consumiu (produtos voltaram ao estoque)",
+  nao_consumiu: "Erro, hóspede não consumiu (produtos voltaram ao estoque)",
   cortesia: "Cortesia (produtos não voltaram ao estoque)",
 };
 

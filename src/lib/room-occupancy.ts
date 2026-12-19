@@ -64,7 +64,7 @@ export async function findBillForOccupant(
     .select("*")
     .eq("room_id", roomId)
     .eq("stays_reservation_id", occupant.reservationId)
-    .neq("status", "paga")
+    .not("status", "in", "(paga,cancelada)")
     .maybeSingle();
   return (data as RoomBill | null) ?? null;
 }
@@ -78,7 +78,7 @@ export async function hasPaidBillOnly(supabase: Supabase, roomId: string, occupa
     .eq("room_id", roomId)
     .eq("stays_reservation_id", occupant.reservationId);
   const rows = data ?? [];
-  return rows.length > 0 && rows.every((r) => r.status === "paga");
+  return rows.length > 0 && rows.every((r) => r.status === "paga" || r.status === "cancelada");
 }
 
 // Acha ou cria (sem duplicar) a conta da reserva — via função do banco, porque a camareira

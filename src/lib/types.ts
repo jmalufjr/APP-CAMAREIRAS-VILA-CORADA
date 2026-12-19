@@ -46,7 +46,7 @@ export type TableSize = "pequeno" | "medio" | "grande";
 export type OccurrenceStatus = "pendente" | "selecionada" | "resolvida";
 export type MaintenanceExecutionType = "nao_tecnico" | "tecnico";
 export type MaintenanceItemStatus = "pendente" | "selecionada";
-export type RoomBillStatus = "aberta" | "fechada" | "reaberta" | "paga";
+export type RoomBillStatus = "aberta" | "fechada" | "reaberta" | "paga" | "cancelada";
 export type PaymentMethod =
   | "pix"
   | "cartao_credito"

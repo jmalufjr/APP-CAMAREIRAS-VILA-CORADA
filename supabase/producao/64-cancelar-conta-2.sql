@@ -1,10 +1,11 @@
--- Cancelar uma conta de consumo (só o administrador; a senha é conferida no servidor antes de chamar).
--- Vale para qualquer conta ainda não paga (aberta, reaberta ou fechada, inclusive de estadia já encerrada).
+-- Cancelar conta (parte 2 de 2; rodar DEPOIS da parte 1, que cria o status 'cancelada').
+-- Só o administrador (a senha é conferida no servidor antes de chamar), e só para contas NÃO pagas de hóspedes
+-- que já saíram da pousada (check-out antes de hoje; conta avulsa: depois do dia dela).
 -- O cancelamento desfaz todos os lançamentos da conta: todas as comandas ficam canceladas e o frigobar é zerado.
--- Motivos: 'nao_consumiu' (hóspede não consumiu: os produtos voltam ao estoque) e 'cortesia' (não voltam).
--- Depois de cancelada, a conta fica encerrada como uma conta paga (status 'paga', sem forma de pagamento) e com
--- cancelled_at preenchido: assim nenhuma tela ou função volta a mexer nela, e o que havia nela fica guardado em
--- cancellation_snapshot para consulta.
+-- Motivos: 'nao_consumiu' (erro, hóspede não consumiu: os produtos voltam ao estoque) e 'cortesia' (não voltam).
+-- A conta fica com status 'cancelada' (não é paga: sem data nem forma de pagamento); o que havia nela fica
+-- guardado em cancellation_snapshot para consulta. Conta cancelada não aceita mais nenhuma mudança.
+-- Pode ser rodado mesmo que a versão anterior deste cancelamento já tenha sido rodada.
 
 alter table room_bills add column if not exists cancelled_at timestamptz;
 alter table room_bills add column if not exists cancelled_by uuid references profiles(id) on delete set null;
@@ -41,7 +42,13 @@ begin
     raise exception 'Conta não encontrada.';
   end if;
   if b.status = 'paga' then
-    raise exception 'Conta já paga (ou já cancelada) não pode ser cancelada.';
+    raise exception 'Conta já paga não pode ser cancelada.';
+  end if;
+  if b.status = 'cancelada' then
+    raise exception 'Esta conta já foi cancelada.';
+  end if;
+  if b.stay_check_out is not null and b.stay_check_out >= (now() at time zone 'America/Sao_Paulo')::date then
+    raise exception 'Só é possível cancelar a conta de um hóspede que já saiu da pousada.';
   end if;
 
   -- Retrato do que havia na conta, para consulta depois.
@@ -118,11 +125,7 @@ begin
 
   -- 3) Conta encerrada como cancelada.
   update room_bills
-  set status = 'paga',
-      closed_at = coalesce(closed_at, now()),
-      closed_by = coalesce(closed_by, auth.uid()),
-      paid_at = now(),
-      paid_by = auth.uid(),
+  set status = 'cancelada',
       payment_method = null,
       cancelled_at = now(),
       cancelled_by = auth.uid(),
@@ -188,3 +191,105 @@ begin
   end;
 end;
 $$ language plpgsql security definer;
+
+-- Contas canceladas pela versão anterior (gravadas como 'paga' sem pagamento) passam a 'cancelada'.
+update room_bills
+set status = 'cancelada', paid_at = null, paid_by = null
+where cancelled_at is not null and status = 'paga';
+
+-- Conta cancelada não conta como conta "em uso" de uma reserva.
+drop index if exists room_bills_one_open_per_reservation;
+create unique index room_bills_one_open_per_reservation
+  on room_bills(room_id, stays_reservation_id)
+  where status not in ('paga', 'cancelada') and stays_reservation_id is not null;
+drop index if exists room_bills_room_open_idx;
+create index room_bills_room_open_idx on room_bills(room_id) where status not in ('paga', 'cancelada');
+
+-- Conta paga ou cancelada nunca é recriada para a mesma reserva.
+create or replace function ensure_room_bill_for_reservation(
+  p_room_id uuid, p_reservation_id text, p_guest_name text, p_check_in date, p_check_out date
+) returns room_bills as $$
+declare
+  v_bill room_bills;
+begin
+  if not (is_camareira() or is_admin_or_gerente()) then
+    raise exception 'not authorized';
+  end if;
+  if p_reservation_id is null or p_reservation_id = '' then
+    raise exception 'Reserva nao informada.';
+  end if;
+
+  select * into v_bill from room_bills
+  where room_id = p_room_id and stays_reservation_id = p_reservation_id and status not in ('paga', 'cancelada')
+  limit 1;
+  if v_bill.id is not null then
+    return v_bill;
+  end if;
+
+  if exists (select 1 from room_bills where room_id = p_room_id and stays_reservation_id = p_reservation_id and status = 'paga') then
+    raise exception 'A conta deste hóspede já foi paga; não é possível lançar novo consumo nela.';
+  end if;
+  if exists (select 1 from room_bills where room_id = p_room_id and stays_reservation_id = p_reservation_id and status = 'cancelada') then
+    raise exception 'A conta deste hóspede foi cancelada; não é possível lançar novo consumo nela.';
+  end if;
+
+  begin
+    insert into room_bills (room_id, status, guest_slot, stays_reservation_id, guest_name_hint, stay_check_in, stay_check_out)
+    values (p_room_id, 'aberta', 'unica', p_reservation_id, p_guest_name, p_check_in, p_check_out)
+    returning * into v_bill;
+  exception when unique_violation then
+    select * into v_bill from room_bills
+    where room_id = p_room_id and stays_reservation_id = p_reservation_id and status not in ('paga', 'cancelada')
+    limit 1;
+  end;
+  return v_bill;
+end;
+$$ language plpgsql security definer set search_path = public;
+
+-- Trava: conta cancelada não aceita mais nenhuma mudança (nem nela, nem nas comandas, nem no frigobar),
+-- seja qual for a tela ou função que tente mexer.
+create or replace function guard_cancelled_room_bill() returns trigger as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.status = 'cancelada' then
+      raise exception 'Conta cancelada não pode ser apagada.';
+    end if;
+    return old;
+  end if;
+  if old.status = 'cancelada' then
+    raise exception 'Esta conta foi cancelada e não aceita mais alterações.';
+  end if;
+  return new;
+end;
+$$ language plpgsql;
+
+drop trigger if exists room_bills_guard_cancelled on room_bills;
+create trigger room_bills_guard_cancelled
+  before update or delete on room_bills
+  for each row execute function guard_cancelled_room_bill();
+
+create or replace function guard_cancelled_bill_children() returns trigger as $$
+declare
+  v_bill uuid;
+begin
+  v_bill := case when tg_op = 'DELETE' then old.bill_id else new.bill_id end;
+  if exists (select 1 from room_bills where id = v_bill and status = 'cancelada') then
+    raise exception 'Esta conta foi cancelada e não aceita mais lançamentos.';
+  end if;
+  if tg_op = 'UPDATE' and old.bill_id is distinct from new.bill_id
+     and exists (select 1 from room_bills where id = old.bill_id and status = 'cancelada') then
+    raise exception 'Esta conta foi cancelada e não aceita mais lançamentos.';
+  end if;
+  return case when tg_op = 'DELETE' then old else new end;
+end;
+$$ language plpgsql;
+
+drop trigger if exists bar_comandas_guard_cancelled on bar_comandas;
+create trigger bar_comandas_guard_cancelled
+  before insert or update or delete on bar_comandas
+  for each row execute function guard_cancelled_bill_children();
+
+drop trigger if exists room_bill_minibar_items_guard_cancelled on room_bill_minibar_items;
+create trigger room_bill_minibar_items_guard_cancelled
+  before insert or update or delete on room_bill_minibar_items
+  for each row execute function guard_cancelled_bill_children();

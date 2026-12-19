@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 const REASONS: { value: BillCancellationReason; label: string; hint: string }[] = [
-  { value: "nao_consumiu", label: "Hóspede não consumiu", hint: "Os produtos voltam ao estoque." },
+  { value: "nao_consumiu", label: "Erro, hóspede não consumiu", hint: "O consumo foi lançado por engano: os produtos voltam ao estoque." },
   { value: "cortesia", label: "Cortesia", hint: "Os produtos foram consumidos e não voltam ao estoque." },
 ];
 

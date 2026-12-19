@@ -234,7 +234,7 @@ export async function getRoomBillsOverview(): Promise<RoomBillOverview[]> {
     supabase
       .from("room_bills")
       .select("*, closed_by_profile:profiles!room_bills_closed_by_fkey(name)")
-      .neq("status", "paga"),
+      .not("status", "in", "(paga,cancelada)"),
   ]);
 
   type BillRow = {

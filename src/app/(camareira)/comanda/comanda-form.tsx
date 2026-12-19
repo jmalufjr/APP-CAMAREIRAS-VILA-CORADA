@@ -41,7 +41,7 @@ export function ComandaForm({
   initialBillId?: string;
   initialQuantities?: Record<string, number>;
   initialComandaStatus?: "original" | "cancelada" | "editada";
-  initialBillStatus?: "aberta" | "fechada" | "reaberta" | "paga";
+  initialBillStatus?: "aberta" | "fechada" | "reaberta" | "paga" | "cancelada";
   // Só quem lançou a comanda (ou o admin) pode editar/cancelar.
   canModify?: boolean;
 }) {

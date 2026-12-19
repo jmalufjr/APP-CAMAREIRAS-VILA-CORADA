@@ -44,7 +44,7 @@ export interface IntegrationAccount {
   stay_id: string | null;
   property_id: string;
   version: number;
-  status: "open" | "closed_pending_payment" | "paid";
+  status: "open" | "closed_pending_payment" | "paid" | "cancelled";
   currency: "BRL";
   room_id: string;
   room_number: string;
@@ -72,7 +72,7 @@ export interface IntegrationAccount {
   updated_at: string;
   closed_at: string | null;
   paid_at: string | null;
-  cancelled_at: null;
+  cancelled_at: string | null;
 }
 
 function toCents(value: number): number {
@@ -82,6 +82,7 @@ function toCents(value: number): number {
 function mapStatus(status: RoomBillStatus): IntegrationAccount["status"] {
   if (status === "fechada") return "closed_pending_payment";
   if (status === "paga") return "paid";
+  if (status === "cancelada") return "cancelled";
   return "open"; // aberta | reaberta
 }
 
@@ -99,11 +100,12 @@ type BillRow = {
   updated_at: string;
   closed_at: string | null;
   paid_at: string | null;
+  cancelled_at: string | null;
   rooms: { number: string } | null;
 };
 
 const BILL_SELECT =
-  "id, room_id, status, guest_slot, guest_name_hint, stays_reservation_id, version, service_charge_waived, payment_method, opened_at, updated_at, closed_at, paid_at, rooms(number)";
+  "id, room_id, status, guest_slot, guest_name_hint, stays_reservation_id, version, service_charge_waived, payment_method, opened_at, updated_at, closed_at, paid_at, cancelled_at, rooms(number)";
 
 async function fetchItemsAndTotals(supabase: SupabaseClient, billId: string, waived: boolean) {
   const [{ data: minibarRows }, { data: poolbarRows }] = await Promise.all([
@@ -217,7 +219,7 @@ export async function buildIntegrationAccount(supabase: SupabaseClient, bill: Bi
     updated_at: bill.updated_at,
     closed_at: bill.closed_at,
     paid_at: bill.paid_at,
-    cancelled_at: null,
+    cancelled_at: bill.cancelled_at,
   };
 }
 

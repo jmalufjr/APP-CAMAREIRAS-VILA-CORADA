@@ -462,7 +462,7 @@ function RoomAccordionItem({ room, minibarItems, isAdmin, canCancelBills }: { ro
               </div>
             )}
 
-            {canCancelBills && (
+            {canCancelBills && room.group === "former" && (
               <div className="flex justify-end border-t border-border pt-3">
                 <CancelBillButton billId={room.bill_id} label={roomSlotLabel(room)} total={room.grandTotal} />
               </div>

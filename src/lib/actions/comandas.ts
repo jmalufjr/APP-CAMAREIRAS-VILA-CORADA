@@ -276,7 +276,7 @@ export async function getActiveComandas(): Promise<ComandaListItem[]> {
     .from("bar_comandas")
     .select(COMANDA_ROW_SELECT)
     .neq("status", "cancelada")
-    .neq("room_bills.status", "paga")
+    .not("room_bills.status", "in", "(paga,cancelada)")
     .order("last_action_at", { ascending: false });
 
   if (error) throw new Error(error.message);
@@ -359,7 +359,7 @@ export interface ComandaFormData {
   // desde então, uma conta nova "aberta" em andamento. É esse status (o da
   // própria comanda) que decide se o formulário pode ficar editável.
   comanda_status: ComandaStatus;
-  bill_status: "aberta" | "fechada" | "reaberta" | "paga";
+  bill_status: "aberta" | "fechada" | "reaberta" | "paga" | "cancelada";
   // Conta (suíte + hóspede + reserva) a que esta comanda pertence hoje.
   bill_id: string;
   // Só quem lançou a comanda (ou o admin) pode editar/cancelar.
@@ -415,7 +415,7 @@ export interface RoomOption {
   room_id: string | null;
   bill_id: string;
   room_number: string;
-  billStatus: "aberta" | "fechada" | "reaberta" | "paga";
+  billStatus: "aberta" | "fechada" | "reaberta" | "paga" | "cancelada";
   guestNameHint: string | null;
   isWalkin: boolean;
 }
@@ -433,7 +433,7 @@ export async function getRoomsForComandaSelector(): Promise<RoomOption[]> {
     supabase
       .from("room_bills")
       .select("id, room_id, status, guest_name_hint, stay_check_in, available_for_new_orders, stay_check_out, is_walkin")
-      .neq("status", "paga")
+      .not("status", "in", "(paga,cancelada)")
       .eq("available_for_new_orders", true)
       .gte("stay_check_out", today),
   ]);

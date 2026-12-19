@@ -111,7 +111,7 @@ export async function editMinibarColumn(billId: string, columnKey: string, chang
 export interface MinibarTaskContext {
   // Conta de quem dormiu na suíte na noite anterior (null = ainda não existe ou não foi possível identificar).
   billId: string | null;
-  billStatus: "aberta" | "fechada" | "reaberta" | "paga" | null;
+  billStatus: "aberta" | "fechada" | "reaberta" | "paga" | "cancelada" | null;
   guestName: string | null;
   // true se foi possível descobrir quem dormiu na suíte na noite anterior.
   resolved: boolean;

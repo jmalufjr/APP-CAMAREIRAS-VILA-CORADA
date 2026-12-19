@@ -122,6 +122,7 @@ export async function getMonthlyResult(month: string): Promise<MonthlyResult | {
   // Situação da conta em relação ao mês: contada, a fechar, pendente de aprovação ou cancelada.
   function classify(bill: BillInfo | null): "contada" | "a_fechar" | "pendente" | "cancelada" {
     if (!bill) return "a_fechar";
+    if (bill.status === "cancelada") return "cancelada";
     if (bill.status !== "fechada" && bill.status !== "paga") return "a_fechar";
     const closedAt = bill.closed_at ?? bill.paid_at;
     const closedDay = closedAt ? dateKeyInBrazil(closedAt) : today;

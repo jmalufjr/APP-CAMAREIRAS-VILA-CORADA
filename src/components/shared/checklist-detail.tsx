@@ -71,7 +71,8 @@ export function ChecklistDetail({
   const showMinibarEntry = !!minibar && !isReleased && task.task_type !== "somente_chegada";
   const minibarItems = minibar?.items ?? [];
   const isMinibarPaid = minibar?.billStatus === "paga";
-  const isMinibarClosed = minibar?.billStatus === "fechada" || isMinibarPaid;
+  const isMinibarCancelled = minibar?.billStatus === "cancelada";
+  const isMinibarClosed = minibar?.billStatus === "fechada" || isMinibarPaid || isMinibarCancelled;
   const [dayQuantities, setDayQuantities] = useState<Record<string, number>>({});
   const [hasMinibarConsumption, setHasMinibarConsumption] = useState(false);
 
@@ -177,7 +178,7 @@ export function ChecklistDetail({
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-heading text-lg">Consumo de frigobar</h3>
               <div className="flex items-center gap-2">
-                {isMinibarClosed && <Badge variant="secondary">{isMinibarPaid ? "Conta paga" : "Conta fechada"}</Badge>}
+                {isMinibarClosed && <Badge variant="secondary">{isMinibarPaid ? "Conta paga" : isMinibarCancelled ? "Conta cancelada" : "Conta fechada"}</Badge>}
                 <Label htmlFor="minibar-consumption" className="text-sm font-normal">
                   Houve consumo de frigobar?
                 </Label>
