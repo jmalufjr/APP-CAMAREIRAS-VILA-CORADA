@@ -9,6 +9,7 @@ import { todayKey } from "@/lib/date";
 import { getCurrentProfile } from "@/lib/actions/session";
 import { PurchaseForm } from "../../nova/purchase-form";
 import { DiscardButton } from "./discard-button";
+import { RereadButton } from "../reread-button";
 
 export default async function ConferirNotaPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -90,6 +91,7 @@ export default async function ConferirNotaPage({ params }: { params: Promise<{ i
             </div>
           )}
           {item.ai_status === "erro" && <p className="text-sm text-red-600">A IA não conseguiu ler esta nota: {item.ai_error}</p>}
+          {item.ai_status !== "lida" && (item.image_url || item.note_text) ? <RereadButton ids={[item.id]} label="Ler novamente com a IA" fullReload /> : null}
           <DiscardButton id={item.id} />
         </div>
         <PurchaseForm

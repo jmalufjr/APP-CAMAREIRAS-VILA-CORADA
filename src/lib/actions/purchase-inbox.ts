@@ -151,6 +151,45 @@ export async function getInboxItem(id: string): Promise<InboxItem | null> {
   return data ? toItem(data) : null;
 }
 
+// Lê de novo, com a IA, uma nota que deu erro (ou ficou sem leitura), usando a
+// foto e o texto já guardados — não precisa importar o arquivo outra vez.
+export async function rereadInboxItem(id: string): Promise<{ error?: string; ai?: "lida" | "erro" }> {
+  const denied = await requireRole([...ROLES]);
+  if (denied) return denied;
+  const supabase = await createClient();
+  const { data: row } = await supabase
+    .from("purchase_inbox")
+    .select("id, note_text, ai_status, status, image_storage_path")
+    .eq("id", id)
+    .maybeSingle();
+  if (!row || row.status !== "aguardando") return { error: "Esta nota já foi lançada ou descartada." };
+  if (row.ai_status === "lida") return { ai: "lida" };
+
+  let image: { base64: string; mediaType: string } | null = null;
+  const path = row.image_storage_path as string | null;
+  if (path) {
+    const { data: blob, error: dlErr } = await createAdminClient().storage.from(EXPENSE_RECEIPTS_BUCKET).download(path);
+    if (dlErr || !blob) return { error: `Não foi possível abrir a foto guardada (${dlErr?.message ?? "arquivo não encontrado"}).` };
+    const ext = path.split(".").pop()?.toLowerCase();
+    const mediaType = ext === "pdf" ? "application/pdf" : ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+    image = { base64: Buffer.from(await blob.arrayBuffer()).toString("base64"), mediaType };
+  }
+  const text = (row.note_text as string | null) ?? "";
+  if (!image && !text.trim()) return { error: "Esta mensagem não tem foto nem texto para ler." };
+
+  const [{ data: cats }, { data: ings }] = await Promise.all([
+    supabase.from("expense_categories").select("id, name, rule, allows_ingredient").eq("active", true).order("position"),
+    supabase.from("ingredients").select("id, name, kind").eq("active", true).order("name"),
+  ]);
+  const ai = await readPurchaseWithAI({ image, text, categories: cats ?? [], ingredients: ings ?? [], detectRecurring: false });
+
+  const update = "error" in ai ? { ai_status: "erro", ai_error: ai.error } : { ai_status: "lida", ai_error: null, ai_data: ai.data };
+  const { error: upd } = await supabase.from("purchase_inbox").update(update).eq("id", id).eq("status", "aguardando");
+  if (upd) return { error: upd.message };
+  revalidatePath("/contabil/compras", "layout");
+  return "error" in ai ? { error: ai.error, ai: "erro" } : { ai: "lida" };
+}
+
 export async function discardInboxItem(id: string): Promise<{ error?: string; success?: boolean }> {
   const denied = await requireRole([...ROLES]);
   if (denied) return denied;

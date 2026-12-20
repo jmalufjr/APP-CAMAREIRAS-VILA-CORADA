@@ -919,6 +919,13 @@ export default function QuestoesRespostasPage() {
                     Para os cartões em que a IA classificou como Alimentos mas não achou ingrediente do bar, existe um quadro
                     à parte no topo, <strong>“Confirmar em lote”</strong> (tópico 5).
                   </>,
+                  <>
+                    Se a IA <strong>não conseguiu ler</strong> uma nota (aparece o aviso em vermelho — por exemplo, porque a
+                    chave de acesso à IA venceu ou o crédito acabou), não é preciso importar o arquivo de novo: depois de
+                    resolver o problema, use o botão <strong>Ler novamente com a IA</strong> no cartão (ou dentro da nota), ou{" "}
+                    <strong>Ler novamente todas as notas com erro</strong> no topo da Caixa de conferência. A foto já guardada
+                    é lida outra vez, uma nota de cada vez; não feche a tela até terminar.
+                  </>,
                 ]}
               />
               <P>

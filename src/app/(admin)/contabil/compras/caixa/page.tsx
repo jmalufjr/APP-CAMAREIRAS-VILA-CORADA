@@ -10,6 +10,7 @@ import { createClient } from "@/lib/supabase/server";
 import { findDuplicates, describeMatch, type DupCandidate } from "@/lib/purchase-duplicates";
 import { InboxActions } from "./inbox-actions";
 import { BatchConfirm, type BatchItem } from "./batch-confirm";
+import { RereadButton } from "./reread-button";
 
 const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const dmy = (d: string) => d.split("-").reverse().join("/");
@@ -45,6 +46,7 @@ export default async function CaixaConferenciaPage() {
       lines: (it.ai_data?.lines ?? []).map((l) => ({ description: l.description, amount: l.amount, category: l.category_id ? (catName.get(l.category_id) ?? "—") : "—" })),
     }));
   const rest = items.filter((it) => kindOf(it) !== "lote");
+  const unread = items.filter((it) => it.ai_status !== "lida" && (it.image_url || it.note_text));
   return (
     <div className="space-y-6">
       <BackLink href="/contabil" />
@@ -52,13 +54,14 @@ export default async function CaixaConferenciaPage() {
         title="Caixa de conferência de compras"
         subtitle="Notas que chegaram do WhatsApp e ainda não foram lançadas. Confira os dados lidos pela IA, corrija o que for preciso e lance — ou descarte o que não for compra."
       />
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Link href="/contabil/compras/importar">
           <Button size="sm">Importar conversa do WhatsApp</Button>
         </Link>
         <Link href="/contabil/compras/relatorio">
           <Button size="sm" variant="outline">Relatório de despesas</Button>
         </Link>
+        {unread.length > 0 && <RereadButton ids={unread.map((it) => it.id)} label={`Ler novamente todas as notas com erro (${unread.length})`} />}
       </div>
 
       <BatchConfirm items={batch} />
@@ -94,6 +97,11 @@ export default async function CaixaConferenciaPage() {
                   </p>
                 ) : null}
               </Link>
+              {it.ai_status !== "lida" && (it.image_url || it.note_text) ? (
+                <div className="flex justify-end">
+                  <RereadButton ids={[it.id]} label="Ler novamente com a IA" />
+                </div>
+              ) : null}
               <InboxActions
                 id={it.id}
                 canRecurring={profile.role === "admin"}
