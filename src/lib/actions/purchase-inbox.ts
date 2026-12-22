@@ -27,6 +27,7 @@ export interface InboxItem {
   status: "aguardando" | "lancada" | "descartada";
   image_url: string | null;
   is_pdf: boolean;
+  date_uncertain: boolean; // data da IA sem sentido: o "Salvar" rápido e o lote ficam bloqueados até abrir a nota
   date_note: string | null; // aviso quando a data lida pela IA foi corrigida (dia/mês invertidos ou fora da época)
 }
 
@@ -128,6 +129,7 @@ async function toItem(r: {
     ai_error: r.ai_error,
     ai_data: raw && rec ? { ...raw, date: rec.date } : null,
     date_note: rec?.note ?? null,
+    date_uncertain: rec?.uncertain ?? false,
     status: r.status as InboxItem["status"],
     image_url: r.image_storage_path ? await signExpenseReceiptUrl(r.image_storage_path) : null,
     is_pdf: !!r.image_storage_path?.endsWith(".pdf"),
@@ -235,6 +237,7 @@ async function quickSaveCore(id: string, recurring: boolean, allowFoodWithoutIng
   if (!item || item.status !== "aguardando") return { error: "Esta nota já foi lançada ou descartada." };
   const ai = item.ai_data;
   if (!ai) return { error: "A IA não leu esta nota: abra o item e preencha." };
+  if (item.date_uncertain) return { error: "A data lida pela IA não confere com a data da mensagem: abra o item e confira a data na foto." };
 
   const supabase = await createClient();
   const { data: s } = await supabase.from("expense_settings").select("asset_threshold, asset_min_life_months").eq("id", true).single();

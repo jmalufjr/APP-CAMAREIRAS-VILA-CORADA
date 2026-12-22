@@ -30,19 +30,21 @@ export function swapDayMonth(date: string): string | null {
   return validDate(y, d, m);
 }
 
-export type ReconciledDate = { date: string; note: string | null; changed: boolean };
+// uncertain = a data lida não fazia sentido nem com dia/mês trocados (usou a da mensagem): precisa de conferência humana.
+export type ReconciledDate = { date: string; note: string | null; changed: boolean; uncertain: boolean };
 
 export function reconcileReceiptDate(aiDate: string | null | undefined, messageDate: string): ReconciledDate {
-  if (!aiDate || !/^\d{4}-\d{2}-\d{2}$/.test(aiDate)) return { date: messageDate, note: null, changed: false };
-  if (plausible(aiDate, messageDate)) return { date: aiDate, note: null, changed: false };
+  if (!aiDate || !/^\d{4}-\d{2}-\d{2}$/.test(aiDate)) return { date: messageDate, note: null, changed: false, uncertain: false };
+  if (plausible(aiDate, messageDate)) return { date: aiDate, note: null, changed: false, uncertain: false };
   const swapped = swapDayMonth(aiDate);
   const dmy = (d: string) => d.split("-").reverse().join("/");
   if (swapped && plausible(swapped, messageDate)) {
-    return { date: swapped, note: `A IA leu ${dmy(aiDate)}; o sistema corrigiu para ${dmy(swapped)} (dia e mês estavam invertidos). Confira na foto.`, changed: true };
+    return { date: swapped, note: `A IA leu ${dmy(aiDate)}; o sistema corrigiu para ${dmy(swapped)} (dia e mês estavam invertidos). Confira na foto.`, changed: true, uncertain: false };
   }
   return {
     date: messageDate,
     note: `A IA leu ${dmy(aiDate)}, longe da data da mensagem; o sistema usou a data da mensagem (${dmy(messageDate)}). Confira a data na foto.`,
     changed: true,
+    uncertain: true,
   };
 }

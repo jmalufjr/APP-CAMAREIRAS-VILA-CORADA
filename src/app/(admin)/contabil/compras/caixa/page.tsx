@@ -33,7 +33,7 @@ export default async function CaixaConferenciaPage() {
   const blocking = (id: string) => (dups[id] ?? []).filter((m) => m.source !== "recorrente");
   const infos = (id: string) => (dups[id] ?? []).filter((m) => m.source === "recorrente");
   const kindOf = (it: (typeof items)[number]) =>
-    blocking(it.id).length || !it.ai_data
+    blocking(it.id).length || !it.ai_data || it.date_uncertain
       ? "abrir"
       : classifyInboxLines(
           it.ai_data.lines.map((l) => ({ categoryId: l.category_id, rule: l.category_id ? (ruleOf.get(l.category_id) ?? null) : null, ingredientId: l.ingredient_id }))
