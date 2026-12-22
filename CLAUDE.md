@@ -3193,6 +3193,17 @@ também é feita em Server Components.
     (botão "Atualizar escala para os funcionários de manutenção"; semana nova publica sozinha sem outra pendência). A posição do
     funcionário é escolhida em Usuários (só posições livres + "Sem posição"); desativar/excluir libera a posição. Sem card no Histórico.
 
+97. **Parte 91 — Data da nota lida pela IA (dia e mês invertidos)** (22/12/2026, sem migração): a IA lia notas brasileiras
+    como mês/dia (02/12/2026 → 12/02/2026) e a compra era recusada (antes de 01/11/2026) ou, pior, entrava com data errada.
+    (1) Os prompts (`purchase-ai.ts` e `receipt-ai.ts`) dizem que as datas são DIA/MÊS/ANO, com exemplo. (2)
+    `reconcileReceiptDate` (`src/lib/receipt-date.ts`, pura, 9 casos testados) confere a data da IA com a data da mensagem do
+    WhatsApp: aceita de 60 dias antes até 1 dia depois; senão tenta dia↔mês trocados; senão usa a data da mensagem; nos dois
+    últimos casos devolve um aviso. É aplicada em `toItem` (`purchase-inbox.ts`), então vale para a lista, o formulário, o
+    "Salvar", o lote e a checagem de duplicata, inclusive para notas já lidas (sem reler com a IA), e nas sugestões de
+    recorrentes. (3) `listSuspiciousPurchaseDates` + card "Compras já lançadas com data suspeita" no topo da Caixa de
+    conferência: compras vindas da Caixa (purchase_inbox.purchase_id) cuja data não passa na conferência, com a data provável e
+    link para o mês no Relatório de despesas (correção pelo botão Editar).
+
 ## Convenções e decisões importantes
 
 - **Modelo de planejamento**: o trabalho de um dia é planejado com um dia de

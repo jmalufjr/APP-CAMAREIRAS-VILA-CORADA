@@ -51,6 +51,9 @@ export default async function ConferirNotaPage({ params }: { params: Promise<{ i
         title="Conferir nota"
         subtitle={`Mensagem de ${item.sender ?? "—"} em ${item.message_date.split("-").reverse().join("/")}. Os campos foram preenchidos pela IA: confira com a foto, corrija e lance.`}
       />
+      {item.date_note && (
+        <p className="rounded-lg bg-amber-500/15 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">⚠ {item.date_note}</p>
+      )}
       <div className="grid lg:grid-cols-2 gap-6 items-start">
         <div className="space-y-3">
           {item.image_url ? (

@@ -11,6 +11,7 @@ import { isFixedAsset } from "@/lib/expense-allocation";
 import { classifyInboxLines } from "@/lib/purchase-routing";
 import { findDuplicates, describeMatch } from "@/lib/purchase-duplicates";
 import { todayKey } from "@/lib/date";
+import { reconcileReceiptDate } from "@/lib/receipt-date";
 
 // Lançar compras/despesas e a Caixa de conferência são só do administrador.
 const ROLES = ["admin"] as const;
@@ -26,6 +27,7 @@ export interface InboxItem {
   status: "aguardando" | "lancada" | "descartada";
   image_url: string | null;
   is_pdf: boolean;
+  date_note: string | null; // aviso quando a data lida pela IA foi corrigida (dia/mês invertidos ou fora da época)
 }
 
 type ImportResult = { error?: string; status?: "novo" | "repetido"; ai?: "lida" | "erro" | "pendente" };
@@ -114,6 +116,9 @@ async function toItem(r: {
   status: string;
   image_storage_path: string | null;
 }): Promise<InboxItem> {
+  // A data da IA passa sempre pela conferência com a data da mensagem (dia e mês invertidos etc.).
+  const raw = (r.ai_data as AiPurchase | null) ?? null;
+  const rec = raw ? reconcileReceiptDate(raw.date, r.message_date) : null;
   return {
     id: r.id,
     sender: r.sender,
@@ -121,7 +126,8 @@ async function toItem(r: {
     note_text: r.note_text,
     ai_status: r.ai_status as InboxItem["ai_status"],
     ai_error: r.ai_error,
-    ai_data: (r.ai_data as AiPurchase | null) ?? null,
+    ai_data: raw && rec ? { ...raw, date: rec.date } : null,
+    date_note: rec?.note ?? null,
     status: r.status as InboxItem["status"],
     image_url: r.image_storage_path ? await signExpenseReceiptUrl(r.image_storage_path) : null,
     is_pdf: !!r.image_storage_path?.endsWith(".pdf"),
@@ -281,4 +287,41 @@ async function quickSaveCore(id: string, recurring: boolean, allowFoodWithoutIng
     inboxId: id,
   });
   return r.error ? { error: r.error } : { success: true, message: r.message };
+}
+
+// Compras já lançadas da Caixa de conferência cuja data ficou longe da data da mensagem do WhatsApp (provável dia e mês
+// invertidos na leitura da IA). Só lista: a correção é feita pelo botão "Editar" do Relatório de despesas.
+export type SuspiciousPurchaseDate = {
+  purchaseId: string;
+  date: string;
+  messageDate: string;
+  suggested: string;
+  supplier: string;
+  total: number;
+};
+export async function listSuspiciousPurchaseDates(): Promise<SuspiciousPurchaseDate[]> {
+  const denied = await requireRole([...ROLES]);
+  if (denied) return [];
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("purchase_inbox")
+    .select("message_date, purchase_id, purchases(id, date, supplier_name, total_amount, status)")
+    .eq("status", "lancada")
+    .not("purchase_id", "is", null);
+  const out: SuspiciousPurchaseDate[] = [];
+  for (const r of data ?? []) {
+    const p = r.purchases as unknown as { id: string; date: string; supplier_name: string | null; total_amount: number; status: string } | null;
+    if (!p || p.status === "cancelada") continue;
+    const rec = reconcileReceiptDate(p.date, r.message_date as string);
+    if (!rec.changed) continue;
+    out.push({
+      purchaseId: p.id,
+      date: p.date,
+      messageDate: r.message_date as string,
+      suggested: rec.date,
+      supplier: p.supplier_name ?? "",
+      total: Number(p.total_amount),
+    });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
 }

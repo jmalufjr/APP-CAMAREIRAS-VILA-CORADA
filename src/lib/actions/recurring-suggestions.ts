@@ -1,5 +1,6 @@
 "use server";
 
+import { reconcileReceiptDate } from "@/lib/receipt-date";
 import { createClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
 import { requireRole } from "@/lib/actions/authz";
@@ -41,7 +42,7 @@ export async function getRecurringSuggestions(): Promise<RecurringSuggestion[]> 
     if (!name) continue;
     const key = name.toLowerCase();
     const g = groups.get(key) ?? { name, items: [] };
-    g.items.push({ date: ai.date ?? r.message_date, ai });
+    g.items.push({ date: reconcileReceiptDate(ai.date, r.message_date as string).date, ai });
     groups.set(key, g);
   }
 

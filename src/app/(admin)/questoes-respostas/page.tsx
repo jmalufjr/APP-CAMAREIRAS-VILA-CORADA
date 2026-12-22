@@ -926,6 +926,15 @@ export default function QuestoesRespostasPage() {
                     <strong>Ler novamente todas as notas com erro</strong> no topo da Caixa de conferência. A foto já guardada
                     é lida outra vez, uma nota de cada vez; não feche a tela até terminar.
                   </>,
+                  <>
+                    <strong>Data da nota.</strong> As notas são lidas no formato brasileiro (dia/mês/ano). Como a IA às vezes
+                    inverte dia e mês (02/12 lido como 12/02), o sistema confere a data lida com a data da mensagem do
+                    WhatsApp: a nota precisa ser do dia da mensagem ou de até 60 dias antes. Se não for, ele tenta a data com
+                    dia e mês trocados e, se ainda não fizer sentido, usa a data da mensagem. Nos dois casos a nota mostra um
+                    aviso amarelo “A IA leu…” para você conferir na foto. Compras já lançadas cuja data ficou longe da data da
+                    mensagem aparecem no topo da Caixa de conferência, no card “Compras já lançadas com data suspeita”, com a
+                    data provável; corrija pelo botão Editar do Relatório de despesas.
+                  </>,
                 ]}
               />
               <P>

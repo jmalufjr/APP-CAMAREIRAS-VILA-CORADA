@@ -2,7 +2,7 @@ import Link from "next/link";
 import { PageHeader } from "@/components/shared/page-header";
 import { BackLink } from "@/components/shared/back-link";
 import { Button } from "@/components/ui/button";
-import { listInbox } from "@/lib/actions/purchase-inbox";
+import { listInbox, listSuspiciousPurchaseDates } from "@/lib/actions/purchase-inbox";
 import { getCurrentProfile } from "@/lib/actions/session";
 import { getExpenseCategories } from "@/lib/actions/expense-model";
 import { classifyInboxLines } from "@/lib/purchase-routing";
@@ -17,6 +17,7 @@ const dmy = (d: string) => d.split("-").reverse().join("/");
 
 export default async function CaixaConferenciaPage() {
   const items = await listInbox();
+  const suspicious = await listSuspiciousPurchaseDates();
   const profile = await getCurrentProfile();
   const categories = await getExpenseCategories();
   const ruleOf = new Map(categories.map((c) => [c.id, c.rule as string]));
@@ -64,6 +65,31 @@ export default async function CaixaConferenciaPage() {
         {unread.length > 0 && <RereadButton ids={unread.map((it) => it.id)} label={`Ler novamente todas as notas com erro (${unread.length})`} />}
       </div>
 
+      {suspicious.length > 0 && (
+        <div className="max-w-3xl space-y-2 rounded-lg border border-amber-500/60 bg-card p-3 text-sm">
+          <p className="font-medium">Compras já lançadas com data suspeita ({suspicious.length})</p>
+          <p className="text-xs text-muted-foreground">
+            A data destas compras está longe da data da mensagem do WhatsApp — provavelmente a IA inverteu dia e mês. Confira na
+            foto e corrija pelo botão &quot;Editar&quot; no Relatório de despesas do mês em que ela está lançada.
+          </p>
+          {suspicious.map((s) => (
+            <div key={s.purchaseId} className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+              <div className="min-w-0">
+                <p className="font-medium">
+                  {s.supplier || "Sem fornecedor"} · {brl(s.total)}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Lançada em {dmy(s.date)} · mensagem de {dmy(s.messageDate)} · data provável: {dmy(s.suggested)}
+                </p>
+              </div>
+              <Link href={`/contabil/compras/relatorio?mes=${s.date.slice(0, 7)}`}>
+                <Button size="sm" variant="outline">Abrir no relatório</Button>
+              </Link>
+            </div>
+          ))}
+        </div>
+      )}
+
       <BatchConfirm items={batch} />
 
       {items.length === 0 ? (
@@ -85,6 +111,9 @@ export default async function CaixaConferenciaPage() {
                   {it.image_url ? "📷 " : ""}
                   {it.note_text ?? "(sem texto)"}
                 </p>
+                {it.date_note && (
+                  <p className="text-xs mt-1 rounded bg-amber-500/15 px-2 py-1 text-amber-700 dark:text-amber-400">⚠ {it.date_note}</p>
+                )}
                 {it.ai_status === "erro" && <p className="text-xs text-red-600 mt-1">A IA não conseguiu ler: preencha manualmente.</p>}
                 {blocking(it.id).length ? (
                   <p className="text-xs mt-1 rounded bg-amber-500/15 px-2 py-1 text-amber-700 dark:text-amber-400">

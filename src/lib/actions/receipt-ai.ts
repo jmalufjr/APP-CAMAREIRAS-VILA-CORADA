@@ -61,6 +61,8 @@ Regras:
   "banco_pix" cobre PIX, transferência bancária e boleto já pago; "dinheiro" é dinheiro em espécie;
   "cartao_debito" e "cartao_credito" são o cartão da empresa; "a_prazo" só quando o documento deixa
   claro que ainda NÃO foi pago (ex.: boleto com vencimento futuro). Sem indicação clara, null.
+- "date": as notas são BRASILEIRAS, com datas no formato DIA/MÊS/ANO. Ex.: "02/12/2026" é 2 de dezembro de 2026 →
+  "2026-12-02" (nunca "2026-02-12"). Nunca leia no formato americano (mês/dia).
 - "document_number": o número da nota/cupom/NFC-e impresso (não o link). null se não houver.
 - "kind": "ativo" SOMENTE para bens duráveis que ficam no patrimônio da pousada (eletrodoméstico,
   máquina, equipamento, ferramenta durável, móvel...). Material de consumo, alimento, bebida, limpeza,

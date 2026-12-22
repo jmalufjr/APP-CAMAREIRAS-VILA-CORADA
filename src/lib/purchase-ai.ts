@@ -61,7 +61,10 @@ Regras:
 - "ingredient_index": SOMENTE para itens de alimento ou bebida que sejam um dos ingredientes de produtos de bar listados (mesmo produto, mesmo com marca/abreviação diferente; ex.: cachaça, vodka, gim, água tônica, limão); se não houver correspondência na lista, null (o item segue só pela categoria de despesa).
 - "useful_life_months": só para bem durável (eletrodoméstico, equipamento, móvel): sua melhor estimativa da vida útil em meses; senão null.
 - "payment_method" é como A POUSADA pagou. Sem indicação clara, null.
-- "date": a data da compra impressa na nota; se não houver, null. Nunca invente valores: prefira null.`;
+- "date": a data da compra impressa na nota (data de emissão); se não houver, null. As notas são BRASILEIRAS: as datas
+  estão escritas no formato DIA/MÊS/ANO. Ex.: "02/12/2026" é 2 de dezembro de 2026 → "2026-12-02" (nunca "2026-02-12");
+  "05/11/26" é 5 de novembro de 2026 → "2026-11-05". Nunca leia no formato americano (mês/dia).
+  Nunca invente valores: prefira null.`;
 
 const numbered = (list: string[]) => list.map((n, i) => `${i + 1}. ${n}`).join("\n") || "(nenhum)";
 
