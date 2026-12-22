@@ -24,6 +24,28 @@ async function checkSlot(admin: Admin, slotValue: string, profileId: string | nu
   return { slot, own };
 }
 
+// Escala da manutenção: liga o funcionário à posição escolhida (ou tira de qualquer posição).
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function checkMaintPosition(admin: Admin, value: string, profileId: string | null): Promise<{ error: string } | { positionId: string | null }> {
+  if (value === "none") return { positionId: null };
+  if (!UUID_RE.test(value)) return { error: "Escolha a posição do funcionário na escala de manutenção." };
+  const { data } = await admin.from("maint_positions").select("id, profile_id").eq("id", value).maybeSingle();
+  if (!data) return { error: "Posição da escala de manutenção não encontrada." };
+  if (data.profile_id && data.profile_id !== profileId) return { error: "Esta posição da escala de manutenção já tem um funcionário." };
+  return { positionId: value };
+}
+async function setMaintPosition(admin: Admin, profileId: string, positionId: string | null): Promise<string | null> {
+  const { error: clearErr } = await admin.from("maint_positions").update({ profile_id: null }).eq("profile_id", profileId);
+  if (clearErr) return clearErr.message;
+  if (positionId) {
+    const { error } = await admin.from("maint_positions").update({ profile_id: profileId }).eq("id", positionId).is("profile_id", null);
+    if (error) return error.message;
+  }
+  revalidatePath("/operacional/escala-manutencao");
+  revalidatePath("/manutencao/escala");
+  return null;
+}
+
 async function afterScheduleChange() {
   await regenerateWorkSchedule();
   revalidatePath("/operacional/escala");
@@ -70,6 +92,12 @@ export async function createUser(formData: FormData) {
     if ("error" in checked) return { error: checked.error };
     slot = checked.slot;
   }
+  let maintPositionId: string | null = null;
+  if (role === "manutencao") {
+    const checked = await checkMaintPosition(admin, String(formData.get("maint_position") ?? "none"), null);
+    if ("error" in checked) return { error: checked.error };
+    maintPositionId = checked.positionId;
+  }
   const loginEmail = `${slugify(name)}@camareiras.vilacorada.app`;
 
   const { data: authUser, error: authError } = await admin.auth.admin.createUser({
@@ -97,6 +125,10 @@ export async function createUser(formData: FormData) {
   }
 
   revalidatePath("/usuarios");
+  if (maintPositionId) {
+    const err = await setMaintPosition(admin, authUser.user.id, maintPositionId);
+    if (err) return { error: `Usuário criado, mas não entrou na escala de manutenção: ${err}` };
+  }
   if (slot) {
     const err = await openSlot(admin, { profileId: authUser.user.id, name, day: slot.day, rank: slot.rank, start: todayKey() });
     if (err) return { error: `Usuário criado, mas não entrou na escala: ${err}` };
@@ -123,6 +155,12 @@ export async function updateUser(id: string, formData: FormData) {
     if ("error" in checked) return { error: checked.error };
   }
 
+  let maintChecked: { error: string } | { positionId: string | null } | null = null;
+  if (current?.role === "manutencao") {
+    maintChecked = active ? await checkMaintPosition(admin, String(formData.get("maint_position") ?? "none"), id) : { positionId: null };
+    if ("error" in maintChecked) return { error: maintChecked.error };
+  }
+
   const supabase = await createClient();
   const { error } = await supabase
     .from("profiles")
@@ -131,6 +169,11 @@ export async function updateUser(id: string, formData: FormData) {
 
   if (error) return { error: error.message };
   revalidatePath("/usuarios");
+
+  if (maintChecked && !("error" in maintChecked)) {
+    const err = await setMaintPosition(admin, id, maintChecked.positionId);
+    if (err) return { error: `Usuário salvo, mas a escala de manutenção não foi ajustada: ${err}` };
+  }
 
   if (current?.role === "camareira") {
     // Nome na escala acompanha o nome do usuário (inclusive no histórico: é a mesma pessoa).
@@ -164,6 +207,8 @@ export async function deleteUser(id: string) {
   const admin = createAdminClient();
   const leaveErr = await leaveSchedule(admin, id);
   if (leaveErr) return { error: leaveErr };
+  const maintErr = await setMaintPosition(admin, id, null);
+  if (maintErr) return { error: maintErr };
   const { error } = await admin.auth.admin.deleteUser(id);
   if (error) return { error: error.message };
   revalidatePath("/usuarios");

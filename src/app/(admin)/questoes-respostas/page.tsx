@@ -1751,7 +1751,7 @@ export default function QuestoesRespostasPage() {
                 A <strong>Escala de Trabalho</strong> mostra, sempre, as próximas 4 semanas: em que serviço cada camareira
                 trabalha em cada dia, com o horário de chegada e de saída, e as folgas. A camareira vê a escala (só leitura)
                 no último item do menu dela. O administrador e o gerente operacional editam em Módulo operacional → Escala de
-                Trabalho, logo abaixo de Comissões das camareiras. O que um edita aparece sozinho na tela do outro (a tela se
+                camareiras, logo abaixo de Comissões das camareiras. O que um edita aparece sozinho na tela do outro (a tela se
                 atualiza a cada 20 segundos).
               </P>
               <SubHeading>Jornada 5x2 (a partir de 16/12/2026)</SubHeading>
@@ -1804,7 +1804,7 @@ export default function QuestoesRespostasPage() {
               <SubHeading>Atualizar escala para as camareiras</SubHeading>
               <P>
                 As camareiras só veem as mudanças depois que o administrador ou o gerente apertam o botão
-                <strong> “Atualizar escala para as camareiras”</strong>, no topo da tela Escala de Trabalho. Isso vale para
+                <strong> “Atualizar escala para as camareiras”</strong>, no topo da tela Escala de camareiras. Isso vale para
                 mudanças de cadastro (tela Usuários), nos tipos de serviço e para as edições à mão. Enquanto o botão não é
                 apertado, o administrador e o gerente já veem a escala nova com o aviso “Escala pendente de atualização”, e as
                 camareiras continuam vendo a anterior. A semana nova que o sistema cria toda semana aparece sozinha para elas
@@ -1842,6 +1842,63 @@ export default function QuestoesRespostasPage() {
               <P>
                 Todo o histórico da escala, desde a primeira semana cadastrada, fica guardado: no Histórico, escolha o período
                 e veja a escala de cada dia (e, antes de 16/12/2026, o serviço de cada camareira na semana).
+              </P>
+            </div>
+          </AccordionPanel>
+        </AccordionItem>
+        <AccordionItem value="escala-manutencao">
+          <AccordionTrigger>
+            <span className="text-left">19. Como funciona a Escala dos funcionários de manutenção?</span>
+          </AccordionTrigger>
+          <AccordionPanel>
+            <div className="space-y-3">
+              <P>
+                A escala da manutenção mostra as próximas 4 semanas: em que dias cada funcionário trabalha (chegada às 07:00,
+                8h24 de trabalho e 1 hora de almoço) e as folgas, com a lista de folgas abaixo de cada semana. O administrador e
+                o gerente operacional editam em Módulo operacional → <strong>Escala de funcionários de manutenção</strong>, logo
+                abaixo de Escala de camareiras. O funcionário de manutenção vê a escala (só leitura) no menu dele, em
+                “Escala de trabalho”. As camareiras não veem esta escala.
+              </P>
+              <SubHeading>Folgas (jornada 5x2)</SubHeading>
+              <P>
+                Cada funcionário ocupa uma posição (“Funcionário de manutenção 1”, “2” etc.) com 2 folgas fixas por semana
+                (semana de segunda a domingo). Uma vez por mês ele folga no domingo; nessa semana folga no domingo e numa das
+                folgas fixas, e trabalha na outra. As posições iniciais:
+              </P>
+              <ul className="ml-5 list-disc space-y-1 text-sm text-muted-foreground">
+                <li>Funcionário de manutenção 1: folga terça e quarta; na semana do domingo, quarta e domingo (3º domingo do mês).</li>
+                <li>Funcionário de manutenção 2: folga quinta e sexta; na semana do domingo, quinta e domingo (2º domingo do mês).</li>
+              </ul>
+              <P>
+                As folgas de domingo começam em janeiro de 2027 (10/01 para o funcionário 2 e 17/01 para o funcionário 1). Dois
+                funcionários nunca folgam no mesmo domingo. Domingo de feriado ou de Carnaval nunca é folga: quem folgaria no 1º
+                ou 2º domingo passa para o domingo anterior, e quem folgaria no 3º ou 4º, para o seguinte, sem cair no domingo de
+                um colega. Assim ninguém fica mais de 6 domingos seguidos sem folga (a lei pede folga no domingo ao menos 1 vez a
+                cada 7 semanas) nem trabalha mais de 6 dias seguidos.
+              </P>
+              <SubHeading>Posições e usuários</SubHeading>
+              <P>
+                No card “Funcionários de manutenção e folgas fixas” dá para adicionar uma posição nova (escolhendo as 2 folgas
+                fixas, a que fica na semana do domingo e o domingo do mês), mudar as folgas de uma posição ou excluir uma
+                posição vaga. O sistema recusa folgas que fariam o funcionário trabalhar mais de 6 dias seguidos e um domingo do
+                mês que já é de outro funcionário (por isso cabem até 4 posições). Quem ocupa cada posição é escolhido na tela
+                <strong> Usuários</strong>, ao cadastrar ou editar um funcionário de manutenção (campo “Posição na escala de
+                manutenção”; só aparecem as posições livres). Funcionário desativado ou excluído deixa a posição vaga; posição
+                sem ninguém aparece como “vaga”.
+              </P>
+              <SubHeading>Editar e atualizar</SubHeading>
+              <P>
+                Toque num dia para dar ou tirar uma folga (inclusive no domingo). O sistema recusa a mudança se o funcionário
+                ficar com menos de 2 folgas na semana, trabalhar mais de 6 dias seguidos ou mais de 6 domingos seguidos; para
+                trocar uma folga de dia, dê primeiro a folga no dia novo e depois tire a do dia antigo. O que foi editado à mão
+                ganha um cadeado e fica em amarelo. O botão “Atualizar escala (preserva edições)” recalcula sem mexer no que foi
+                editado; “Atualizar escala (desfaz edições)” recalcula tudo pela regra, de hoje em diante. A Sincronização
+                Parcial e a diária de madrugada preservam as edições; a Total as desfaz. O passado nunca muda.
+              </P>
+              <P>
+                Os funcionários só veem as mudanças depois do botão <strong>“Atualizar escala para os funcionários de
+                manutenção”</strong>, no topo da tela; até lá, a tela mostra o aviso “Escala pendente de atualização”. A semana
+                nova que o sistema cria toda semana aparece sozinha para eles quando não há outra mudança pendente.
               </P>
             </div>
           </AccordionPanel>

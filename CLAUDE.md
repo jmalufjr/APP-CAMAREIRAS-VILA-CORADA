@@ -3176,6 +3176,23 @@ também é feita em Server Components.
 
 95. **Parte 89 — Ler de novo, com a IA, notas da Caixa de conferência que deram erro** (20/12/2026, sem migração): em produção a importação do WhatsApp falhou com "401 invalid x-api-key" porque as chaves da Anthropic (`ANTHROPIC_API_KEY`) tinham sido criadas com validade de 30 dias e expiraram; a solução é uma chave nova SEM expiração (de preferência numa conta de serviço) na Vercel + Redeploy. Como a importação guarda a nota com `ai_status = 'erro'` e reimportar o .zip pula a mensagem (`dedupe_key`), foi criada `rereadInboxItem` (`purchase-inbox.ts`, só admin): baixa a foto guardada no bucket `expense-receipts` e chama `readPurchaseWithAI` de novo. Botões (`caixa/reread-button.tsx`): "Ler novamente com a IA" no cartão e na tela da nota (recarrega a página para o formulário vir preenchido) e "Ler novamente todas as notas com erro (N)" no topo da Caixa — lê uma por vez no navegador e para logo se a 1ª falhar por chave/crédito. A mesma chave serve ao tradutor, à avaliação de ocorrências, aos assuntos das avaliações e à compra na feira. Teste local: o SDK da Anthropic respeita `ANTHROPIC_BASE_URL`, então `ANTHROPIC_BASE_URL=http://127.0.0.1:4599 npm run dev` com um servidor de mentira testa a leitura sem chave real (feito: 3 notas com erro passaram a "lida", com e sem foto).
 
+96. **Parte 90 — Escala dos funcionários de manutenção** (22/12/2026; migração `138` / `supabase/producao/66-escala-manutencao.sql`):
+    tela `/operacional/escala-manutencao` (admin e gerente, "Escala de funcionários de manutenção", logo abaixo da escala das camareiras,
+    que passou a se chamar "Escala de camareiras" no admin/gerente) e `/manutencao/escala` ("Escala de trabalho", só leitura, menu do
+    funcionário de manutenção). Sistema SEPARADO do das camareiras: tabelas `maint_positions` (posição N: `off_a`/`off_b` = 2 folgas fixas
+    seg–sáb, `off_kept` = a que fica na semana do domingo, `sunday_ordinal` 1–4 único = domingo do mês, `profile_id` único = quem ocupa),
+    `maint_days` (posição × data: trabalho | folga | folga_domingo, horários, `locked`) e `maint_schedule_publication` (o que os
+    funcionários veem). Regras puras em `src/lib/maint-schedule/rules.ts`: 5x2; 1 domingo de folga por mês a partir de jan/2027
+    (func. 1 = 3º domingo, terça+quarta, mantém quarta; func. 2 = 2º domingo, quinta+sexta, mantém quinta); domingo de feriado
+    nacional ou de Carnaval (`isCarnivalSunday`, novo em `holidays-br.ts`) nunca é folga — 1º/2º domingo vai para o anterior, 3º/4º
+    para o seguinte, sem cair no de um colega (verificado até 2040: no máximo 5 domingos seguidos de trabalho e 6 dias seguidos).
+    Jornada: chegada 07:00 + `workMinutes` (8h24 até 15/12/2027) + 1h. `regenerateMaintSchedule` (`generate.ts`) grava as 4 semanas
+    a partir da que contém amanhã, nunca muda o passado, preserva `locked` salvo com `force`; roda no cron, em `syncStaysAll` (Total =
+    `force`), nos botões "Atualizar escala (preserva/desfaz edições)" e ao abrir a tela se faltar semana. Edição à mão (`setMaintDay`)
+    recusa < 2 folgas na semana, > 6 dias seguidos e > 6 domingos seguidos (`maintEditProblem`). Publicação igual à das camareiras
+    (botão "Atualizar escala para os funcionários de manutenção"; semana nova publica sozinha sem outra pendência). A posição do
+    funcionário é escolhida em Usuários (só posições livres + "Sem posição"); desativar/excluir libera a posição. Sem card no Histórico.
+
 ## Convenções e decisões importantes
 
 - **Modelo de planejamento**: o trabalho de um dia é planejado com um dia de

@@ -45,3 +45,10 @@ export function isCarnivalDay(dateKey: string): boolean {
 export function isHolidayForExtraCleaning(dateKey: string): boolean {
   return isNationalHoliday(dateKey) || isCarnivalDay(dateKey);
 }
+
+// Domingo de Carnaval (49 dias antes da Páscoa).
+export function isCarnivalSunday(dateKey: string): boolean {
+  const year = Number(dateKey.slice(0, 4));
+  const easter = easterSunday(year);
+  return new Date(Date.UTC(year, easter.m - 1, easter.d - 49)).toISOString().slice(0, 10) === dateKey;
+}

@@ -89,6 +89,7 @@ export async function updateSession(request: NextRequest) {
         "/operacional",
         "/operacional/comissoes",
         "/operacional/escala",
+        "/operacional/escala-manutencao",
         "/dashboard",
         "/contabil",
         "/sincronizacao",

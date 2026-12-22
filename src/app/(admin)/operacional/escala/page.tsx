@@ -41,7 +41,7 @@ export default async function EscalaTrabalhoPage() {
       <AutoRefresh />
       <BackLink href="/operacional" />
       <PageHeader
-        title="Escala de Trabalho"
+        title="Escala de camareiras"
         subtitle="Escala 5x2 das camareiras nas próximas 4 semanas: rodízio semanal entre os serviços, folgas fixas e folga quinzenal no domingo."
       />
       <Card className={pending ? "border-amber-500/70" : undefined}>

@@ -26,7 +26,8 @@ const menuItems = [
   { href: "/mesas/gerenciar", label: "Mesas do café", icon: Coffee },
   { href: "/frigobar", label: "Consumo de Bar e Frigobar", icon: Wine },
   { href: "/operacional/comissoes", label: "Comissões das camareiras", icon: Percent },
-  { href: "/operacional/escala", label: "Escala de Trabalho", icon: CalendarDays },
+  { href: "/operacional/escala", label: "Escala de camareiras", icon: CalendarDays },
+  { href: "/operacional/escala-manutencao", label: "Escala de funcionários de manutenção", icon: CalendarDays },
   { href: "/checklists", label: "Listas operacionais", icon: ClipboardList },
   { href: "/manutencao-preventiva", label: "Manutenção Preventiva", icon: CalendarCheck2 },
   { href: "/historico", label: "Histórico", icon: History },
@@ -43,6 +44,7 @@ const GERENTE_HREFS = new Set([
   "/frigobar",
   "/operacional/comissoes",
   "/operacional/escala",
+  "/operacional/escala-manutencao",
   "/checklists",
 ]);
 

@@ -77,7 +77,13 @@ export function UsersTable({
                   <Button variant="ghost" size="icon" onClick={() => setResetTarget(u)}>
                     <KeyRound size={16} />
                   </Button>
-                  <UserFormDialog user={u} slotOptions={slots[u.id]?.options} currentSlot={slots[u.id]?.current ?? null} />
+                  <UserFormDialog
+                    user={u}
+                    slotOptions={u.role === "camareira" ? slots[u.id]?.options : undefined}
+                    currentSlot={u.role === "camareira" ? slots[u.id]?.current ?? null : null}
+                    maintSlotOptions={u.role === "manutencao" ? slots[u.id]?.options : undefined}
+                    currentMaintSlot={u.role === "manutencao" ? slots[u.id]?.current ?? null : null}
+                  />
                   <Button
                     variant="ghost"
                     size="icon"

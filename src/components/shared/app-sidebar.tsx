@@ -134,6 +134,7 @@ const camareiraNav: NavItem[] = [
 const manutencaoNav: NavItem[] = [
   { href: "/manutencao/ocorrencias", label: "Ocorrências de Manutenção", icon: Wrench, gesto: "balanca" },
   { href: "/manutencao/preventiva", label: "Manutenção Preventiva", icon: CalendarCheck2 },
+  { href: "/manutencao/escala", label: "Escala de trabalho", icon: CalendarDays },
 ];
 
 // Ao entrar numa tela do grupo, o subitem marcado pode estar abaixo da parte visível do menu

@@ -25,15 +25,20 @@ import { Plus, Pencil } from "lucide-react";
 export type SlotOption = { value: string; label: string };
 
 const EXCLUDED_NAME = "admin-camareira"; // conta de teste: nunca entra na escala
+const MAINT_NONE = "none";
 
 export function UserFormDialog({
   user,
   slotOptions,
   currentSlot = null,
+  maintSlotOptions,
+  currentMaintSlot = null,
 }: {
   user?: Profile;
   slotOptions?: SlotOption[]; // posições disponíveis na escala (só camareiras)
   currentSlot?: string | null;
+  maintSlotOptions?: SlotOption[]; // posições livres na escala da manutenção (só funcionários de manutenção)
+  currentMaintSlot?: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
@@ -42,6 +47,10 @@ export function UserFormDialog({
   const [active, setActive] = useState(user?.active ?? true);
   const [slot, setSlot] = useState<string>(currentSlot ?? "");
   const showSlot = role === "camareira" && active && name.trim().toLowerCase() !== EXCLUDED_NAME && !!slotOptions;
+  const [maintSlot, setMaintSlot] = useState<string>(currentMaintSlot ?? (user ? MAINT_NONE : ""));
+  const showMaintSlot = role === "manutencao" && active && !!maintSlotOptions;
+  const maintLabelOf = (v: string) =>
+    v === MAINT_NONE ? "Sem posição na escala" : maintSlotOptions?.find((o) => o.value === v)?.label ?? "Escolha a posição";
   const labelOf = (v: string) => slotOptions?.find((o) => o.value === v)?.label ?? "Escolha a posição";
   const router = useRouter();
   const isEdit = !!user;
@@ -80,6 +89,13 @@ export function UserFormDialog({
                 return;
               }
               formData.set("slot", slot);
+            }
+            if (showMaintSlot) {
+              if (!maintSlot) {
+                toast.error("Escolha a posição do funcionário na escala de manutenção.");
+                return;
+              }
+              formData.set("maint_position", maintSlot);
             }
             startTransition(async () => {
               const result = isEdit
@@ -161,7 +177,29 @@ export function UserFormDialog({
               <p className="text-xs text-muted-foreground">
                 A folga fixa é a do nome da posição. Camareira nova entra na escala hoje; a troca de posição de quem já está na
                 escala vale a partir da próxima segunda-feira. A mudança só aparece para as camareiras depois de &quot;Atualizar
-                escala para as camareiras&quot;, na tela Escala de Trabalho.
+                escala para as camareiras&quot;, na tela Escala de camareiras.
+              </p>
+            </div>
+          )}
+          {showMaintSlot && (
+            <div className="space-y-2">
+              <Label>Posição na escala de manutenção</Label>
+              <Select value={maintSlot} onValueChange={(v) => setMaintSlot(String(v ?? ""))}>
+                <SelectTrigger>
+                  <SelectValue>{(v: string) => (v ? maintLabelOf(v) : "Escolha a posição")}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {maintSlotOptions!.map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {o.label}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value={MAINT_NONE}>Sem posição na escala</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                Só aparecem as posições livres. As folgas de cada posição ficam na tela Escala de funcionários de manutenção; a
+                mudança só aparece para os funcionários depois de &quot;Atualizar escala para os funcionários de manutenção&quot;.
               </p>
             </div>
           )}
