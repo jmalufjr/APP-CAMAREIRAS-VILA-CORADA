@@ -28,8 +28,8 @@ export default async function ConferirNotaPage({ params }: { params: Promise<{ i
     total: it.ai_data ? (it.ai_data.total_amount ?? it.ai_data.lines.reduce((sum, l) => sum + l.amount, 0)) : null,
   }));
   const allMatches = (await findDuplicates(await createClient(), cands, { compareAmongThemselves: true }))[item.id] ?? [];
-  const dups = allMatches.filter((m) => m.source !== "recorrente");
-  const recurringInfos = allMatches.filter((m) => m.source === "recorrente");
+  const dups = allMatches.filter((m) => m.source !== "conta_recorrente" && m.source !== "recorrente");
+  const payableMatches = allMatches.filter((m) => m.source === "conta_recorrente");
 
   const lines = (ai?.lines ?? []).map((l) => ({
     description: l.description,
@@ -83,11 +83,11 @@ export default async function ConferirNotaPage({ params }: { params: Promise<{ i
               <p className="text-xs mt-1 text-muted-foreground">Se for outra compra, lance normalmente (o sistema pede confirmação); se for a mesma, descarte.</p>
             </div>
           )}
-          {recurringInfos.length > 0 && (
-            <div className="rounded-lg border border-border bg-muted/50 p-3 text-xs">
-              <p className="font-medium">ℹ Comprovante de item recorrente</p>
+          {payableMatches.length > 0 && (
+            <div className="rounded-lg border border-amber-500/60 bg-amber-500/10 p-3 text-xs">
+              <p className="font-medium">⚠ Esta nota parece ser de uma conta recorrente</p>
               <ul className="mt-1 list-disc pl-5">
-                {recurringInfos.map((m, i) => (
+                {payableMatches.map((m, i) => (
                   <li key={i}>{describeMatch(m)}</li>
                 ))}
               </ul>

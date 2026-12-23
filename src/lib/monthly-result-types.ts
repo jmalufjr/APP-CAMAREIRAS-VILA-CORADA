@@ -27,6 +27,15 @@ export interface MonthlyResult {
   totalExpenses: number;
   totalBeforeTaxes: number;
   operatingResult: number;
+  // Impostos previstos (contas recorrentes ainda não pagas), já somados em taxes.
+  taxLines: CategoryLine[];
+  // Provisão mensal de 13º e férias (com FGTS), já somada nas despesas dos centros.
+  provisions: { thirteenth: number; vacation: number };
+  // Contas recorrentes da competência ainda não pagas (valor previsto), já somadas nas despesas.
+  forecast: { total: number; items: { name: string; amount: number; kind: "despesa" | "distribuicao" }[] };
+  // Distribuição de lucros: fica abaixo do lucro, não é despesa.
+  distributions: { paid: number; forecast: number; total: number };
+  resultAfterDistributions: number;
   pendingRevenue: PendingRevenue[];
   lateExpensesCount: number;
   barShare: number;

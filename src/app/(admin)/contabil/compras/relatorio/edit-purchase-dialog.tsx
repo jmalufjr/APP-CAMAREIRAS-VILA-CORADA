@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { updatePurchase } from "@/lib/actions/purchase-edit";
 import { ingredientKindForCategory, type PurchaseRecord } from "@/lib/expense-model-types";
+import { RESULT_KIND_LABELS, type ResultKind } from "@/lib/payables";
 
 const selectClass = "h-9 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm";
 const num = (s: string) => Number(s.replace(",", "."));
@@ -36,9 +37,17 @@ export function EditPurchaseDialog({
   const [lines, setLines] = useState(
     purchase.lines
       .filter((l) => !l.is_asset)
-      .map((l) => ({ id: l.id, description: l.description, categoryId: l.category_id ?? "", ingredientId: l.ingredient_id ?? "", quantity: String(l.quantity), amount: String(l.amount) }))
+      .map((l) => ({
+        id: l.id,
+        description: l.description,
+        categoryId: l.category_id ?? "",
+        ingredientId: l.ingredient_id ?? "",
+        quantity: String(l.quantity),
+        amount: String(l.amount),
+        competenceMonth: l.competence_date ? l.competence_date.slice(0, 7) : "",
+        resultKind: l.result_kind as ResultKind,
+      }))
   );
-  const isRecurring = purchase.source === "recorrente";
 
   function save() {
     startTransition(async () => {
@@ -56,6 +65,8 @@ export function EditPurchaseDialog({
           ingredientId: l.ingredientId || null,
           quantity: num(l.quantity),
           amount: num(l.amount),
+          competenceMonth: l.competenceMonth,
+          resultKind: l.resultKind,
         })),
       });
       if (r?.error) toast.error(r.error);
@@ -80,9 +91,8 @@ export function EditPurchaseDialog({
         <DialogHeader>
           <DialogTitle>Editar despesa</DialogTitle>
           <DialogDescription>
-            {isRecurring
-              ? "Esta despesa é recorrente: ao salvar, o cadastro em “Itens recorrentes” também é atualizado (nome, categoria, valor e dia)."
-              : "Edição permitida até 30 dias depois do fim do mês da despesa."}
+            Edição permitida até 30 dias depois do fim do mês da despesa. Em cada item você pode indicar o mês de competência (o mês do
+            resultado a que a despesa pertence, quando é diferente do mês do pagamento) e o tratamento no resultado.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
@@ -162,6 +172,30 @@ export function EditPurchaseDialog({
                 <div className="space-y-1">
                   <Label className="text-xs">Valor total (R$)</Label>
                   <Input inputMode="decimal" value={l.amount} onChange={(e) => setLines((ls) => ls.map((x, idx) => (idx === i ? { ...x, amount: e.target.value } : x)))} />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <Label className="text-xs">Mês de competência (vazio = mês da compra)</Label>
+                  <Input
+                    type="month"
+                    value={l.competenceMonth}
+                    onChange={(e) => setLines((ls) => ls.map((x, idx) => (idx === i ? { ...x, competenceMonth: e.target.value } : x)))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Tratamento no resultado</Label>
+                  <select
+                    className={selectClass}
+                    value={l.resultKind}
+                    onChange={(e) => setLines((ls) => ls.map((x, idx) => (idx === i ? { ...x, resultKind: e.target.value as ResultKind } : x)))}
+                  >
+                    {(Object.keys(RESULT_KIND_LABELS) as ResultKind[]).map((k) => (
+                      <option key={k} value={k}>
+                        {RESULT_KIND_LABELS[k]}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
             </div>

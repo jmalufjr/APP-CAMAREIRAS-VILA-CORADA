@@ -8,7 +8,7 @@ import {
   syncStaysIndicators,
 } from "@/lib/actions/stays-sync";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { generateRecurringExpenses } from "@/lib/recurring";
+import { ensurePayableBills } from "@/lib/payables-generate";
 import { regenerateWorkSchedule } from "@/lib/work-schedule/generate";
 import { regenerateMaintSchedule } from "@/lib/maint-schedule/generate";
 import { syncWorkloadIndex } from "@/lib/workload-sync";
@@ -43,8 +43,8 @@ export async function GET(request: NextRequest) {
   const cutoff = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
   await supabase.from("room_bill_change_events").delete().lt("occurred_at", cutoff);
 
-  // Itens recorrentes: cria os lançamentos do mês (e recupera meses que ficaram sem lançamento).
-  const recurring = await generateRecurringExpenses(supabase);
+  // Contas recorrentes a pagar: gera as contas do mês corrente e do seguinte (a partir de jan/2027).
+  const payables = await ensurePayableBills(supabase).catch((e: Error) => ({ error: e.message }));
 
   // Escala de Trabalho: mantém sempre as próximas 4 semanas (sem mexer nas edições do admin/gerente).
   const workSchedule = await regenerateWorkSchedule();
@@ -54,5 +54,5 @@ export async function GET(request: NextRequest) {
   // Índice de carga de trabalho das camareiras (Resumo executivo).
   const workload = await syncWorkloadIndex();
 
-  return NextResponse.json({ planning, arrivalsDepartures, breakfastTables, channelStats, guestReviews, indicators, recurring, workSchedule, maintSchedule, workload });
+  return NextResponse.json({ planning, arrivalsDepartures, breakfastTables, channelStats, guestReviews, indicators, payables, workSchedule, maintSchedule, workload });
 }

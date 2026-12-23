@@ -53,7 +53,7 @@ export default async function ResultadoMensalPage({ searchParams }: { searchPara
       <BackLink href="/contabil" />
       <PageHeader
         title="Resultado mensal"
-        subtitle="Receitas e despesas do mês por centro de custo. Receita de bar e frigobar vale no mês em que o pedido foi lançado (só de contas já fechadas); hospedagem vem da Stays."
+        subtitle="Receitas e despesas do mês por centro de custo, pelo regime de competência: cada despesa entra no mês a que pertence (o salário de dezembro pago em janeiro é despesa de dezembro). Receita de bar e frigobar vale no mês em que o pedido foi lançado (só de contas já fechadas); hospedagem vem da Stays."
       />
       <div className="flex items-center gap-2">
         <Link href={`/contabil/resultado-mensal?mes=${prev}`}>
@@ -77,6 +77,34 @@ export default async function ResultadoMensalPage({ searchParams }: { searchPara
                 : "Mês em andamento — resultado parcial."}
             {r.lateExpensesCount > 0 && ` · ${r.lateExpensesCount} despesa(s) lançada(s) após o fechamento.`}
           </p>
+
+          {(r.forecast.total > 0 || !r.monthClosed) && (
+            <section className="rounded-lg border border-amber-400/60 bg-amber-50 p-4 space-y-1 text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
+              <h3 className="font-heading text-lg mb-1">Resultado provisório</h3>
+              <ul className="list-disc pl-5 text-sm space-y-0.5">
+                {!r.monthClosed && <li>Ainda podem entrar compras até o último dia do mês.</li>}
+                {r.forecast.total > 0 && (
+                  <li>
+                    {r.forecast.items.length} conta(s) recorrente(s) deste mês ainda não foram pagas: o resultado usa o valor previsto
+                    ({brl(r.forecast.total)}). Quando o pagamento for registrado em &quot;Contas recorrentes a pagar&quot;, o valor real substitui a previsão.
+                  </li>
+                )}
+              </ul>
+              {r.forecast.items.length > 0 && (
+                <div className="pt-1">
+                  {r.forecast.items.map((i) => (
+                    <div key={i.name} className="flex justify-between gap-3 py-0.5 text-sm pl-4">
+                      <span>
+                        {i.name}
+                        {i.kind === "distribuicao" ? " (distribuição de lucros)" : ""}
+                      </span>
+                      <span>{brl(i.amount)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
           {(r.pendingRevenue.length > 0 || r.lodging.pendingDiff) && <PendingRevenuePanel result={r} canDecide={canDecide} />}
 
@@ -146,9 +174,17 @@ export default async function ResultadoMensalPage({ searchParams }: { searchPara
             <Row label="(−) Despesas dos centros" value={-r.totalExpenses} />
             <Row label="Resultado antes dos impostos" value={r.totalBeforeTaxes} bold />
             <Row label="(−) Impostos" value={-r.taxes} indent />
+            {r.taxLines.map((t) => (
+              <Row key={t.name} label={`   dos quais ${t.name}`} value={-t.amount} indent />
+            ))}
             <Row label="Lucro operacional gerencial do mês" value={r.operatingResult} bold />
+            <Row label={`(−) Distribuição de lucros${r.distributions.forecast > 0 ? " (inclui previsto)" : ""}`} value={-r.distributions.total} indent />
+            <Row label="Lucro depois da distribuição" value={r.resultAfterDistributions} bold />
             <p className="text-xs text-muted-foreground pt-2">
               Demais bebidas foram divididas entre Bar e Frigobar na proporção das quantidades do mês (Bar {Math.round(r.barShare * 100)}%). Despesas de consumo mensal e as demais seguem o rateio cadastrado nas categorias. Sem depreciação.
+              {(r.provisions.thirteenth > 0 || r.provisions.vacation > 0) &&
+                ` As despesas de pessoal incluem a provisão mensal${r.provisions.thirteenth > 0 ? ` de 13º salário (${brl(r.provisions.thirteenth)})` : ""}${r.provisions.vacation > 0 ? ` e de férias (${brl(r.provisions.vacation)})` : ""}, com FGTS, calculada pelos salários cadastrados em "Contas recorrentes a pagar"; o pagamento do 13º e das férias não entra de novo.`}
+              {" "}Distribuição de lucros não é despesa: aparece depois do lucro.
             </p>
           </section>
         </>

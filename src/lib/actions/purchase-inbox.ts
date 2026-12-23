@@ -44,7 +44,6 @@ export async function importInboxEntry(formData: FormData): Promise<ImportResult
   const date = String(formData.get("date") ?? "");
   const time = String(formData.get("time") ?? "");
   const text = String(formData.get("text") ?? "");
-  const detectRecurring = formData.get("detectRecurring") === "1";
   const file = formData.get("file");
   if (!key || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: "Mensagem inválida." };
 
@@ -92,7 +91,6 @@ export async function importInboxEntry(formData: FormData): Promise<ImportResult
     text,
     categories: cats ?? [],
     ingredients: ings ?? [],
-    detectRecurring,
   });
 
   const update =
@@ -189,7 +187,7 @@ export async function rereadInboxItem(id: string): Promise<{ error?: string; ai?
     supabase.from("expense_categories").select("id, name, rule, allows_ingredient").eq("active", true).order("position"),
     supabase.from("ingredients").select("id, name, kind").eq("active", true).order("name"),
   ]);
-  const ai = await readPurchaseWithAI({ image, text, categories: cats ?? [], ingredients: ings ?? [], detectRecurring: false });
+  const ai = await readPurchaseWithAI({ image, text, categories: cats ?? [], ingredients: ings ?? [] });
 
   const update = "error" in ai ? { ai_status: "erro", ai_error: ai.error } : { ai_status: "lida", ai_error: null, ai_data: ai.data };
   const { error: upd } = await supabase.from("purchase_inbox").update(update).eq("id", id).eq("status", "aguardando");
@@ -211,10 +209,10 @@ export async function discardInboxItem(id: string): Promise<{ error?: string; su
 
 // Lança a nota exatamente como a IA leu, sem abrir o formulário. Se faltar algo
 // (categoria, valor...), devolve o motivo e a nota continua na caixa.
-export async function quickSaveInboxItem(id: string, recurring: boolean): Promise<{ error?: string; success?: boolean; message?: string }> {
+export async function quickSaveInboxItem(id: string): Promise<{ error?: string; success?: boolean; message?: string }> {
   const denied = await requireRole([...ROLES]);
   if (denied) return denied;
-  return quickSaveCore(id, recurring, false);
+  return quickSaveCore(id, false);
 }
 
 // Confirmação em lote: notas de Alimentos sem ingrediente reconhecido, lançadas como Café 100%.
@@ -225,14 +223,14 @@ export async function confirmInboxBatch(ids: string[]): Promise<{ saved: number;
   let saved = 0;
   const failed: { id: string; error: string }[] = [];
   for (const id of list) {
-    const r = await quickSaveCore(id, false, true);
+    const r = await quickSaveCore(id, true);
     if (r.error) failed.push({ id, error: r.error });
     else saved++;
   }
   return { saved, failed };
 }
 
-async function quickSaveCore(id: string, recurring: boolean, allowFoodWithoutIngredient: boolean): Promise<{ error?: string; success?: boolean; message?: string }> {
+async function quickSaveCore(id: string, allowFoodWithoutIngredient: boolean): Promise<{ error?: string; success?: boolean; message?: string }> {
   const item = await getInboxItem(id);
   if (!item || item.status !== "aguardando") return { error: "Esta nota já foi lançada ou descartada." };
   const ai = item.ai_data;
@@ -255,7 +253,11 @@ async function quickSaveCore(id: string, recurring: boolean, allowFoodWithoutIng
     { key: id, date: ai.date ?? item.message_date, supplier: ai.supplier_name ?? "", docNumber: ai.document_number ?? "", total: dupTotal },
   ]);
   const realDups = (dups[id] ?? []).filter((m) => m.source !== "recorrente");
-  if (realDups.length) return { error: `Parece duplicada (${describeMatch(realDups[0])}). Abra o item para confirmar.` };
+  if (realDups.length) {
+    return realDups[0].source === "conta_recorrente"
+      ? { error: `Esta nota ${describeMatch(realDups[0])}.` }
+      : { error: `Parece duplicada (${describeMatch(realDups[0])}). Abra o item para confirmar.` };
+  }
 
   const { data: catRows } = await supabase.from("expense_categories").select("id, rule");
   const ruleOf = new Map((catRows ?? []).map((c) => [c.id as string, c.rule as string]));
@@ -276,7 +278,6 @@ async function quickSaveCore(id: string, recurring: boolean, allowFoodWithoutIng
       amount: l.amount,
       usefulLifeMonths: l.useful_life_months,
       isAsset,
-      recurring: recurring && !isAsset,
     };
   });
   const date = ai.date && ai.date <= todayKey() ? ai.date : item.message_date;

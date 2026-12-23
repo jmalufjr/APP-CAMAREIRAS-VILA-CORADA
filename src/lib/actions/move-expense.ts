@@ -5,7 +5,6 @@ import { createClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
 import { requireRole } from "@/lib/actions/authz";
 import { todayKey } from "@/lib/date";
-import { findSimilarRecurringItem, describeRecurring } from "@/lib/recurring";
 
 type Result = { error?: string; success?: boolean; message?: string };
 
@@ -23,47 +22,6 @@ async function userId(): Promise<string | null> {
 }
 
 const one = <T,>(v: T | T[] | null): T | null => (Array.isArray(v) ? (v[0] ?? null) : v);
-
-// Despesa simples -> item recorrente.
-// A despesa já foi paga, então continua no relatório (ganha a marca "Recorrente");
-// o item recorrente nasce já "gerado" neste mês, e passa a ser lançado sozinho a
-// partir do mês seguinte.
-export async function moveLineToRecurring(lineId: string): Promise<Result> {
-  const denied = await requireRole(["admin"]);
-  if (denied) return denied;
-  const admin = createAdminClient();
-
-  const { data: line } = await admin
-    .from("purchase_lines")
-    .select("id, description, amount, category_id, is_asset, purchase_id, purchases(date, supplier_name, status)")
-    .eq("id", lineId)
-    .maybeSingle();
-  if (!line) return { error: "Item não encontrado." };
-  const p = one(line.purchases as { date: string; supplier_name: string | null; status: string } | { date: string; supplier_name: string | null; status: string }[] | null);
-  if (!p) return { error: "Compra não encontrada." };
-  if (p.status === "cancelada") return { error: "Esta compra está cancelada." };
-  if (line.is_asset) return { error: "Este item é ativo permanente: mova-o para despesa primeiro." };
-  if (!line.category_id) return { error: "O item não tem categoria de despesa." };
-
-  const { count } = await admin.from("purchase_lines").select("id", { count: "exact", head: true }).eq("purchase_id", line.purchase_id);
-  const name = ((count ?? 1) > 1 ? line.description : p.supplier_name?.trim() || line.description).trim();
-
-  const similar = await findSimilarRecurringItem(admin, { name, categoryId: line.category_id, amount: Number(line.amount) });
-  if (similar) return { error: `Já existe o item recorrente ${describeRecurring(similar)}. Edite-o em vez de criar outro.` };
-
-  const { error } = await admin.from("recurring_expenses").insert({
-    name,
-    category_id: line.category_id,
-    amount: Number(line.amount),
-    day_of_month: Math.min(28, Math.max(1, Number(p.date.slice(8, 10)) || 5)),
-    last_generated_month: `${p.date.slice(0, 7)}-01`,
-  });
-  if (error) return { error: error.message };
-
-  await admin.from("purchases").update({ source: "recorrente" }).eq("id", line.purchase_id);
-  refresh();
-  return { success: true, message: "Item recorrente cadastrado. A despesa deste mês continua no relatório." };
-}
 
 // Despesa simples -> ativo permanente (cria o bem no inventário).
 export async function moveLineToAsset(lineId: string): Promise<Result> {
@@ -175,56 +133,4 @@ export async function moveAssetToExpense(input: { assetId?: string; lineId?: str
   if (assetId) await admin.from("fixed_assets").delete().eq("id", assetId);
   refresh();
   return { success: true, message: "Movido para despesa." };
-}
-
-// Item recorrente -> despesa. O item deixa de existir; as despesas que ele já
-// gerou viram despesas simples. Se neste mês ainda não tinha gerado, cria a
-// despesa de hoje para ela não se perder.
-export async function moveRecurringToExpense(id: string): Promise<Result> {
-  const denied = await requireRole(["admin"]);
-  if (denied) return denied;
-  const admin = createAdminClient();
-
-  const { data: it } = await admin
-    .from("recurring_expenses")
-    .select("id, name, category_id, amount, last_generated_month")
-    .eq("id", id)
-    .maybeSingle();
-  if (!it) return { error: "Item não encontrado." };
-
-  const today = todayKey();
-  const monthStart = `${today.slice(0, 7)}-01`;
-  const alreadyThisMonth = !!it.last_generated_month && it.last_generated_month >= monthStart;
-
-  if (!alreadyThisMonth) {
-    const { data: pur, error: pErr } = await admin
-      .from("purchases")
-      .insert({ date: today, supplier_name: it.name, total_amount: Number(it.amount), source: "manual", created_by: await userId() })
-      .select("id")
-      .single();
-    if (pErr || !pur) return { error: pErr?.message ?? "Não foi possível criar a despesa." };
-    const { error: lErr } = await admin
-      .from("purchase_lines")
-      .insert({ purchase_id: pur.id, category_id: it.category_id, description: it.name, quantity: 1, amount: Number(it.amount) });
-    if (lErr) {
-      await admin.from("purchases").delete().eq("id", pur.id);
-      return { error: lErr.message };
-    }
-  }
-
-  // Despesas já geradas por este item deixam de ter a marca "Recorrente".
-  const { data: gen } = await admin.from("purchases").select("id, supplier_name, purchase_lines(description)").eq("source", "recorrente");
-  const name = it.name.trim().toLowerCase();
-  const ids = (gen ?? [])
-    .filter((g) => {
-      const lines = (g.purchase_lines ?? []) as { description: string }[];
-      return g.supplier_name?.trim().toLowerCase() === name || lines.some((l) => l.description.trim().toLowerCase() === name);
-    })
-    .map((g) => g.id as string);
-  if (ids.length > 0) await admin.from("purchases").update({ source: "manual" }).in("id", ids);
-
-  const { error } = await admin.from("recurring_expenses").delete().eq("id", id);
-  if (error) return { error: error.message };
-  refresh();
-  return { success: true, message: alreadyThisMonth ? "Item recorrente removido; as despesas já lançadas continuam." : "Movido para despesa (lançada hoje)." };
 }

@@ -117,6 +117,7 @@ export async function updateSession(request: NextRequest) {
         "/contabil/resultado-mensal",
         "/contabil/custo-produtos",
         "/contabil/compras/relatorio",
+        "/contabil/contas-a-pagar",
       ];
       // Dentro das Listas operacionais, estes dois menus não são do gerente.
       const gerenteBlocked = ["/checklists/ocorrencias", "/checklists/manutencao-preventiva", "/comanda/novo"];

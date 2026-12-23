@@ -80,6 +80,11 @@ export interface PurchaseLineRecord {
   useful_life_months: number | null;
   category_id: string | null;
   ingredient_id: string | null;
+  // Regime de competência: mês a que a despesa pertence (vazio = data da compra) e em quantos meses se divide.
+  competence_date: string | null;
+  competence_months: number;
+  // despesa | distribuicao (abaixo do lucro) | provisao_13 / provisao_ferias (pago contra a provisão)
+  result_kind: "despesa" | "distribuicao" | "provisao_13" | "provisao_ferias";
   category_name: string | null;
   ingredient_name: string | null;
   destination: string;
@@ -93,7 +98,7 @@ export interface PurchaseRecord {
   total_amount: number;
   payment_method: string | null;
   notes: string | null;
-  source: "manual" | "whatsapp" | "recorrente";
+  source: "manual" | "whatsapp" | "recorrente" | "conta_recorrente";
   status: "registrada" | "pendente_aprovacao" | "cancelada";
   posted_after_close: boolean;
   created_at: string;

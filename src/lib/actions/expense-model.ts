@@ -3,20 +3,16 @@
 import { createClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
 import { requireRole } from "@/lib/actions/authz";
-import { createAdminClient } from "@/lib/supabase/admin";
-import { todayKey, monthYearLabelPt } from "@/lib/date";
-import { findSimilarRecurringItem, describeRecurring, findAvulsoInMonth, generateRecurringExpenses, nextMonthKey } from "@/lib/recurring";
 import type {
   CenterCode,
   ExpenseCategory,
   ExpenseSettings,
   Ingredient,
-  RecurringExpense,
 } from "@/lib/expense-model-types";
 
 type Result = { error?: string; success?: boolean };
 // Ingredientes pertencem às Listas operacionais (admin e gerente). Categorias, parâmetros de ativo
-// permanente e itens recorrentes pertencem às Listas gerenciais: só o admin.
+// permanente pertencem às Listas gerenciais: só o admin.
 const ROLES = ["admin", "gerente_operacional"] as const;
 const ADMIN_ONLY = ["admin"] as const;
 
@@ -195,77 +191,6 @@ export async function updateExpenseSettings(assetThreshold: number, minLifeMonth
     .from("expense_settings")
     .update({ asset_threshold: assetThreshold, asset_min_life_months: minLifeMonths })
     .eq("id", true);
-  if (error) return { error: error.message };
-  refresh();
-  return { success: true };
-}
-
-// ---------- Itens recorrentes ----------
-
-export async function getRecurringExpenses(): Promise<RecurringExpense[]> {
-  const supabase = await createClient();
-  const { data } = await supabase
-    .from("recurring_expenses")
-    .select("id, name, category_id, amount, day_of_month, active")
-    .order("name");
-  return (data ?? []).map((r) => ({ ...r, amount: Number(r.amount) })) as RecurringExpense[];
-}
-
-export async function saveRecurringExpense(
-  id: string | null,
-  name: string,
-  categoryId: string,
-  amount: number,
-  dayOfMonth: number,
-  active: boolean,
-  force = false
-): Promise<Result & { similar?: string; message?: string }> {
-  const denied = await requireRole([...ADMIN_ONLY]);
-  if (denied) return denied;
-  name = name.trim();
-  if (!name) return { error: "Informe o nome do item." };
-  if (!categoryId) return { error: "Escolha a categoria." };
-  if (!(amount >= 0)) return { error: "Informe o valor." };
-  if (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 28) return { error: "O dia deve ficar entre 1 e 28." };
-  const supabase = await createClient();
-  const payload = { name, category_id: categoryId, amount, day_of_month: dayOfMonth, active };
-  if (id) {
-    const { error } = await supabase.from("recurring_expenses").update(payload).eq("id", id);
-    if (error) return { error: error.message };
-    refresh();
-    return { success: true };
-  }
-
-  // Item novo: 1) não cria um segundo item parecido sem avisar; 2) se já há um lançamento avulso
-  // parecido neste mês, o item começa no mês seguinte; senão, vale já neste mês.
-  if (!force) {
-    const similar = await findSimilarRecurringItem(supabase, { name, categoryId, amount });
-    if (similar) return { similar: describeRecurring(similar) };
-  }
-  const { data: created, error } = await supabase.from("recurring_expenses").insert(payload).select("id").single();
-  if (error || !created) return { error: error?.message ?? "Não foi possível cadastrar o item." };
-
-  const admin = createAdminClient();
-  const month = todayKey().slice(0, 7);
-  let message = "Item cadastrado. Ele é lançado automaticamente todo mês, no dia combinado.";
-  const avulso = active ? await findAvulsoInMonth(admin, { name, categoryId, month }) : null;
-  if (avulso) {
-    await admin.from("recurring_expenses").update({ last_generated_month: `${month}-01` }).eq("id", created.id);
-    const v = avulso.total.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-    message = `Já havia um lançamento deste mês (${avulso.supplier}, ${v}, em ${avulso.date.split("-").reverse().join("/")}). O item passa a valer em ${monthYearLabelPt(`${nextMonthKey(month)}-01`)}.`;
-  } else if (active) {
-    const r = await generateRecurringExpenses(admin);
-    if (r.created > 0) message = "Item cadastrado e o lançamento deste mês já foi criado. Os próximos serão lançados todo mês, no dia combinado.";
-  }
-  refresh();
-  return { success: true, message };
-}
-
-export async function deleteRecurringExpense(id: string): Promise<Result> {
-  const denied = await requireRole([...ADMIN_ONLY]);
-  if (denied) return denied;
-  const supabase = await createClient();
-  const { error } = await supabase.from("recurring_expenses").delete().eq("id", id);
   if (error) return { error: error.message };
   refresh();
   return { success: true };

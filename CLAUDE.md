@@ -3204,6 +3204,38 @@ também é feita em Server Components.
     conferência: compras vindas da Caixa (purchase_inbox.purchase_id) cuja data não passa na conferência, com a data provável e
     link para o mês no Relatório de despesas (correção pelo botão Editar).
 
+98. **Parte 92 — Contas recorrentes a pagar e regime de competência no Resultado mensal** (22/12/2026; migrações
+    `139` / `supabase/producao/67-contas-recorrentes-competencia.sql` e `140` / `producao/68-competencia-nov-dez-2026.sql`,
+    rodar 67, depois 68, ANTES do código). SUBSTITUI os "Itens recorrentes" (Parte 71): `recurring_expenses` desativado,
+    `src/lib/recurring.ts`, sugestões da primeira importação, caixa "Despesa recorrente" e "Mover para recorrente" removidos
+    (rotas antigas redirecionam para `/contabil/contas-a-pagar`).
+    - **Tela** `/contabil/contas-a-pagar` (Módulo gerencial; admin registra, gerente só vê — RLS select
+      `is_admin_or_gerente()`, escrita `is_admin()`): controle de CAIXA, vencimentos a partir de jan/2027
+      (`PAYABLES_START_MONTH`). Tabelas `payable_templates` (código, grupo consumo|pessoal|administrativas|impostos|distribuicao,
+      categoria, valor previsto, dia/mês de vencimento, `competence_rule` mes_anterior|mesmo_mes|rateio_12, `result_kind`,
+      `forecast_from`), `payable_bills` (uma por modelo e competência; aberta|paga|cancelada), `payment_accounts`,
+      `payroll_provision_staff`. `ensurePayableBills` (`src/lib/payables-generate.ts`) gera mês corrente e seguinte (ao abrir,
+      nas ações e no cron). Pagar (`payPayableBill`, `src/lib/actions/payables.ts`) cria compra `source = conta_recorrente`
+      (data = pagamento) com linha `competence_date`/`competence_months`/`result_kind`/`payable_template_id`; o previsto passa
+      a ser o último pago; "Desfazer" até 30 dias após o fim do mês pago. Regras puras em `src/lib/payables.ts` (20 casos).
+    - **Resultado mensal em competência** (`monthly-result.ts`): `purchase_lines.competence_date` (nulo = data da compra,
+      espalhamento antigo por prazo de consumo); rateio por `competence_months`; `result_kind` provisao_13/provisao_ferias fica
+      fora (pagamento de 13º/férias), distribuicao vai para "(−) Distribuição de lucros" abaixo do lucro + "Lucro depois da
+      distribuição". **Previsão**: modelo ativo (despesa/distribuição, sem rateio) sem pagamento nem conta paga/cancelada
+      para o mês entra como "(previsto)" (quadro "Resultado provisório"). **Provisão**: 13º = salários/12 × 1,08 desde nov/2026;
+      férias = salários × 4/3 / 12 × 1,08 desde jan/2027, pela regra da categoria de pessoal operacional. Compras comuns
+      (inclusive DAS de diferencial de alíquota de 11/11) continuam em caixa. Editar do Relatório permite mudar mês de
+      competência e tratamento de cada linha.
+    - **Correção de nov/dez 2026** (SQL 68, por prefixo de id): cancela 4 lançamentos automáticos duplicados de dezembro
+      (Erika, Stays, Neoenergia, transporte), joga itens de outubro para competência out/2026, move pagamentos de dezembro para
+      novembro ligando-os aos modelos, reativa os salários de novembro da Josivete e do Paulo (lançamentos automáticos de
+      01/12 cancelados por engano pela regra antiga) e marca adiantamentos de 13º como provisao_13.
+    - **Caixa de conferência**: nota parecida com modelo ativo (nome parecido e valor entre 30% e 3× do previsto) ganha
+      "⚠ Conta recorrente" e sai do Salvar rápido e do lote (`purchase-duplicates.ts`).
+    - **Testado** no banco local: regras puras, migrações 139/140 com dados fictícios de nov/dez, Resultado mensal de nov/2026
+      (Ana 1.522,80; provisão 1.339,25; Simples previsto 17.324,07; distribuição 18.500) e dez/2026, tela e pagamento/desfazer
+      por navegador com sessão real de admin; gerente vê sem botões.
+
 ## Convenções e decisões importantes
 
 - **Modelo de planejamento**: o trabalho de um dia é planejado com um dia de

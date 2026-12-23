@@ -2,7 +2,7 @@ import Link from "next/link";
 import { PageHeader } from "@/components/shared/page-header";
 import { BackLink } from "@/components/shared/back-link";
 import { Button } from "@/components/ui/button";
-import { getPurchasesReport, generateDueRecurring } from "@/lib/actions/purchases-new";
+import { getPurchasesReport } from "@/lib/actions/purchases-new";
 import { getCurrentProfile } from "@/lib/actions/session";
 import { getExpenseCategories, getExpenseSettings, getIngredients } from "@/lib/actions/expense-model";
 import { todayKey } from "@/lib/date";
@@ -17,7 +17,6 @@ function monthRange(key: string): { from: string; to: string } {
 export default async function RelatorioDespesasPage({ searchParams }: { searchParams: Promise<{ mes?: string }> }) {
   const sp = await searchParams;
   const profile = await getCurrentProfile();
-  await generateDueRecurring();
 
   const month = sp.mes && /^\d{4}-\d{2}$/.test(sp.mes) ? sp.mes : todayKey().slice(0, 7);
   const { from, to } = monthRange(month);

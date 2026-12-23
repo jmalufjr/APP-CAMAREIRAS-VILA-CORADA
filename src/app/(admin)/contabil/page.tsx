@@ -14,6 +14,7 @@ import {
   TrendingUp,
   CircleDollarSign,
   Star,
+  CalendarClock,
 } from "lucide-react";
 
 // Módulo gerencial (ex-Módulo Contábil). No topo, só o administrador vê o "Lucro gerencial do mês"
@@ -23,6 +24,7 @@ const menuItems = [
   { href: "/contabil/compras/caixa", label: "Caixa de conferência de compras (WhatsApp)", icon: ListChecks },
   { href: "/contabil/custo-produtos", label: "Rentabilidade de Petiscos e Drinks", icon: FileBarChart },
   { href: "/contabil/compras/nova", label: "Lançar compra ou despesa", icon: Plus },
+  { href: "/contabil/contas-a-pagar", label: "Contas recorrentes a pagar", icon: CalendarClock },
   { href: "/contabil/compras/relatorio", label: "Relatório de despesas (regime caixa)", icon: FileSpreadsheet },
   { href: "/dashboard/indicadores", label: "Indicadores", icon: TrendingUp },
   { href: "/dashboard/ticket-medio-canais", label: "Ticket médio de canais de venda", icon: CircleDollarSign },
@@ -33,11 +35,12 @@ const menuItems = [
 
 const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
-// O gerente operacional só consulta: Resultado mensal, Rentabilidade de Petiscos e Drinks e Relatório de despesas.
+// O gerente operacional só consulta: Resultado mensal, Rentabilidade de Petiscos e Drinks, Contas recorrentes a pagar e Relatório de despesas.
 const GERENTE_HREFS = new Set([
   "/contabil/resultado-mensal",
   "/contabil/custo-produtos",
   "/contabil/compras/relatorio",
+  "/contabil/contas-a-pagar",
   "/dashboard/avaliacoes-hospedes",
 ]);
 

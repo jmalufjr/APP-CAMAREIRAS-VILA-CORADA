@@ -7,13 +7,13 @@ import { ArrowRightLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogDescription } from "@/components/ui/dialog";
-import { moveLineToRecurring, moveLineToAsset, moveAssetToExpense } from "@/lib/actions/move-expense";
+import { moveLineToAsset, moveAssetToExpense } from "@/lib/actions/move-expense";
 
 type Cat = { id: string; name: string };
 const selectClass = "h-9 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm";
 
 // Botão "Mover" de uma linha de despesa (Relatório) ou de um bem (Ativo Permanente).
-//  - despesa simples  -> despesa recorrente ou ativo permanente
+//  - despesa simples  -> ativo permanente
 //  - ativo permanente -> despesa (escolhendo a categoria)
 export function MoveButton({
   mode,
@@ -61,12 +61,6 @@ export function MoveButton({
         </DialogHeader>
         {mode === "expense" ? (
           <div className="space-y-2">
-            <Button className="w-full" variant="outline" disabled={isPending} onClick={() => run(() => moveLineToRecurring(lineId!))}>
-              Cadastrar como despesa recorrente
-            </Button>
-            <p className="text-xs text-muted-foreground">
-              Apenas <strong>cadastra</strong> em &quot;Itens recorrentes&quot; — não move. Esta despesa <strong>permanece no relatório de despesas</strong>; a partir do mês seguinte o item é lançado sozinho.
-            </p>
             <Button
               className="w-full"
               variant="outline"
@@ -79,6 +73,9 @@ export function MoveButton({
             </Button>
             <p className="text-xs text-muted-foreground">
               <strong>Move de verdade</strong>: o item vira um bem do ativo permanente e <strong>sai do relatório de despesas</strong> (deixa de contar como despesa do mês).
+            </p>
+            <p className="text-xs text-muted-foreground pt-2">
+              Conta que se repete todo mês? Cadastre-a em Módulo gerencial → <strong>Contas recorrentes a pagar</strong>; o pagamento dos próximos meses é registrado lá.
             </p>
           </div>
         ) : (

@@ -1,11 +1,10 @@
 import Link from "next/link";
 import { PageHeader } from "@/components/shared/page-header";
 import { BackLink } from "@/components/shared/back-link";
-import { Receipt, FolderTree, Boxes, ChevronRight } from "lucide-react";
+import { FolderTree, Boxes, ChevronRight } from "lucide-react";
 
 const menuItems = [
   { href: "/contabil/listas/categorias-despesa", label: "Categorias de despesa e centros de custo", icon: FolderTree },
-  { href: "/contabil/listas/itens-recorrentes", label: "Itens recorrentes", icon: Receipt },
   { href: "/contabil/listas/plano-ativo-permanente", label: "Plano de itens de ativo permanente", icon: Boxes },
 ];
 
@@ -13,7 +12,7 @@ export default function ListasContabeisPage() {
   return (
     <div className="space-y-6">
       <BackLink href="/contabil" />
-      <PageHeader title="Listas gerenciais" subtitle="Os cadastros que alimentam o resultado: categorias de despesa, itens recorrentes e ativo permanente. Ingredientes e fichas técnicas do bar ficam em Listas operacionais, no cardápio de bar da piscina." />
+      <PageHeader title="Listas gerenciais" subtitle="Os cadastros que alimentam o resultado: categorias de despesa e ativo permanente (as contas que se repetem todo mês ficam em Contas recorrentes a pagar). Ingredientes e fichas técnicas do bar ficam em Listas operacionais, no cardápio de bar da piscina." />
       <nav className="max-w-md space-y-1.5">
         {menuItems.map((item) => (
           <Link

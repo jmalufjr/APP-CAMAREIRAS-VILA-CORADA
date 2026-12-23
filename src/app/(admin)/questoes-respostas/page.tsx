@@ -808,7 +808,7 @@ export default function QuestoesRespostasPage() {
               <P>
                 Este item é o manual de lançamento de compras e despesas. Ele explica, na ordem: as regras de base, as três
                 formas de lançar, as verificações que evitam lançamento duplicado e erro de categoria, o prazo para lançar, o
-                Relatório de despesas, as categorias de despesa e os centros de custo, os itens recorrentes e o ativo
+                Relatório de despesas, as categorias de despesa e os centros de custo, as contas recorrentes e o ativo
                 permanente. O que acontece com o dinheiro depois do lançamento (o resultado do mês) está na pergunta 14. O
                 cálculo da rentabilidade de petiscos e drinks está na pergunta 15. Tudo isto vale para compras e despesas a
                 partir de 01/11/2026.
@@ -867,8 +867,9 @@ export default function QuestoesRespostasPage() {
                     decidir se o item é ativo permanente (tópico 10).
                   </>,
                   <>
-                    As caixas <strong>Ativo permanente</strong> e, só para o administrador, <strong>Despesa recorrente</strong>{" "}
-                    (tópico 9). Em <strong>Observações</strong> você escreve o que quiser guardar sobre a compra.
+                    A caixa <strong>Ativo permanente</strong>. Em <strong>Observações</strong> você escreve o que quiser
+                    guardar sobre a compra. Não existe mais a caixa “Despesa recorrente”: contas que se repetem todo mês
+                    (salários, energia, internet etc.) são pagas pela tela Contas recorrentes a pagar (tópico 9).
                   </>,
                   <>
                     Confira o <strong>Total da nota</strong> que aparece embaixo e clique em <strong>Lançar compra</strong>.
@@ -898,12 +899,6 @@ export default function QuestoesRespostasPage() {
                     até terminar.
                   </>,
                   <>
-                    No <strong>primeiro arquivo</strong> (aquele que traz tudo desde 01/11/2026), marque a caixa{" "}
-                    <strong>Primeira importação</strong>. Nesse caso a IA também aponta quais despesas parecem se repetir todo
-                    mês (energia, água, internet, salários etc.) e, no fim, você cadastra as recorrentes de uma vez. Nas
-                    importações seguintes não marque: os itens recorrentes novos passam a ser cadastrados à mão.
-                  </>,
-                  <>
                     Cada <strong>foto de nota</strong>, junto com as mensagens escritas pela mesma pessoa logo depois dela
                     (que servem de explicação, como “material de limpeza”), vira um <strong>cartão</strong> na Caixa de
                     conferência.
@@ -912,8 +907,7 @@ export default function QuestoesRespostasPage() {
                     Em cada cartão você tem estas opções: <strong>abrir o item</strong> (a foto fica ao lado de um formulário
                     já preenchido pela IA; você corrige o que precisar e clica em Lançar compra); <strong>Salvar</strong>{" "}
                     (lança a nota exatamente como a IA leu, sem abrir); <strong>X</strong> (descarta o que não é compra, como
-                    uma conversa solta ou um comprovante repetido); e a caixa <strong>Despesa recorrente</strong> (só o
-                    administrador).
+                    uma conversa solta ou um comprovante repetido).
                   </>,
                   <>
                     Para os cartões em que a IA classificou como Alimentos mas não achou ingrediente do bar, existe um quadro
@@ -942,8 +936,9 @@ export default function QuestoesRespostasPage() {
               </P>
 
               <P>
-                <strong>Caminho C — Lançamento automático dos itens recorrentes.</strong> As despesas que se repetem todo mês
-                são criadas pelo próprio sistema, todo dia de manhã, sem você precisar fazer nada (tópico 9).
+                <strong>As contas que se repetem todo mês não passam por aqui.</strong> Salários, energia, água, internet,
+                honorários, impostos fixos e distribuição de lucros são pagos e registrados na tela{" "}
+                <strong>Contas recorrentes a pagar</strong> (tópico 9). Envie pelo WhatsApp só as compras que não se repetem.
               </P>
 
               <SubHeading>3. O que a IA preenche, e o que ela nunca faz</SubHeading>
@@ -996,12 +991,11 @@ export default function QuestoesRespostasPage() {
                 despesas de vez em quando.
               </P>
               <P>
-                <strong>Um caso à parte: a nota que é o comprovante de uma despesa recorrente.</strong> Muitas despesas fixas
-                (energia, internet, salários) também chegam como comprovante no grupo do WhatsApp. Se o fornecedor ou a
-                descrição de uma nota é parecido com o nome de um <strong>item recorrente</strong>, a Caixa mostra o aviso
-                informativo <strong>“Comprovante de item recorrente”</strong>. Isso <strong>não</strong> é duplicata: ao lançar a
-                nota, o lançamento automático daquele mês é <strong>substituído</strong> por ela (tópico 9). Esse aviso não
-                impede o “Salvar” rápido nem o lote, mas fica visível para você conferir antes.
+                <strong>Um caso à parte: o comprovante de uma conta recorrente.</strong> Se o fornecedor ou a descrição de uma
+                nota da Caixa é parecido com uma conta cadastrada em <strong>Contas recorrentes a pagar</strong> (e o valor é
+                compatível), a nota ganha o aviso <strong>“⚠ Conta recorrente”</strong>. Ela sai do “Salvar” rápido e do lote,
+                porque lançá-la aqui contaria a mesma despesa duas vezes: registre o pagamento na tela Contas recorrentes a pagar e
+                descarte a nota com o X. Se for de fato outra despesa, abra o item e lance mesmo assim.
               </P>
               <P>
                 <strong>Contra erro de categoria e de destino do custo:</strong>
@@ -1075,7 +1069,8 @@ export default function QuestoesRespostasPage() {
                     <strong>valor total</strong>.
                   </>,
                   <>
-                    Selos: “Lançado após o fechamento do mês”, “WhatsApp” ou “Recorrente” (de onde veio o lançamento), a forma
+                    Selos: “Lançado após o fechamento do mês”, “WhatsApp”, “Recorrente” (lançamento automático antigo, até dezembro de
+                    2026) ou “Conta recorrente” (paga pela tela Contas recorrentes a pagar), a forma
                     de pagamento, “Cancelado” e, em vermelho, “Mais de 30 dias após o fechamento — aguarda aprovação”.
                   </>,
                   <>
@@ -1094,14 +1089,15 @@ export default function QuestoesRespostasPage() {
                   <>
                     <strong>Editar</strong>, em cada compra, até 30 dias depois do fim do mês dela. Dá para alterar a data, o
                     fornecedor, o número da nota, a forma de pagamento e as observações; e, em cada item, a descrição, a
-                    categoria, o ingrediente, a quantidade e o valor. O total é recalculado. Se a despesa é recorrente, o item
-                    recorrente correspondente (nome, categoria, valor e dia) é atualizado junto. Ao trocar a categoria de um
-                    item, escolha o ingrediente de novo.
+                    categoria, o ingrediente, a quantidade, o valor, o <strong>mês de competência</strong> (o mês do resultado em
+                    que a despesa entra; em branco = o mês da compra) e o <strong>tratamento</strong> (despesa normal,
+                    distribuição de lucros, pagamento de 13º ou pagamento de férias — veja a pergunta 14). O total é
+                    recalculado. Ao trocar a categoria de um item, escolha o ingrediente de novo.
                   </>,
                   <>
-                    <strong>Mover</strong>, em cada item: “Cadastrar como despesa recorrente” (cria o item recorrente; a
-                    despesa deste mês <strong>continua</strong> no relatório) ou “Mover para ativo permanente” (o item vira um
-                    bem do inventário e <strong>sai</strong> do relatório). O caminho de volta, de ativo permanente para
+                    <strong>Mover</strong>, em cada item: “Mover para ativo permanente” (o item vira um bem do inventário e{" "}
+                    <strong>sai</strong> do relatório). Para transformar uma despesa em conta que se repete todo mês,
+                    cadastre-a em Contas recorrentes a pagar. O caminho de volta, de ativo permanente para
                     despesa, fica no Inventário de ativo permanente.
                   </>,
                   <>
@@ -1110,9 +1106,9 @@ export default function QuestoesRespostasPage() {
                 ]}
               />
               <P>
-                O relatório também tem o botão <strong>Lançar compra</strong>. Os itens recorrentes do mês aparecem aqui sozinhos,
-                com o selo “Recorrente” (tópico 9). Uma despesa recorrente que foi substituída pela nota real aparece como
-                “Cancelado”, com a observação “Substituída pela nota de …”.
+                O relatório também tem o botão <strong>Lançar compra</strong>. O relatório é em regime de caixa: cada despesa
+                aparece no mês em que foi paga, mesmo quando entra no Resultado mensal em outro mês (competência). Os pagamentos
+                feitos pela tela Contas recorrentes a pagar aparecem aqui com o selo “Conta recorrente”.
               </P>
 
               <SubHeading>8. Categorias de despesa, prazo de consumo e centros de custo</SubHeading>
@@ -1180,77 +1176,45 @@ export default function QuestoesRespostasPage() {
                 o resultado é sempre recalculado com as regras do momento.
               </P>
 
-              <SubHeading>9. Itens recorrentes</SubHeading>
+              <SubHeading>9. Contas recorrentes a pagar</SubHeading>
               <P>
-                São as despesas que se repetem todo mês, como salários, honorários, internet e aluguel. Você cadastra uma vez
-                e o sistema cria o lançamento sozinho a cada mês, sem precisar digitar.
+                São as contas que se repetem todo mês: contas de consumo (energia, água, internet), pessoal (salários,
+                pró-labore, FGTS, INSS, transporte, cesta básica), administrativas (contabilidade, finanças, Stays, marketing),
+                impostos (Simples Nacional, IPTU) e distribuição de lucros. Elas ficam em{" "}
+                <strong>Módulo gerencial → Contas recorrentes a pagar</strong>, em ordem de vencimento. A tela começa pelos
+                vencimentos de <strong>janeiro de 2027</strong>. Só o administrador registra pagamentos e muda cadastros; o
+                gerente operacional só consulta. A antiga lista “Itens recorrentes”, que lançava a despesa sozinha todo mês,
+                foi desligada.
               </P>
               <P>
-                <strong>Onde cadastrar:</strong> <strong>Módulo gerencial → Listas gerenciais → Itens recorrentes</strong>. O
-                botão “Novo item” pede: <strong>nome</strong>, <strong>categoria</strong>, <strong>valor</strong> e{" "}
-                <strong>dia do mês</strong> (de 1 a 28). Cada item tem uma chave <strong>Ativo</strong> (desligue para parar de
-                lançar, sem apagar) e botões de editar, excluir e mover. Há outros três jeitos de cadastrar um item
-                recorrente: marcar a caixa “Despesa recorrente” ao lançar uma compra; usar o botão Mover no Relatório de
-                despesas; e a sugestão da “Primeira importação” do WhatsApp (tela “Itens recorrentes sugeridos”, onde você
-                ajusta nome, categoria, valor e dia e cadastra os marcados de uma vez).
+                <strong>O que a tela mostra:</strong> no alto, quanto está vencido, quanto vence hoje, nos próximos 7 dias, a
+                pagar no mês e já pago no mês. Abaixo, as contas do mês (por data ou por grupo), cada uma com o valor previsto,
+                o mês de competência e a situação em cores: vencida (vermelho), vence hoje, próxima (até 3 dias), a vencer,
+                paga ou “não haverá”. Se o vencimento cai num fim de semana ou feriado, aparece o aviso de que costuma passar
+                para o próximo dia útil. As contas vencidas de meses anteriores ficam num quadro à parte, no topo.
               </P>
               <P>
-                <strong>Como o lançamento acontece:</strong> <strong>todo dia de manhã</strong>, junto com a atualização com a
-                Stays, o sistema olha cada item recorrente <strong>ativo</strong> e cria a despesa do mês cujo{" "}
-                <strong>dia combinado já chegou</strong>, com a data do dia combinado, o valor cadastrado e o selo
-                “Recorrente”. Cada item é lançado <strong>uma única vez por mês</strong>. Você não precisa abrir nenhuma tela
-                para isso. (A mesma conferência também acontece quando você cadastra um item e quando abre o Relatório de
-                despesas, para o lançamento aparecer sem esperar a manhã seguinte.)
+                <strong>Registrar o pagamento:</strong> clique em <strong>Registrar pagamento</strong> e informe a data, o
+                valor pago (pode ser diferente do previsto — energia e água variam), a forma de pagamento, de onde saiu o
+                dinheiro (banco ou caixa) e, se quiser, o comprovante. O sistema cria sozinho a despesa no Relatório de
+                despesas (com a data do pagamento) e no Resultado mensal (no mês de competência), e o próximo valor previsto
+                passa a ser o último pago. Errou? Use <strong>Desfazer</strong> (até 30 dias depois do fim do mês do
+                pagamento). Se uma conta não vai existir naquele mês, marque “não haverá”.
               </P>
               <P>
-                <strong>Meses que ficaram sem lançamento.</strong> Se algum mês não foi lançado (por exemplo, o item foi
-                cadastrado depois do dia combinado, ou o sistema ficou algum tempo fora do ar), o sistema lança os meses que
-                faltam, até 12 meses para trás. Ele nunca lança nada antes de 01/11/2026 nem antes do mês em que o item foi
-                cadastrado. Um lançamento recuperado de um mês já encerrado há mais de 30 dias fica pendente (em vermelho) no
-                relatório até você aprovar ou cancelar.
+                <strong>Mês de competência:</strong> cada conta tem uma regra. A regra padrão é{" "}
+                <strong>“mês anterior ao pagamento”</strong>: o salário pago em 05/01 é despesa de dezembro, a energia paga em
+                janeiro é despesa de dezembro. Algumas contas usam “mesmo mês” (por exemplo, o adiantamento de quinzena pago
+                no dia 15) e o IPTU é <strong>rateado em 12 meses</strong> do ano.
               </P>
               <P>
-                <strong>Como o sistema evita itens e lançamentos em duplicidade.</strong> Ao cadastrar um item recorrente novo
-                (em qualquer dos caminhos), o sistema faz duas verificações <strong>automáticas</strong>, sem perguntar o
-                que você já sabe:
+                <strong>Cadastros na mesma tela:</strong> “Contas cadastradas” (nome, grupo, categoria, valor previsto, dia de
+                vencimento, regra de competência, dados para pagamento como chave PIX; desative para parar sem apagar), “De
+                onde sai o dinheiro” (contas bancárias e caixa) e “Salários para provisão de 13º e férias” (veja a pergunta
+                14). Contas novas aparecem a partir do mês corrente. A tela já está preparada para, no futuro, ler o extrato do
+                banco automaticamente.
               </P>
-              <List
-                items={[
-                  <>
-                    <strong>Procura um item recorrente parecido</strong> (ativo ou desativado): nome parecido, ou a mesma
-                    categoria com o mesmo valor. Se achar, <strong>não cria um segundo item</strong>, porque os dois lançariam
-                    a despesa todo mês. Na tela “Itens recorrentes”, ele mostra o item parecido e pergunta se você quer criar
-                    mesmo assim (útil para casos legítimos, como dois salários diferentes). Na caixa “Despesa recorrente”, no
-                    botão Mover e nas sugestões da primeira importação, ele não cria o segundo item e avisa que já existe.
-                    Para mudar um item que já existe, edite-o.
-                  </>,
-                  <>
-                    <strong>Procura um lançamento avulso parecido neste mês</strong> (feito à mão ou por nota do WhatsApp,
-                    com fornecedor ou nome parecido e a mesma categoria). Se existir, o item recorrente <strong>começa a
-                    valer no mês seguinte</strong>: um lançamento avulso não se repete, então não há duplicidade, e o sistema
-                    informa isso na hora. Se não existir, o item já vale neste mês: o lançamento é criado na hora (se o dia
-                    combinado já passou) ou no dia combinado.
-                  </>,
-                ]}
-              />
-              <P>
-                <strong>A nota real prevalece sobre o lançamento automático.</strong> Muitas despesas recorrentes também chegam
-                como comprovante no WhatsApp. Para não contar duas vezes, o lançamento automático funciona como um{" "}
-                <strong>marcador provisório</strong>. Quando você lança a nota real daquele mês (com fornecedor ou descrição
-                parecida com o item), o sistema <strong>cancela o lançamento automático desse mês</strong> e fica a nota, com o
-                valor, a data e a foto verdadeiros, <strong>mesmo que o valor seja diferente</strong> (energia e água variam
-                todo mês). Se o lançamento automático daquele mês ainda não tinha sido criado, o sistema marca o mês como
-                coberto e não o cria depois. Na Caixa de conferência, essas notas ganham o aviso “Comprovante de item
-                recorrente”. O valor cadastrado no item <strong>não muda sozinho</strong>: se a conta passou para outro
-                patamar, edite o item. Se o sistema reconhecer uma nota errada como comprovante (por nomes parecidos), o
-                administrador corrige no relatório.
-              </P>
-              <P>
-                Para <strong>mudar o valor combinado</strong>, edite o item (vale a partir dos próximos lançamentos). Se o
-                lançamento do mês já foi criado com o valor errado, use <strong>Editar</strong> na despesa do relatório: ela
-                corrige o lançamento e atualiza o item recorrente. Quando um item é cadastrado a partir de uma compra que você
-                já lançou, o mês dessa compra já está coberto e o sistema só passa a lançar a partir do mês seguinte.
-              </P>
+
 
               <SubHeading>10. Ativo permanente</SubHeading>
               <P>
@@ -1315,6 +1279,31 @@ export default function QuestoesRespostasPage() {
                 <strong>centro de custo</strong>, e termina com o <strong>lucro operacional gerencial</strong> do mês. Use as
                 setas no alto para trocar de mês. O resultado é calculado na hora, sempre que você abre a tela, a partir das
                 compras lançadas, das contas de bar e frigobar e dos dados da Stays. Nada precisa ser “fechado” à mão.
+              </P>
+              <P>
+                <strong>Regime de competência.</strong> Cada despesa entra no mês a que ela se refere, não no mês em que foi
+                paga. Por exemplo: o salário pago em 05/01 é despesa de dezembro; o salário pago no início de dezembro é despesa
+                de novembro. As contas pagas pela tela Contas recorrentes a pagar já entram no mês certo sozinhas. As compras do
+                dia a dia (mercado, feira, material) entram no mês da compra, como sempre — inclusive o DAS de diferencial de
+                alíquota, tratado como compra. O mês de competência de qualquer item pode ser corrigido pelo botão Editar do
+                Relatório de despesas.
+              </P>
+              <P>
+                <strong>Resultado provisório (previsão).</strong> Enquanto uma conta recorrente de um mês ainda não foi paga,
+                o resultado daquele mês usa o <strong>valor previsto</strong> dela, marcado como “(previsto)”, e um quadro
+                amarelo no alto lista essas contas. Assim o mês em andamento já mostra um lucro mais próximo do real. Quando a
+                conta é paga, o previsto some e entra o valor pago.
+              </P>
+              <P>
+                <strong>Provisão de 13º salário e de férias.</strong> Todo mês entra nas despesas de pessoal 1/12 do 13º de
+                todos os salários cadastrados em “Salários para provisão de 13º e férias”, com mais 8% de FGTS — a partir de
+                novembro de 2026. A provisão de férias (1/12 do salário mais 1/3, com FGTS) começa em janeiro de 2027. Por isso,
+                quando o 13º ou as férias são de fato pagos, esse pagamento <strong>não entra de novo</strong> no resultado.
+              </P>
+              <P>
+                <strong>Distribuição de lucros</strong> não é despesa: aparece depois do lucro, na linha “(−) Distribuição de
+                lucros”, seguida de “Lucro depois da distribuição”. As distribuições recorrentes ainda não pagas também
+                aparecem como previstas.
               </P>
               <P>
                 No alto da tela, uma linha de status diz em que fase está o mês: <strong>“Mês em andamento — resultado
@@ -1445,8 +1434,8 @@ export default function QuestoesRespostasPage() {
               <P>
                 Para conferir as despesas, abra o <strong>Relatório de despesas</strong> do mesmo mês: cada compra mostra o
                 destino do custo. Para conferir a hospedagem, compare com a tela <strong>Indicadores</strong>. Para conferir
-                o bar e o frigobar, veja “Consumo de Bar e Frigobar”. Os itens recorrentes do mês entram sozinhos, no dia
-                combinado, e aparecem no Relatório de despesas.
+                o bar e o frigobar, veja “Consumo de Bar e Frigobar”. As contas recorrentes pagas aparecem no Relatório de
+                despesas no mês do pagamento e, na tela Contas recorrentes a pagar, com o mês de competência.
               </P>
             </div>
           </AccordionPanel>

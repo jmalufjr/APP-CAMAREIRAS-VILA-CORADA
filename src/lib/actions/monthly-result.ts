@@ -6,7 +6,8 @@ import { revalidatePath } from "next/cache";
 import { requireRole } from "@/lib/actions/authz";
 import { addDaysKey, dateKeyInBrazil, nextDayBrasiliaUtcBoundary, startOfDayBrasiliaUtc, todayKey } from "@/lib/date";
 import { SERVICE_CHARGE_RATE } from "@/lib/room-bills";
-import { barShareFromQuantities, distributeByDays, splitAmountByCenters } from "@/lib/expense-allocation";
+import { barShareFromQuantities, splitAmountByCenters } from "@/lib/expense-allocation";
+import { linePortionForMonth, lineFirstMonth, monthlyProvisions } from "@/lib/payables";
 import { isBeverageCategory } from "@/lib/poolbar-categories";
 import type { CategoryRule, CenterCode } from "@/lib/expense-model-types";
 import type { MonthlyResult, PendingRevenue, CategoryLine } from "@/lib/monthly-result-types";
@@ -212,13 +213,14 @@ export async function getMonthlyResult(month: string): Promise<MonthlyResult | {
   const ingDays = new Map((ingredients ?? []).map((i) => [i.id as string, Number(i.consumption_days)]));
   const ingBarFrigobar = new Set((ingredients ?? []).filter((i) => i.split_mode === "bar_frigobar").map((i) => i.id as string));
 
+  // Regime de competência: uma conta paga depois do fim do mês (ex.: salário de dezembro pago em 05/01)
+  // ainda pertence ao mês de competência — por isso não há limite superior na data do pagamento.
   const { data: lines } = await supabase
     .from("purchase_lines")
-    .select("category_id, ingredient_id, amount, is_asset, purchases!inner(date, status)")
+    .select("category_id, ingredient_id, amount, is_asset, competence_date, competence_months, result_kind, payable_template_id, purchases!inner(date, status)")
     .eq("is_asset", false)
     .eq("purchases.status", "registrada")
-    .gte("purchases.date", startDate)
-    .lte("purchases.date", last);
+    .gte("purchases.date", startDate);
 
   const barShare = barShareFromQuantities(barBeverageQty, Math.max(0, minibarQty));
   const centers: CenterCode[] = ["hospedagem", "bar", "cafe", "frigobar"];
@@ -231,19 +233,14 @@ export async function getMonthlyResult(month: string): Promise<MonthlyResult | {
   };
   let taxes = 0;
 
-  type LineRow = { category_id: string | null; ingredient_id: string | null; amount: number | string; purchases: { date: string } | { date: string }[] };
-  for (const l of (lines ?? []) as unknown as LineRow[]) {
-    const cat = l.category_id ? catMap.get(l.category_id) : null;
-    if (!cat) continue;
-    const date = one(l.purchases)!.date;
-    // Alimentos ligados a um item cadastrado usam o prazo de consumo do próprio item.
-    const days = cat.rule === "alimentos" && l.ingredient_id ? (ingDays.get(l.ingredient_id) ?? cat.consumption_days) : cat.consumption_days;
-    const portion = distributeByDays(date, Number(l.amount), days)[month];
-    if (!portion) continue;
+  type CatRow = { id: string; name: string; consumption_days: number; rule: string };
+  // Soma uma parcela de despesa nos centros (ou nos impostos), pelo rateio da categoria.
+  function addExpense(cat: CatRow, portion: number, label: string, ingredientId: string | null, taxLabel?: string) {
     const rule = cat.rule as CategoryRule;
     if (rule === "nao_alocavel") {
       taxes += portion;
-      continue;
+      if (taxLabel) taxLines.set(taxLabel, (taxLines.get(taxLabel) ?? 0) + portion);
+      return;
     }
     const split = splitAmountByCenters(
       {
@@ -252,8 +249,8 @@ export async function getMonthlyResult(month: string): Promise<MonthlyResult | {
         fixedCenters: (catCenters ?? [])
           .filter((x) => x.category_id === cat.id)
           .map((x) => ({ center_code: x.center_code as CenterCode, pct: Number(x.pct) })),
-        ingredientBarPct: l.ingredient_id ? (ingMap.get(l.ingredient_id) ?? null) : null,
-        ingredientBarFrigobar: !!l.ingredient_id && ingBarFrigobar.has(l.ingredient_id),
+        ingredientBarPct: ingredientId ? (ingMap.get(ingredientId) ?? null) : null,
+        ingredientBarFrigobar: !!ingredientId && ingBarFrigobar.has(ingredientId),
       },
       barShare
     );
@@ -261,7 +258,93 @@ export async function getMonthlyResult(month: string): Promise<MonthlyResult | {
       const v = split[c] ?? 0;
       if (!v) continue;
       expByCenter[c] += v;
-      catByCenter[c].set(cat.name, (catByCenter[c].get(cat.name) ?? 0) + v);
+      catByCenter[c].set(label, (catByCenter[c].get(label) ?? 0) + v);
+    }
+  }
+
+  const taxLines = new Map<string, number>();
+  let distributionsPaid = 0;
+  const startMonth = startDate.slice(0, 7);
+
+  type LineRow = {
+    category_id: string | null;
+    ingredient_id: string | null;
+    amount: number | string;
+    competence_date: string | null;
+    competence_months: number | null;
+    result_kind: string | null;
+    purchases: { date: string } | { date: string }[];
+  };
+  for (const l of (lines ?? []) as unknown as LineRow[]) {
+    const kind = l.result_kind ?? "despesa";
+    // Pagamento de 13º/férias: já entrou no resultado mês a mês pela provisão.
+    if (kind === "provisao_13" || kind === "provisao_ferias") continue;
+    const purchaseDate = one(l.purchases)!.date;
+    if (lineFirstMonth({ competence_date: l.competence_date, purchaseDate }) < startMonth) continue;
+    const cat = l.category_id ? (catMap.get(l.category_id) as CatRow | undefined) : undefined;
+    // Alimentos ligados a um item cadastrado usam o prazo de consumo do próprio item.
+    const days = !cat ? 1 : cat.rule === "alimentos" && l.ingredient_id ? (ingDays.get(l.ingredient_id) ?? cat.consumption_days) : cat.consumption_days;
+    const portion = linePortionForMonth(
+      { amount: Number(l.amount), competence_date: l.competence_date, competence_months: l.competence_months, purchaseDate, consumptionDays: days },
+      month
+    );
+    if (!portion) continue;
+    if (kind === "distribuicao") {
+      distributionsPaid += portion;
+      continue;
+    }
+    if (!cat) continue;
+    addExpense(cat, portion, cat.name, l.ingredient_id);
+  }
+
+  // ---------- Provisão de 13º e férias (com FGTS), pelos salários cadastrados ----------
+  const { data: staff } = await supabase.from("payroll_provision_staff").select("salary").eq("active", true);
+  const salaryTotal = (staff ?? []).reduce((s, r) => s + Number(r.salary), 0);
+  const provisions = monthlyProvisions(month, salaryTotal);
+  const payrollCat = (cats ?? []).find((c) => c.name === "Despesas de pessoal operacional") as CatRow | undefined;
+  if (payrollCat) {
+    if (provisions.thirteenth > 0) addExpense(payrollCat, provisions.thirteenth, "Provisão de 13º salário (com FGTS)", null);
+    if (provisions.vacation > 0) addExpense(payrollCat, provisions.vacation, "Provisão de férias (com FGTS)", null);
+  }
+
+  // ---------- Previsão das contas recorrentes ainda não pagas ----------
+  // Enquanto a conta da competência não foi paga, o resultado do mês usa o valor previsto.
+  const forecastItems: { name: string; amount: number; kind: "despesa" | "distribuicao" }[] = [];
+  let distributionsForecast = 0;
+  if (month <= today.slice(0, 7)) {
+    const [{ data: templates }, { data: covered }, { data: monthBills }] = await Promise.all([
+      supabase
+        .from("payable_templates")
+        .select("id, name, category_id, expected_amount, competence_rule, result_kind, forecast_from, active")
+        .eq("active", true),
+      supabase
+        .from("purchase_lines")
+        .select("payable_template_id, purchases!inner(status)")
+        .not("payable_template_id", "is", null)
+        .eq("competence_date", first)
+        .neq("purchases.status", "cancelada"),
+      supabase.from("payable_bills").select("template_id, status, expected_amount").eq("competence_month", first),
+    ]);
+    const coveredIds = new Set((covered ?? []).map((c) => c.payable_template_id as string));
+    const billByTemplate = new Map((monthBills ?? []).map((b) => [b.template_id as string, b]));
+    for (const t of templates ?? []) {
+      if (t.competence_rule === "rateio_12") continue;
+      if (t.result_kind !== "despesa" && t.result_kind !== "distribuicao") continue;
+      if ((t.forecast_from as string).slice(0, 7) > month) continue;
+      if (coveredIds.has(t.id as string)) continue;
+      const bill = billByTemplate.get(t.id as string);
+      if (bill && bill.status !== "aberta") continue; // paga (já está nas despesas) ou "não haverá neste mês"
+      const amount = round2(Number(bill?.expected_amount ?? t.expected_amount));
+      if (amount <= 0) continue;
+      if (t.result_kind === "distribuicao") {
+        distributionsForecast += amount;
+        forecastItems.push({ name: t.name as string, amount, kind: "distribuicao" });
+        continue;
+      }
+      const cat = t.category_id ? (catMap.get(t.category_id as string) as CatRow | undefined) : undefined;
+      if (!cat) continue;
+      forecastItems.push({ name: t.name as string, amount, kind: "despesa" });
+      addExpense(cat, amount, `${cat.name} (previsto)`, null, `${cat.name} (previsto)`);
     }
   }
 
@@ -310,6 +393,18 @@ export async function getMonthlyResult(month: string): Promise<MonthlyResult | {
     totalExpenses,
     totalBeforeTaxes: round2(totalRevenue - totalExpenses),
     operatingResult: round2(totalRevenue - totalExpenses - taxes),
+    taxLines: [...taxLines.entries()].map(([name, amount]) => ({ name, amount: round2(amount) })),
+    provisions,
+    forecast: {
+      total: round2(forecastItems.reduce((s, i) => s + i.amount, 0)),
+      items: forecastItems.sort((a, b) => b.amount - a.amount),
+    },
+    distributions: {
+      paid: round2(distributionsPaid),
+      forecast: round2(distributionsForecast),
+      total: round2(distributionsPaid + distributionsForecast),
+    },
+    resultAfterDistributions: round2(totalRevenue - totalExpenses - taxes - distributionsPaid - distributionsForecast),
     pendingRevenue: [...pendingMap.values()],
     lateExpensesCount: lateCount.count ?? 0,
     barShare,

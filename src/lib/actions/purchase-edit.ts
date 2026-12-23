@@ -6,6 +6,7 @@ import { requireRole } from "@/lib/actions/authz";
 import { todayKey } from "@/lib/date";
 import { isPurchaseEditable } from "@/lib/purchase-edit-window";
 import { ingredientKindForCategory } from "@/lib/expense-model-types";
+import type { ResultKind } from "@/lib/payables";
 
 type Result = { error?: string; success?: boolean; message?: string };
 
@@ -16,11 +17,23 @@ export interface PurchaseEditInput {
   documentNumber: string;
   paymentMethod: string;
   notes: string;
-  lines: { id: string; description: string; categoryId: string | null; ingredientId: string | null; quantity: number; amount: number }[];
+  lines: {
+    id: string;
+    description: string;
+    categoryId: string | null;
+    ingredientId: string | null;
+    quantity: number;
+    amount: number;
+    // Mês de competência "YYYY-MM" (vazio = o da data da compra) e tratamento no resultado.
+    competenceMonth: string;
+    resultKind: ResultKind;
+  }[];
 }
 
+const RESULT_KINDS: ResultKind[] = ["despesa", "distribuicao", "provisao_13", "provisao_ferias"];
+
 // Edita uma despesa até 30 dias (janela configurável) depois do fim do mês dela.
-// Se a despesa é recorrente, o cadastro do item recorrente acompanha a mudança.
+// Também define o mês de competência e o tratamento de cada linha no Resultado mensal.
 export async function updatePurchase(input: PurchaseEditInput): Promise<Result> {
   const denied = await requireRole(["admin"]);
   if (denied) return denied;
@@ -33,7 +46,7 @@ export async function updatePurchase(input: PurchaseEditInput): Promise<Result> 
 
   const { data: p } = await admin
     .from("purchases")
-    .select("id, date, status, source, supplier_name, purchase_lines(id, description, category_id, ingredient_id, quantity, amount, is_asset)")
+    .select("id, date, status, purchase_lines(id, description, category_id, ingredient_id, quantity, amount, is_asset)")
     .eq("id", input.purchaseId)
     .maybeSingle();
   if (!p) return { error: "Despesa não encontrada." };
@@ -56,6 +69,8 @@ export async function updatePurchase(input: PurchaseEditInput): Promise<Result> 
     if (!l.categoryId) return { error: `Escolha a categoria de "${l.description}".` };
     if (!(l.amount > 0)) return { error: `Informe o valor de "${l.description}".` };
     if (!(l.quantity > 0)) return { error: `Informe a quantidade de "${l.description}".` };
+    if (l.competenceMonth && !/^20\d{2}-(0[1-9]|1[0-2])$/.test(l.competenceMonth)) return { error: `Mês de competência inválido em "${l.description}".` };
+    if (!RESULT_KINDS.includes(l.resultKind)) return { error: `Tratamento inválido em "${l.description}".` };
     if (l.ingredientId) {
       const [{ data: cat }, { data: ing }] = await Promise.all([
         admin.from("expense_categories").select("name, rule, allows_ingredient").eq("id", l.categoryId).maybeSingle(),
@@ -67,30 +82,6 @@ export async function updatePurchase(input: PurchaseEditInput): Promise<Result> 
     }
   }
 
-  // Item recorrente ligado a esta despesa (pelo nome), identificado ANTES de editar.
-  let recurringId: string | null = null;
-  let matchedBySupplier = false;
-  let matchedLineId: string | null = null;
-  if (p.source === "recorrente") {
-    const { data: items } = await admin.from("recurring_expenses").select("id, name");
-    const oldSupplier = (p.supplier_name ?? "").trim().toLowerCase();
-    for (const it of items ?? []) {
-      const n = String(it.name).trim().toLowerCase();
-      if (oldSupplier && oldSupplier === n) {
-        recurringId = it.id;
-        matchedBySupplier = true;
-        matchedLineId = dbLines.find((l) => !l.is_asset)?.id ?? null;
-        break;
-      }
-      const byLine = dbLines.find((l) => l.description.trim().toLowerCase() === n);
-      if (byLine) {
-        recurringId = it.id;
-        matchedLineId = byLine.id;
-        break;
-      }
-    }
-  }
-
   // Atualiza as linhas editadas.
   for (const l of input.lines) {
     const patch: Record<string, unknown> = {
@@ -98,6 +89,8 @@ export async function updatePurchase(input: PurchaseEditInput): Promise<Result> 
       category_id: l.categoryId,
       quantity: l.quantity,
       amount: l.amount,
+      competence_date: l.competenceMonth ? `${l.competenceMonth}-01` : null,
+      result_kind: l.resultKind,
     };
     patch.ingredient_id = l.ingredientId ?? null;
     const { error } = await admin.from("purchase_lines").update(patch).eq("id", l.id);
@@ -120,29 +113,7 @@ export async function updatePurchase(input: PurchaseEditInput): Promise<Result> 
     .eq("id", p.id);
   if (pErr) return { error: pErr.message };
 
-  // Cadastro do item recorrente acompanha a despesa editada.
-  let message = "Despesa atualizada.";
-  if (recurringId) {
-    const line = input.lines.find((l) => l.id === matchedLineId) ?? input.lines[0];
-    const newName = (matchedBySupplier ? input.supplierName.trim() || line.description : line.description).trim();
-    const { data: clash } = await admin.from("recurring_expenses").select("id").ilike("name", newName).neq("id", recurringId).limit(1);
-    if (clash && clash.length > 0) {
-      message = `Despesa atualizada, mas o item recorrente não foi alterado: já existe outro chamado "${newName}".`;
-    } else {
-      const { error: rErr } = await admin
-        .from("recurring_expenses")
-        .update({
-          name: newName,
-          category_id: line.categoryId,
-          amount: line.amount,
-          day_of_month: Math.min(28, Math.max(1, Number(input.date.slice(8, 10)) || 5)),
-        })
-        .eq("id", recurringId);
-      if (rErr) return { error: `Despesa atualizada, mas não consegui alterar o item recorrente: ${rErr.message}` };
-      message = "Despesa e item recorrente atualizados.";
-    }
-  }
-
+  const message = "Despesa atualizada.";
   revalidatePath("/contabil", "layout");
   return { success: true, message };
 }

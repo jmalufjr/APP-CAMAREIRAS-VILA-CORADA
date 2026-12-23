@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { decidePendingPurchase } from "@/lib/actions/purchases-new";
 import type { PurchaseRecord } from "@/lib/expense-model-types";
+import { RESULT_KIND_LABELS } from "@/lib/payables";
 import { MoveButton } from "@/components/shared/move-line-button";
 import { EditPurchaseDialog } from "./edit-purchase-dialog";
 import { isPurchaseEditable } from "@/lib/purchase-edit-window";
@@ -87,7 +88,9 @@ export function PurchasesTable({
               {pending && <span className="text-xs rounded bg-red-500/20 px-1.5 py-0.5">Mais de 30 dias após o fechamento — aguarda aprovação</span>}
               {cancelled && <span className="text-xs rounded bg-muted px-1.5 py-0.5">Cancelado</span>}
               {p.source !== "manual" && (
-                <span className="text-xs rounded bg-muted px-1.5 py-0.5">{p.source === "whatsapp" ? "WhatsApp" : "Recorrente"}</span>
+                <span className="text-xs rounded bg-muted px-1.5 py-0.5">
+                  {p.source === "whatsapp" ? "WhatsApp" : p.source === "conta_recorrente" ? "Contas recorrentes a pagar" : "Recorrente (lançamento automático antigo)"}
+                </span>
               )}
               {p.payment_method && <span className="text-xs rounded bg-muted px-1.5 py-0.5">{p.payment_method}</span>}
             </div>
@@ -97,7 +100,13 @@ export function PurchasesTable({
                   <span className="min-w-0">
                     {l.description} — {l.is_asset ? "Ativo permanente" : (l.category_name ?? "Sem categoria")}
                     {l.ingredient_name ? ` (ingrediente: ${l.ingredient_name})` : ""}
-                    <span className="block text-[11px] opacity-80">→ {l.destination}</span>
+                    <span className="block text-[11px] opacity-80">
+                      → {l.result_kind === "despesa" ? l.destination : RESULT_KIND_LABELS[l.result_kind]}
+                      {l.competence_date &&
+                        (l.competence_months > 1
+                          ? ` · rateada em ${l.competence_months} meses a partir de ${l.competence_date.slice(5, 7)}/${l.competence_date.slice(0, 4)}`
+                          : ` · competência ${l.competence_date.slice(5, 7)}/${l.competence_date.slice(0, 4)}`)}
+                    </span>
                   </span>
                   <span className="flex items-center gap-2 shrink-0">
                     {brl(l.amount)}

@@ -11,7 +11,7 @@ export interface DupCandidate {
 }
 
 export interface DupMatch {
-  source: "compra" | "caixa" | "recorrente";
+  source: "compra" | "caixa" | "recorrente" | "conta_recorrente";
   date: string;
   supplier: string;
   total: number;
@@ -85,12 +85,13 @@ export async function findDuplicates(
     .neq("status", "cancelada")
     .limit(3000);
 
-  const { data: recurringItems } = await supabase.from("recurring_expenses").select("name, amount").eq("active", true);
+  // Contas cadastradas em "Contas recorrentes a pagar": o pagamento delas é registrado lá, não como compra.
+  const { data: payableTemplates } = await supabase.from("payable_templates").select("name, expected_amount").eq("active", true);
 
   usable.forEach((c, i) => {
     const matches: DupMatch[] = [];
     for (const p of purchases ?? []) {
-      if ((p.source as string | null) === "recorrente") continue; // coberto pelo reconhecimento do item recorrente, abaixo
+      if ((p.source as string | null) === "recorrente") continue; // lançamento automático antigo (estimativa)
       const reason = matchReason(c, {
         date: p.date as string,
         supplier: (p.supplier_name as string | null) ?? "",
@@ -99,9 +100,12 @@ export async function findDuplicates(
       });
       if (reason) matches.push({ source: "compra", date: p.date as string, supplier: (p.supplier_name as string | null) ?? "Sem fornecedor", total: Number(p.total_amount), reason });
     }
-    for (const it of recurringItems ?? []) {
-      if (similarSupplier(c.supplier, it.name as string)) {
-        matches.push({ source: "recorrente", date: c.date, supplier: it.name as string, total: Number(it.amount), reason: "comprovante de item recorrente" });
+    for (const it of payableTemplates ?? []) {
+      const expected = Number(it.expected_amount);
+      // Valor parecido (entre 30% e 3x o previsto) evita confundir, por ex., uma diária com o salário da mesma pessoa.
+      const ratioOk = c.total === null || expected <= 0 || (c.total >= expected * 0.3 && c.total <= expected * 3);
+      if (ratioOk && similarSupplier(c.supplier, it.name as string)) {
+        matches.push({ source: "conta_recorrente", date: c.date, supplier: it.name as string, total: expected, reason: "conta recorrente" });
       }
     }
     if (options.compareAmongThemselves) {
@@ -117,9 +121,8 @@ export async function findDuplicates(
 }
 
 export function describeMatch(m: DupMatch): string {
-  if (m.source === "recorrente") {
-    const v0 = m.total.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-    return `item recorrente «${m.supplier}» (${v0}): ao lançar esta nota, o lançamento automático do mês é substituído`;
+  if (m.source === "conta_recorrente") {
+    return `parece o pagamento da conta recorrente «${m.supplier}»: registre o pagamento em Módulo gerencial → Contas recorrentes a pagar (e descarte esta nota), para não lançar a despesa duas vezes`;
   }
   const d = m.date.split("-").reverse().join("/");
   const v = m.total.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });

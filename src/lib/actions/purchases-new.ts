@@ -8,7 +8,7 @@ import { todayKey } from "@/lib/date";
 import type { CenterCode, PurchaseRecord } from "@/lib/expense-model-types";
 import { describeDestination } from "@/lib/purchase-routing";
 import { findDuplicates, describeMatch } from "@/lib/purchase-duplicates";
-import { generateRecurringExpenses, findSimilarRecurringItem, applyReceiptToRecurring, describeRecurring } from "@/lib/recurring";
+import { guessResultKind, type ResultKind } from "@/lib/payables";
 
 type Result = { error?: string; success?: boolean; id?: string; message?: string };
 
@@ -20,8 +20,6 @@ export interface PurchaseLineInput {
   amount: number;
   usefulLifeMonths: number | null;
   isAsset: boolean;
-  // Também cadastra o item em "Itens recorrentes" (só o admin pode).
-  recurring?: boolean;
 }
 
 export interface PurchaseInput {
@@ -75,12 +73,6 @@ export async function createPurchase(input: PurchaseInput): Promise<Result> {
     if (!(l.amount > 0)) return { error: `Item ${n}: informe o valor.` };
     if (!(l.quantity > 0)) return { error: `Item ${n}: informe a quantidade.` };
     if (!l.isAsset && !l.categoryId) return { error: `Item ${n}: escolha a categoria de despesa.` };
-  }
-
-  const recurringLines = input.lines.filter((l) => l.recurring && !l.isAsset);
-  if (recurringLines.length > 0) {
-    const deniedRec = await requireRole(["admin"]);
-    if (deniedRec) return { error: "Só o administrador pode marcar uma despesa como recorrente." };
   }
 
   const total = Math.round(input.lines.reduce((s, l) => s + l.amount, 0) * 100) / 100;
@@ -159,6 +151,8 @@ export async function createPurchase(input: PurchaseInput): Promise<Result> {
       amount: l.amount,
       is_asset: l.isAsset,
       useful_life_months: l.usefulLifeMonths,
+      // 13º salário e férias já entram mês a mês pela provisão; distribuição de lucros fica abaixo do lucro.
+      result_kind: l.isAsset ? "despesa" : guessResultKind(l.description),
     });
   }
 
@@ -176,40 +170,8 @@ export async function createPurchase(input: PurchaseInput): Promise<Result> {
       .eq("status", "aguardando");
   }
 
-  // Itens marcados como recorrentes entram em "Itens recorrentes". O mês desta compra
-  // já está lançado pela própria nota, então a geração automática começa no mês seguinte.
-  const messages: string[] = [];
-  if (recurringLines.length > 0) {
-    for (const l of recurringLines) {
-      const name = (input.lines.length > 1 ? l.description : input.supplierName.trim() || l.description).trim();
-      if (!name) continue;
-      const similar = await findSimilarRecurringItem(supabase, { name, categoryId: l.categoryId, amount: l.amount });
-      if (similar) {
-        messages.push(`Já existe o item recorrente ${describeRecurring(similar)}; não foi criado outro.`);
-        continue;
-      }
-      const { error: rErr } = await supabase.from("recurring_expenses").insert({
-        name,
-        category_id: l.categoryId,
-        amount: l.amount,
-        day_of_month: Math.min(28, Math.max(1, Number(input.date.slice(8, 10)) || 5)),
-        last_generated_month: `${input.date.slice(0, 7)}-01`,
-      });
-      if (rErr) return { error: `Compra lançada, mas não consegui cadastrar o item recorrente: ${rErr.message}` };
-    }
-  }
-
-  // A nota real prevalece sobre o lançamento automático do item recorrente do mesmo mês.
-  const receiptMsg = await applyReceiptToRecurring(createAdminClient(), {
-    date: input.date,
-    supplierName: input.supplierName,
-    descriptions: input.lines.map((l) => l.description),
-    categoryIds: input.lines.map((l) => l.categoryId),
-  });
-  if (receiptMsg) messages.push(receiptMsg);
-
   revalidatePath("/contabil", "layout");
-  return { success: true, id: purchase.id, message: messages.join(" ") || undefined };
+  return { success: true, id: purchase.id };
 }
 
 // Relatório de despesas: tudo em ordem cronológica da data da compra.
@@ -222,7 +184,7 @@ export async function getPurchasesReport(from: string, to: string): Promise<Purc
   const { data } = await supabase
     .from("purchases")
     .select(
-      "id, date, supplier_name, document_number, total_amount, payment_method, notes, source, status, posted_after_close, created_at, purchase_lines(id, description, quantity, amount, is_asset, useful_life_months, category_id, ingredient_id, expense_categories(name, rule, expense_category_centers(center_code, pct)), ingredients(name, bar_pct, split_mode))"
+      "id, date, supplier_name, document_number, total_amount, payment_method, notes, source, status, posted_after_close, created_at, purchase_lines(id, description, quantity, amount, is_asset, useful_life_months, category_id, ingredient_id, competence_date, competence_months, result_kind, expense_categories(name, rule, expense_category_centers(center_code, pct)), ingredients(name, bar_pct, split_mode))"
     )
     .gte("date", from)
     .lte("date", to)
@@ -250,6 +212,9 @@ export async function getPurchasesReport(from: string, to: string): Promise<Purc
       useful_life_months: number | null;
       category_id: string | null;
       ingredient_id: string | null;
+      competence_date: string | null;
+      competence_months: number | null;
+      result_kind: string | null;
       expense_categories: CatEmb | CatEmb[] | null;
       ingredients: IngEmb | IngEmb[] | null;
     }[];
@@ -279,6 +244,9 @@ export async function getPurchasesReport(from: string, to: string): Promise<Purc
       useful_life_months: l.useful_life_months,
       category_id: l.category_id,
       ingredient_id: l.ingredient_id,
+      competence_date: l.competence_date,
+      competence_months: l.competence_months ?? 1,
+      result_kind: (l.result_kind ?? "despesa") as ResultKind,
       category_name: one(l.expense_categories)?.name ?? null,
       ingredient_name: one(l.ingredients)?.name ?? null,
       destination: l.is_asset
@@ -305,12 +273,4 @@ export async function decidePendingPurchase(id: string, decision: "aprovar" | "c
   if (error) return { error: error.message };
   revalidatePath("/contabil", "layout");
   return { success: true };
-}
-
-// Cria, uma vez por mês, o lançamento de cada item recorrente cujo dia já chegou.
-export async function generateDueRecurring(): Promise<number> {
-  const denied = await requireRole(["admin", "gerente_operacional"]);
-  if (denied) return 0;
-  const r = await generateRecurringExpenses(createAdminClient());
-  return r.created;
 }

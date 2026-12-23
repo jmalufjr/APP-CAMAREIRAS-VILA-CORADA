@@ -20,7 +20,6 @@ interface LineState {
   amount: string;
   usefulLife: string;
   isAsset: boolean;
-  recurring: boolean;
 }
 
 const emptyLine = (): LineState => ({
@@ -31,7 +30,6 @@ const emptyLine = (): LineState => ({
   amount: "",
   usefulLife: "",
   isAsset: false,
-  recurring: false,
 });
 
 const num = (s: string) => Number(s.replace(",", "."));
@@ -54,7 +52,6 @@ export function PurchaseForm({
   today,
   initial,
   inboxId,
-  isAdmin = false,
 }: {
   categories: ExpenseCategory[];
   ingredients: Ingredient[];
@@ -102,7 +99,6 @@ export function PurchaseForm({
       amount: num(l.amount),
       usefulLifeMonths: l.usefulLife ? Number(l.usefulLife) : null,
       isAsset: l.isAsset,
-      recurring: l.recurring && !l.isAsset,
     }));
     startTransition(async () => {
       const dups = await checkPurchaseDuplicates({ date, supplierName: supplier, documentNumber: docNumber, total });
@@ -230,12 +226,6 @@ export function PurchaseForm({
                   <input type="checkbox" checked={l.isAsset} onChange={(e) => setLines((ls) => ls.map((x, idx) => (idx === i ? { ...x, isAsset: e.target.checked } : x)))} />
                   Ativo permanente (não vai para a despesa do mês; sugerido se valor ≥ {brl(settings.asset_threshold)} e vida útil &gt; {settings.asset_min_life_months} meses)
                 </label>
-                {isAdmin && !l.isAsset && (
-                  <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <input type="checkbox" checked={l.recurring} onChange={(e) => setLines((ls) => ls.map((x, idx) => (idx === i ? { ...x, recurring: e.target.checked } : x)))} />
-                    Despesa recorrente (cadastra em &quot;Itens recorrentes&quot;; nos próximos meses é lançada sozinha)
-                  </label>
-                )}
                 </div>
                 {lines.length > 1 && (
                   <Button variant="ghost" size="icon-sm" onClick={() => setLines((ls) => ls.filter((_, idx) => idx !== i))}>

@@ -3,7 +3,6 @@ import { PageHeader } from "@/components/shared/page-header";
 import { BackLink } from "@/components/shared/back-link";
 import { Button } from "@/components/ui/button";
 import { listInbox, listSuspiciousPurchaseDates } from "@/lib/actions/purchase-inbox";
-import { getCurrentProfile } from "@/lib/actions/session";
 import { getExpenseCategories } from "@/lib/actions/expense-model";
 import { classifyInboxLines } from "@/lib/purchase-routing";
 import { createClient } from "@/lib/supabase/server";
@@ -18,7 +17,6 @@ const dmy = (d: string) => d.split("-").reverse().join("/");
 export default async function CaixaConferenciaPage() {
   const items = await listInbox();
   const suspicious = await listSuspiciousPurchaseDates();
-  const profile = await getCurrentProfile();
   const categories = await getExpenseCategories();
   const ruleOf = new Map(categories.map((c) => [c.id, c.rule as string]));
   const catName = new Map(categories.map((c) => [c.id, c.name]));
@@ -30,8 +28,10 @@ export default async function CaixaConferenciaPage() {
     total: it.ai_data ? (it.ai_data.total_amount ?? it.ai_data.lines.reduce((sum, l) => sum + l.amount, 0)) : null,
   }));
   const dups = await findDuplicates(await createClient(), cands, { compareAmongThemselves: true });
-  const blocking = (id: string) => (dups[id] ?? []).filter((m) => m.source !== "recorrente");
-  const infos = (id: string) => (dups[id] ?? []).filter((m) => m.source === "recorrente");
+  // Duplicatas e contas recorrentes (o pagamento delas é registrado em "Contas recorrentes a pagar") bloqueiam o lançamento rápido.
+  const dupOnly = (id: string) => (dups[id] ?? []).filter((m) => m.source !== "conta_recorrente" && m.source !== "recorrente");
+  const payables = (id: string) => (dups[id] ?? []).filter((m) => m.source === "conta_recorrente");
+  const blocking = (id: string) => [...dupOnly(id), ...payables(id)];
   const kindOf = (it: (typeof items)[number]) =>
     blocking(it.id).length || !it.ai_data || it.date_uncertain
       ? "abrir"
@@ -115,14 +115,14 @@ export default async function CaixaConferenciaPage() {
                   <p className="text-xs mt-1 rounded bg-amber-500/15 px-2 py-1 text-amber-700 dark:text-amber-400">⚠ {it.date_note}</p>
                 )}
                 {it.ai_status === "erro" && <p className="text-xs text-red-600 mt-1">A IA não conseguiu ler: preencha manualmente.</p>}
-                {blocking(it.id).length ? (
+                {dupOnly(it.id).length ? (
                   <p className="text-xs mt-1 rounded bg-amber-500/15 px-2 py-1 text-amber-700 dark:text-amber-400">
-                    ⚠ Possível duplicata — {blocking(it.id).map(describeMatch).join(" | ")}
+                    ⚠ Possível duplicata — {dupOnly(it.id).map(describeMatch).join(" | ")}
                   </p>
                 ) : null}
-                {infos(it.id).length ? (
-                  <p className="text-xs mt-1 rounded bg-muted px-2 py-1 text-muted-foreground">
-                    ℹ Comprovante de item recorrente — {infos(it.id).map(describeMatch).join(" | ")}
+                {payables(it.id).length ? (
+                  <p className="text-xs mt-1 rounded bg-amber-500/15 px-2 py-1 text-amber-700 dark:text-amber-400">
+                    ⚠ Conta recorrente — {payables(it.id).map(describeMatch).join(" | ")}
                   </p>
                 ) : null}
               </Link>
@@ -131,11 +131,7 @@ export default async function CaixaConferenciaPage() {
                   <RereadButton ids={[it.id]} label="Ler novamente com a IA" />
                 </div>
               ) : null}
-              <InboxActions
-                id={it.id}
-                canRecurring={profile.role === "admin"}
-                needsReview={kindOf(it) !== "ok"}
-              />
+              <InboxActions id={it.id} needsReview={kindOf(it) !== "ok"} />
               </div>
             );
           })}
