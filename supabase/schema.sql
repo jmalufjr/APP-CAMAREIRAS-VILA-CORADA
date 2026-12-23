@@ -5437,3 +5437,19 @@ create policy purchases_select on purchases for select
 drop policy if exists purchase_lines_select on purchase_lines;
 create policy purchase_lines_select on purchase_lines for select
   using (is_admin() or (is_admin_or_gerente() and not purchase_restricted(purchase_id)));
+
+-- Revisão: também os lançamentos automáticos antigos ("Itens recorrentes", source = 'recorrente', quase todos
+-- salários e contas fixas) ficam escondidos do gerente; e a Caixa de conferência (que liga cada nota à compra
+-- lançada) passa a ser só do admin também no banco — o gerente já não usa essa tela desde 13/11/2026.
+create or replace function purchase_restricted(p_id uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from purchases p where p.id = p_id and p.source in ('conta_recorrente', 'recorrente'))
+      or exists (
+        select 1 from purchase_lines l
+        where l.purchase_id = p_id
+          and (l.payable_template_id is not null or l.result_kind <> 'despesa' or l.competence_date is not null)
+      );
+$$;
+
+drop policy if exists purchase_inbox_rw on purchase_inbox;
+create policy purchase_inbox_rw on purchase_inbox for all using (is_admin()) with check (is_admin());

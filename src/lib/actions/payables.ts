@@ -152,11 +152,15 @@ export async function getPayablesScreen(month: string): Promise<PayablesScreen |
     db.from("expense_categories").select("id, name, position").order("position"),
   ]);
 
+  // O gerente não vê salários nem distribuição de lucros (pedido do proprietário): filtrado aqui, no servidor.
+  const visible = (g: PayableGroup | undefined) => isAdmin || (g !== "pessoal" && g !== "distribuicao");
+  const billRows = ((billsRes.data ?? []) as unknown as BillRow[]).filter((r) => visible(one(r.payable_templates)?.group_code));
+  const overdueRows = ((overdueRes.data ?? []) as unknown as BillRow[]).filter((r) => visible(one(r.payable_templates)?.group_code));
   return {
     month,
-    bills: await Promise.all(((billsRes.data ?? []) as unknown as BillRow[]).map((r) => toBill(r, isAdmin))),
-    overdue: await Promise.all(((overdueRes.data ?? []) as unknown as BillRow[]).map((r) => toBill(r, isAdmin))),
-    templates: (tplRes.data ?? []).map((t) => ({
+    bills: await Promise.all(billRows.map((r) => toBill(r, isAdmin))),
+    overdue: await Promise.all(overdueRows.map((r) => toBill(r, isAdmin))),
+    templates: (tplRes.data ?? []).filter((t) => visible(t.group_code as PayableGroup)).map((t) => ({
       id: t.id as string,
       name: t.name as string,
       group_code: t.group_code as PayableGroup,
@@ -173,7 +177,7 @@ export async function getPayablesScreen(month: string): Promise<PayablesScreen |
       active: !!t.active,
     })),
     accounts: (accRes.data ?? []) as PaymentAccount[],
-    staff: (staffRes.data ?? []).map((s) => ({ id: s.id as string, name: s.name as string, salary: Number(s.salary), active: !!s.active })),
+    staff: (isAdmin ? staffRes.data ?? [] : []).map((s) => ({ id: s.id as string, name: s.name as string, salary: Number(s.salary), active: !!s.active })),
     categories: (catRes.data ?? []).map((c) => ({ id: c.id as string, name: c.name as string })),
   };
 }

@@ -3239,6 +3239,9 @@ também é feita em Server Components.
       nas políticas de select de purchases/purchase_lines a compra com source conta_recorrente ou com item ligado a modelo,
       tratamento diferente de despesa ou competência marcada; no Resultado mensal ele recebe só o total e a quantidade das
       contas previstas (`forecast.count`, lista vazia).
+      Na tela Contas recorrentes a pagar o gerente não recebe contas/modelos dos grupos pessoal e distribuição nem os
+      salários da provisão (filtro em `getPayablesScreen`); `purchase_restricted` cobre também `source = 'recorrente'`
+      (lançamentos automáticos antigos) e `purchase_inbox` virou só admin.
     - **Caixa de conferência**: nota parecida com modelo ativo (nome parecido e valor entre 30% e 3× do previsto) ganha
       "⚠ Conta recorrente" e sai do Salvar rápido e do lote (`purchase-duplicates.ts`).
     - **Testado** no banco local: regras puras, migrações 139/140 com dados fictícios de nov/dez, Resultado mensal de nov/2026

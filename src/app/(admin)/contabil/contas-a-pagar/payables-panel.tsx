@@ -696,6 +696,7 @@ export function PayablesPanel({ screen, today, canEdit }: { screen: PayablesScre
           ))}
         </section>
 
+        {canEdit ? (
         <section className="space-y-2 rounded-lg border border-border bg-card p-4">
           <div className="flex items-center gap-2">
             <h3 className="font-heading text-lg mr-auto">Salários para provisão de 13º e férias</h3>
@@ -713,6 +714,11 @@ export function PayablesPanel({ screen, today, canEdit }: { screen: PayablesScre
             </div>
           ))}
         </section>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Salários, encargos de pessoal e distribuição de lucros aparecem só para o administrador.
+          </p>
+        )}
       </div>
     </div>
   );
