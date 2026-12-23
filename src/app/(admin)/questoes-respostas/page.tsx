@@ -1903,6 +1903,1082 @@ export default function QuestoesRespostasPage() {
             </div>
           </AccordionPanel>
         </AccordionItem>
+        <AccordionItem value="gestao-hospedagem">
+          <AccordionTrigger>
+            <span className="text-left">20. Como funciona a área Hospedagem do menu Gestão?</span>
+          </AccordionTrigger>
+          <AccordionPanel>
+            <div className="space-y-3">
+              <P>
+                O menu <strong>Gestão</strong> tem três áreas: Hospedagem, Financeiro e Fiscal (explicadas nesta pergunta e nas perguntas 21 e 22). A área <strong>Hospedagem</strong> reúne as telas Reservas, Mapa de reservas, Recepção, Clientes, Consumo e Lotes. Abaixo, cada assunto explica para que a tela serve, de onde vêm as informações, o que o sistema faz com elas e para onde elas vão. O módulo de Gestão foi construído por outro desenvolvedor; esta explicação descreve como ele funciona em dezembro de 2026.
+              </P>
+
+              <SubHeading>O que é o módulo de Gestão e quem pode entrar nele?</SubHeading>
+              <P>
+                O módulo de Gestão é a parte do aplicativo que cuida do lado comercial e administrativo das
+                estadias: acompanhar cada reserva do começo ao fim, saber quanto cada uma vale, quanto já
+                entrou de dinheiro, organizar os repasses das agências de viagem online (Booking, Airbnb,
+                Expedia, Decolar — chamadas aqui de <strong>OTAs</strong>) e emitir as notas fiscais. Ele
+                aparece no menu como <strong>Gestão</strong>, dividido em três grupos: Hospedagem,
+                Financeiro e Fiscal.
+              </P>
+              <P><strong>Quem entra</strong></P>
+              <P>
+                Só entra quem está logado no aplicativo como <strong>administrador ativo</strong>. Não há
+                senha separada: o módulo confere a sessão do aplicativo principal. Por segurança, essa
+                conferência é refeita a cada 15 minutos e também na hora, se alguém sair do aplicativo ou
+                se outra pessoa entrar no mesmo navegador. Um administrador desativado perde o acesso em
+                no máximo 15 minutos. Camareiras, manutenção e gerente operacional não veem o módulo.
+              </P>
+              <P><strong>Onde os dados ficam guardados</strong></P>
+              <P>
+                O módulo guarda o que é dele (cobranças, entradas de dinheiro, lotes, notas emitidas,
+                cadastro de clientes, fichas de hóspedes) numa &quot;gaveta&quot; separada do banco de dados,
+                que só o servidor do aplicativo consegue abrir — nenhum navegador lê essa gaveta
+                diretamente. O conteúdo das notas fiscais e das fichas de hóspedes fica, além disso,
+                guardado de forma cifrada (embaralhado com uma chave que só o servidor conhece).
+              </P>
+              <P><strong>Liga e desliga</strong></P>
+              <P>
+                O módulo inteiro depende de uma chave no servidor. Desligada, o item Gestão some do menu e
+                as tarefas automáticas dele param, sem afetar nada do restante do aplicativo.
+              </P>
+
+              <SubHeading>Como o módulo de Gestão conversa com o resto do aplicativo e com a Stays?</SubHeading>
+              <P>
+                O módulo de Gestão é um <strong>leitor</strong> do restante do aplicativo: ele consulta
+                informações que já existem, mas não altera nada fora da própria gaveta. As ligações são:
+              </P>
+              <List
+                items={[
+                  <>
+                    <strong>Stays</strong> (sistema de reservas): é a única fonte das reservas, suítes,
+                    hóspedes, valores, extras e pagamentos informados. O módulo usa a mesma chave de acesso
+                    da sincronização do aplicativo principal e só lê: nada é escrito na Stays. Quando a
+                    Stays avisa que recebeu chamadas demais, o módulo espera mais tempo antes de tentar de
+                    novo, para não atrapalhar a sincronização do Planejamento diário.
+                  </>,
+                  <>
+                    <strong>Consumo de bar e frigobar</strong> (telas &quot;Consumo por suítes&quot; das
+                    camareiras e &quot;Consumo total por suíte&quot; do admin): o módulo lê diretamente do
+                    banco as contas de consumo, os itens de frigobar, as comandas do bar e os pagamentos
+                    registrados pelas camareiras. Ele não muda nenhuma conta — uma exclusão feita na tela
+                    Consumo da Gestão vale só dentro da Gestão.
+                  </>,
+                  <>
+                    <strong>Cardápio do bar e do frigobar</strong>: os produtos cadastrados em Listas
+                    operacionais são usados para corrigir consumo numa reserva e para montar a nota fiscal
+                    de consumo.
+                  </>,
+                  <>
+                    <strong>Compras</strong> (Módulo gerencial): a tela Fiscal &gt; Notas recebidas lê os
+                    cupons fiscais de compras que foram lançados em Compras (ver pergunta 22).
+                  </>,
+                ]}
+              />
+              <P>
+                O caminho contrário não existe: o <strong>Resultado mensal</strong>, as{" "}
+                <strong>Contas recorrentes a pagar</strong>, o Relatório de despesas e os demais relatórios
+                do Módulo gerencial <strong>não</strong> leem nada da Gestão. Por isso, um recebimento
+                registrado na Gestão não aparece no Resultado mensal, e uma despesa lançada no Módulo
+                gerencial não aparece no Relatório financeiro da Gestão.
+              </P>
+              <P><strong>Tarefas automáticas (horário de Brasília)</strong></P>
+              <List
+                items={[
+                  <>
+                    <strong>03:00</strong> — busca das notas fiscais recebidas (compras, fretes e serviços)
+                    nos sistemas do governo. Pode também rodar de hora em hora, se o agendador do banco
+                    estiver ligado.
+                  </>,
+                  <>
+                    <strong>03:15</strong> — leitura das contas de consumo e associação automática às
+                    reservas.
+                  </>,
+                  <>
+                    <strong>03:30</strong> — montagem automática dos lotes das OTAs e leitura dos
+                    pagamentos informados pela Stays.
+                  </>,
+                  <>
+                    <strong>06:00</strong> — sincronização do aplicativo principal com a Stays (Planejamento
+                    diário, Chegadas &amp; saídas, Mesas do café), que não pertence à Gestão mas usa a mesma
+                    Stays.
+                  </>,
+                ]}
+              />
+
+              <SubHeading>Para que serve a tela Reservas?</SubHeading>
+              <P>
+                É a lista de todas as estadias, uma por cartão, com o essencial de cada uma: hóspede
+                principal, suíte, datas, número de diárias, diária média, canal de venda e um resumo de
+                dinheiro (total da estadia, recebido em conta, falta receber e líquido previsto). No topo
+                ficam os totais do recorte escolhido (reservas no período, hospedadas hoje, acomodações
+                cadastradas).
+              </P>
+              <P><strong>Filtros e selos</strong></P>
+              <P>
+                Dá para buscar por código ou nome do hóspede, filtrar por canal, suíte, período, estágio
+                da estadia (antes da chegada, hospedado, depois da saída) e por pendência: &quot;falta
+                receber ou conferir valor&quot;, &quot;nota de hospedagem ou consumo a emitir&quot;, &quot;conta
+                do aplicativo ainda não paga&quot; ou &quot;tudo quitado e com nota&quot;. Cada cartão mostra
+                selos coloridos da situação: recebimento (completo, parcial, sem recebimento), extrato do
+                banco (ligado ou não), nota de hospedagem e nota de consumo.
+              </P>
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> Reservas, suítes e hóspedes vêm da Stays (consulta feita na hora, com uma cópia de
+                    segurança guardada para quando a Stays não responde). Os valores recebidos, os lotes e
+                    as notas vêm da gaveta da própria Gestão.</>,
+                  <><strong>O que o sistema faz com eles:</strong> Junta as duas coisas, retira repetições pelo código da reserva, calcula o que falta
+                    receber e a situação das notas. Quando alguma informação não chega, a tela mostra
+                    &quot;não informado&quot; ou &quot;indisponível&quot; — nunca inventa um número nem mostra zero
+                    no lugar de um dado ausente.</>,
+                  <><strong>Para onde vão:</strong> Apenas a tela. Clicar num cartão abre a ficha da reserva.</>,
+                ]}
+              />
+
+              <SubHeading>O que tem dentro da ficha de uma reserva?</SubHeading>
+              <P>A ficha (o &quot;dossiê&quot; da reserva) é dividida em seções:</P>
+              <List
+                items={[
+                  <>
+                    <strong>Hóspedes e acomodação</strong>: titular, acompanhantes, contatos, suíte,
+                    capacidade, adultos/crianças/bebês e o período. Aqui também ficam as fichas enviadas
+                    pelo próprio hóspede (ver o assunto Clientes, mais abaixo).
+                  </>,
+                  <>
+                    <strong>Hospedagem, extras e consumo</strong>: a composição do valor. A hospedagem e os
+                    extras vêm da Stays; os <strong>extras</strong> somam com a hospedagem e saem na mesma
+                    nota de hospedagem. O <strong>consumo</strong> de bar e frigobar fica num grupo
+                    separado, porque é recebido diretamente pela pousada e sai em nota de consumo própria.
+                  </>,
+                  <>
+                    <strong>Pagamentos e entradas</strong>: os pagamentos que a Stays informa (apenas
+                    informação) e as entradas de dinheiro de verdade registradas no Financeiro. Só as
+                    entradas de verdade quitam a reserva.
+                  </>,
+                  <>
+                    <strong>Notas fiscais</strong>: dois cartões lado a lado, nota de hospedagem e nota de
+                    consumo, com a situação e os botões de emitir, ver PDF e cancelar (ver pergunta 22).
+                  </>,
+                  <>
+                    <strong>Histórico</strong>: tudo o que foi criado, alterado ou ligado no financeiro da
+                    reserva, com data e autor.
+                  </>,
+                ]}
+              />
+              <P><strong>Correções feitas na ficha</strong></P>
+              <P>
+                O administrador pode acrescentar um extra, um desconto (valor negativo) ou um consumo, e
+                corrigir valores da hospedagem. Toda alteração pede o motivo e a data de competência, fica
+                no histórico e vale só dentro da Gestão — a Stays continua como estava. Se depois a Stays
+                mudar o valor da reserva, a ficha avisa (&quot;A Stays mudou após seu ajuste&quot;) e mantém
+                os valores corrigidos até alguém conferir. Consumo corrigido à mão precisa usar produtos do
+                cardápio; sem eles, a nota de consumo não pode ser emitida.
+              </P>
+              <P><strong>Comissão e lote</strong></P>
+              <P>
+                Em reservas de OTA, a ficha mostra a &quot;memória dos valores&quot;: hospedagem, comissão da
+                OTA, repasse líquido e o total previsto em conta. A comissão sugerida vem da Stays e pode
+                ser editada. Daqui também dá para colocar a hospedagem num lote de repasse (ver o assunto Lotes, mais abaixo).
+              </P>
+              <P><strong>Link da ficha do hóspede</strong></P>
+              <P>
+                No topo da ficha fica o botão para gerar o link que o hóspede usa para preencher os próprios
+                dados (ver o assunto Clientes, mais abaixo).
+              </P>
+
+              <SubHeading>Como ler o Mapa de reservas?</SubHeading>
+              <P>
+                É uma grade com as suítes nas linhas e os dias nas colunas. Cada reserva é uma barra do dia
+                de chegada ao dia de saída. A coluna das suítes fica parada enquanto você desliza para ver
+                os próximos dias. No topo aparecem os números de hoje: ocupação, entradas, saídas e
+                hóspedes hospedados.
+              </P>
+              <List
+                items={[
+                  <>Tocar uma vez na barra abre um resumo (total, previsto em conta, recebido e falta receber); tocar de novo abre a ficha.</>,
+                  <>Pontinhos na barra mostram a situação das notas fiscais (hospedagem e consumo), explicados na legenda. Um contorno pede conferência (valor diferente ou nota de teste).</>,
+                  <>A tela se atualiza sozinha a cada 60 segundos.</>,
+                  <>Reservas cuja suíte não foi reconhecida aparecem numa lista à parte, abaixo da grade.</>,
+                ]}
+              />
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> Stays (suítes e reservas) e a gaveta da Gestão (valores recebidos e notas).</>,
+                  <><strong>O que o sistema faz com eles:</strong> Posiciona cada reserva na grade e calcula os números do dia.</>,
+                  <><strong>Para onde vão:</strong> Apenas a tela.</>,
+                ]}
+              />
+
+              <SubHeading>O que mostra a tela Recepção?</SubHeading>
+              <P>
+                É a &quot;escala do dia&quot; para quem recebe e despede hóspedes, já com os valores à vista.
+                Escolhendo um dia, a tela separa as reservas em três listas — <strong>chegadas</strong>,{" "}
+                <strong>saídas</strong> e <strong>estadias que continuam</strong> — e mostra a ocupação da
+                noite, quantas suítes ficam disponíveis, hóspedes previstos, recebimentos diretos pendentes
+                e o que precisa ser conferido. Abaixo, &quot;O que vem pela frente&quot; projeta os próximos 14
+                dias.
+              </P>
+              <P>
+                Em cada reserva a tela distingue três coisas que costumam ser confundidas: o{" "}
+                <strong>total da estadia</strong>, o <strong>pagamento informado pela Stays</strong> (o
+                hóspede pode ter pago à OTA, e o repasse para a pousada é separado) e o que foi{" "}
+                <strong>recebido em conta</strong> de verdade. Também mostra a comissão da OTA.
+              </P>
+              <P>
+                Se a Stays não responder, a tela não monta uma escala parcial: ela avisa e pede para
+                atualizar mais tarde.
+              </P>
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> Stays e a gaveta da Gestão.</>,
+                  <><strong>O que o sistema faz com eles:</strong> Classifica cada reserva pelo dia escolhido e soma os números.</>,
+                  <><strong>Para onde vão:</strong> Apenas a tela.</>,
+                ]}
+              />
+
+              <SubHeading>Como funcionam os Clientes e a ficha do hóspede?</SubHeading>
+              <P><strong>Cadastro de clientes</strong></P>
+              <P>
+                Reúne os titulares e acompanhantes das reservas e as pessoas ou empresas que receberam
+                notas fiscais. Cada cliente tem uma página com as estadias (mais recente primeiro), as
+                fichas que enviou e as notas emitidas com o CPF/CNPJ dele, com o total.
+              </P>
+              <List
+                items={[
+                  <>
+                    <strong>Importar clientes</strong>: lê as reservas da Stays dos últimos 3 anos (ou só
+                    dos últimos 2 meses, para atualizar) e as próximas chegadas, mais quem já recebeu nota.
+                    Ninguém é duplicado. Se parar no meio, dá para continuar de onde parou.
+                  </>,
+                  <>Depois da importação, os clientes entram sozinhos ao abrir uma reserva e ao emitir uma nota.</>,
+                  <>
+                    O administrador pode corrigir o cadastro (só o nome é obrigatório). Uma correção feita à
+                    mão <strong>nunca</strong> é trocada pela Stays e vale para as próximas notas.
+                  </>,
+                ]}
+              />
+              <P><strong>Ficha do hóspede (link)</strong></P>
+              <P>
+                Na ficha da reserva, o botão <strong>Gerar link</strong> cria um endereço curto (no domínio
+                ficha.vilacorada.com.br) para enviar ao hóspede. Por ele, o hóspede preenche os próprios
+                dados, pode anexar um documento e diz em nome de quem quer as notas fiscais (ele mesmo,
+                outra pessoa ou uma empresa). O que ele envia aparece na ficha da reserva e na página do
+                cliente; a equipe confere, corrige o cadastro se precisar e marca como conferida. Gerar um
+                novo link invalida o anterior.
+              </P>
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> Stays (hóspedes das reservas), notas já emitidas e o próprio hóspede, pelo link.</>,
+                  <><strong>O que o sistema faz com eles:</strong> Junta tudo num cadastro único por documento. A ficha e o documento anexado ficam
+                    guardados de forma cifrada e presos à reserva (uma ficha copiada para outra reserva não
+                    abre).</>,
+                  <><strong>Para onde vão:</strong> O cadastro é usado para preencher quem recebe a nota fiscal. O CPF{" "}
+                    <strong>nunca</strong> é enviado a nenhum serviço de fora; o CNPJ, por ser dado público
+                    de empresa, é consultado na base da Receita Federal (ver pergunta 22, assunto sobre os sistemas externos).</>,
+                ]}
+              />
+
+              <SubHeading>Como o consumo de bar e frigobar chega à Gestão (tela Consumo)?</SubHeading>
+              <P>
+                A tela Consumo é a ponte entre as contas que as camareiras controlam no aplicativo e as
+                reservas da Gestão. Ela lista cada conta de frigobar e bar da piscina, com total, taxa de
+                serviço, itens, situação e a reserva associada.
+              </P>
+              <P><strong>O caminho de uma conta</strong></P>
+              <List
+                items={[
+                  <>
+                    <strong>Leitura</strong>: a Gestão lê as contas direto do banco do aplicativo (a cada 60
+                    segundos com a tela aberta e todo dia às 03:15). Só lê; nunca grava nas contas.
+                  </>,
+                  <>
+                    <strong>Associação automática</strong>: quando a conta traz o código da reserva da Stays
+                    e a suíte confere, ela é ligada sozinha à reserva. Sem essa certeza (código ausente,
+                    suíte diferente), a conta fica em &quot;Pendentes de associação&quot; para alguém escolher a
+                    reserva — o sistema não adivinha pelo número da suíte.
+                  </>,
+                  <>
+                    <strong>Cobrança</strong>: enquanto a conta está aberta, nada é cobrado (ela ainda pode
+                    mudar). Quando a camareira fecha a conta, nasce uma cobrança de consumo na reserva.
+                  </>,
+                  <>
+                    <strong>Recebimento</strong>: quando a camareira marca a conta como paga, a Gestão
+                    registra a entrada de dinheiro na reserva, com a data e a forma de pagamento informadas
+                    (Pix, cartão, dinheiro…). Isso não concilia com o banco: a conferência é feita depois,
+                    na Conciliação bancária.
+                  </>,
+                  <>
+                    <strong>Mudança depois da conferência</strong>: se a conta mudar no aplicativo depois de
+                    já ter virado cobrança, a tela avisa para comparar os itens antes de atualizar.
+                  </>,
+                ]}
+              />
+              <P><strong>Abas e alertas</strong></P>
+              <P>
+                As contas ficam separadas em Abertas, Pendentes de associação, Finalizadas (associadas, ou
+                fechadas sem valor) e Excluídos (retiradas só da Gestão; o aplicativo de origem continua
+                intacto e dá para restaurar). No topo, o alerta <strong>Contas abertas depois do
+                check-out</strong> lista contas sem pagamento de hóspedes que já saíram, com atalho para a
+                reserva.
+              </P>
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> Contas de consumo do aplicativo das camareiras (frigobar, comandas do bar e pagamento).</>,
+                  <><strong>O que o sistema faz com eles:</strong> Monta a conta com as mesmas regras de cálculo do aplicativo (inclusive a taxa de serviço
+                    de 10% do bar), associa à reserva e cria a cobrança e o recebimento.</>,
+                  <><strong>Para onde vão:</strong> Cobrança e entrada de dinheiro na reserva (pergunta 21) e nota fiscal de consumo
+                    (pergunta 22).</>,
+                ]}
+              />
+
+              <SubHeading>O que são os Lotes e como funcionam os repasses das OTAs?</SubHeading>
+              <P>
+                Quando o hóspede reserva por uma OTA, normalmente paga à OTA, e a OTA depois deposita para a
+                pousada o valor da hospedagem <strong>menos a comissão</strong>, juntando várias reservas
+                num só depósito. O <strong>lote</strong> representa esse depósito: reúne as hospedagens de
+                uma mesma OTA (até 50 por lote), mostra a hospedagem bruta, a comissão, o líquido a receber
+                e a data de vencimento.
+              </P>
+              <List
+                items={[
+                  <>
+                    <strong>Só a hospedagem</strong> entra no lote. Extras e consumo são recebidos
+                    diretamente pela pousada e ficam fora.
+                  </>,
+                  <>
+                    <strong>Agrupamento automático</strong>: todo dia às 03:30 (e ao abrir a tela) o
+                    sistema coloca as reservas elegíveis de cada OTA num lote aberto. Uma reserva retirada
+                    de um lote à mão nunca volta sozinha. Reserva cancelada na Stays sem nenhum pagamento sai
+                    do lote aberto; cancelada com pagamento (multa, tarifa não reembolsável) continua, porque
+                    a OTA repassa.
+                  </>,
+                  <>
+                    <strong>Comissão</strong>: a sugestão vem da Stays e pode ser editada reserva a reserva.
+                    Na <strong>Expedia</strong> é diferente: a Stays já traz o valor líquido que cai na conta;
+                    informa-se só a comissão e o sistema calcula a hospedagem e o ISS (hospedagem − comissão
+                    + ISS = líquido).
+                  </>,
+                  <>
+                    <strong>Registrar recebimento</strong>: quando o depósito chega, informa-se a data e a
+                    conta; o sistema cria <strong>uma única</strong> entrada de dinheiro no valor do lote e a
+                    distribui pelas reservas. &quot;Desfazer baixa&quot; volta o lote para aberto, preservando o
+                    histórico.
+                  </>,
+                  <>
+                    <strong>Baixa automática pela Stays</strong>: a mesma tarefa das 03:30 lê os pagamentos
+                    registrados na Stays e pode dar baixa nos lotes pagos e lançar as entradas diretas na
+                    Conta Principal. Isso só grava de verdade se a trava do servidor estiver ligada; senão,
+                    apenas simula e mostra o que faria. O botão &quot;Conferir pagamentos da Stays&quot; faz a
+                    mesma conferência sob demanda.
+                  </>,
+                ]}
+              />
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> Reservas, comissões e pagamentos registrados na Stays; contas financeiras da Gestão.</>,
+                  <><strong>O que o sistema faz com eles:</strong> Agrupa as hospedagens por OTA, calcula o líquido e, na baixa, cria a entrada de dinheiro.</>,
+                  <><strong>Para onde vão:</strong> Entrada financeira (Financeiro &gt; Transações), que depois é conferida com o extrato do
+                    banco na Conciliação bancária. A nota de hospedagem continua pelo valor bruto (ver pergunta 22, assunto sobre o valor da nota de hospedagem).</>,
+                ]}
+              />
+            </div>
+          </AccordionPanel>
+        </AccordionItem>
+        <AccordionItem value="gestao-financeiro">
+          <AccordionTrigger>
+            <span className="text-left">21. Como funciona a área Financeiro do menu Gestão?</span>
+          </AccordionTrigger>
+          <AccordionPanel>
+            <div className="space-y-3">
+              <P>
+                A área <strong>Financeiro</strong> do menu Gestão tem as telas Contas, Transações, Conciliação bancária e Relatório financeiro. Ela trata do dinheiro das <strong>estadias</strong> (hospedagem, extras e consumo). As compras e despesas da pousada continuam no Módulo gerencial, que é outro controle (ver o assunto &quot;Qual a diferença entre o Financeiro da Gestão e o Módulo gerencial?&quot;, abaixo).
+              </P>
+
+              <SubHeading>Qual é a ideia central do Financeiro da Gestão?</SubHeading>
+              <P>
+                Separar quatro coisas que parecem iguais, mas não são, e só considerar uma reserva quitada
+                quando o dinheiro de fato entrou:
+              </P>
+              <List
+                items={[
+                  <>
+                    <strong>O que foi cobrado</strong>: a composição da reserva (hospedagem + extras +
+                    consumo), vinda da Stays e das correções feitas na ficha.
+                  </>,
+                  <>
+                    <strong>O que foi informado</strong>: os pagamentos que a Stays registra. São só
+                    informação — por exemplo, o hóspede pagou à Booking, mas a Booking ainda não repassou
+                    nada à pousada. Nunca quitam a reserva sozinhos.
+                  </>,
+                  <>
+                    <strong>O que entrou</strong>: as <strong>entradas financeiras</strong> registradas na
+                    Gestão, cada uma distribuída para as cobranças de uma ou mais reservas. São elas que
+                    quitam a reserva.
+                  </>,
+                  <>
+                    <strong>O que o banco confirma</strong>: o extrato do banco importado. A conciliação liga
+                    cada entrada do sistema a um movimento do extrato, para ter certeza de que o dinheiro
+                    caiu na conta e de que nada foi contado duas vezes.
+                  </>,
+                ]}
+              />
+              <P>
+                Nada é apagado: cancelar uma entrada, desfazer uma baixa ou desfazer uma conciliação deixa
+                tudo registrado no histórico, com data e autor.
+              </P>
+
+              <SubHeading>Para que serve a tela Contas?</SubHeading>
+              <P>
+                Cadastra <strong>onde o dinheiro entra</strong>. Toda entrada financeira precisa de uma
+                conta. Há quatro tipos:
+              </P>
+              <List
+                items={[
+                  <>
+                    <strong>Conta bancária</strong>: com banco, agência, número, titular e chave Pix
+                    (opcional). Há um atalho para preencher o Banco do Brasil (banco 001). É a conta que
+                    passa pela conciliação com o extrato.
+                  </>,
+                  <>
+                    <strong>Caixa (dinheiro)</strong>: recebimentos em dinheiro vivo. Já entram como
+                    conferidos, porque não passam pelo banco.
+                  </>,
+                  <>
+                    <strong>Cartão</strong>: recebimentos no cartão, pelo valor cheio, ainda sem as taxas.
+                    Ficam pendentes até haver os dados da maquininha (ainda não existe essa integração).
+                  </>,
+                  <>
+                    <strong>Outros (fora do banco)</strong>: dinheiro que não caiu na conta da pousada, como
+                    os recebimentos na Conta da Érika. Já entram como conferidos e não somam no saldo do
+                    banco.
+                  </>,
+                ]}
+              />
+              <P>
+                Ao cadastrar, informa-se o <strong>saldo inicial</strong> e a data desse saldo (os
+                valores reais da conta). A partir daí, o sistema calcula o saldo somando as entradas
+                registradas. A tela mostra o saldo interno e as últimas movimentações de cada conta.
+              </P>
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> Digitação do administrador.</>,
+                  <><strong>O que o sistema faz com eles:</strong> Guarda a conta e calcula o saldo pelas entradas registradas depois da data do saldo inicial.</>,
+                  <><strong>Para onde vão:</strong> As contas aparecem como opção ao registrar entradas, ao dar baixa em lotes e na Conciliação.</>,
+                ]}
+              />
+
+              <SubHeading>Como uma entrada de dinheiro nasce no sistema?</SubHeading>
+              <P>Há quatro caminhos, todos levando ao mesmo tipo de registro (a entrada financeira):</P>
+              <List
+                items={[
+                  <>
+                    <strong>Na ficha da reserva</strong>, botão de nova entrada: para extras e consumo
+                    recebidos diretamente (Pix, dinheiro, cartão…). Informa-se valor, data, forma e conta.
+                    A hospedagem de reserva de OTA não entra por aqui: ela é recebida pelo lote.
+                  </>,
+                  <>
+                    <strong>Na baixa de um lote de OTA</strong> (Hospedagem &gt; Lotes): uma única entrada
+                    no valor do depósito, distribuída entre as reservas do lote.
+                  </>,
+                  <>
+                    <strong>Pela leitura diária dos pagamentos da Stays</strong> (03:30): dá baixa nos lotes
+                    pagos e lança os pagamentos diretos na Conta Principal. Só grava se a trava do servidor
+                    estiver ligada; senão apenas simula. Um mesmo pagamento nunca é lançado duas vezes.
+                  </>,
+                  <>
+                    <strong>Pelo pagamento da conta de consumo</strong>: quando a camareira marca a conta de
+                    bar/frigobar como paga no aplicativo, a Gestão lança a entrada na reserva com a data e a
+                    forma informadas (ver pergunta 20, assunto Consumo).
+                  </>,
+                ]}
+              />
+              <P><strong>Situação de conferência de cada entrada</strong></P>
+              <List
+                items={[
+                  <>Em dinheiro ou na Conta da Érika: já resolvida (não passa pelo banco da pousada).</>,
+                  <>No cartão: pendente até haver os dados da maquininha.</>,
+                  <>Pix, transferência ou depósito na conta bancária: pendente até ser ligada ao extrato na Conciliação.</>,
+                ]}
+              />
+              <P>
+                Uma conferência manual (&quot;conferida à mão&quot;) pode ser marcada, mas não liga a entrada ao
+                extrato; para isso use a Conciliação.
+              </P>
+
+              <SubHeading>O que se faz na tela Transações?</SubHeading>
+              <P>
+                É a lista de tudo o que foi lançado no sistema como entrada de dinheiro, conciliado ou não,
+                com filtros por período, forma de recebimento e situação. Abrindo uma entrada, dá para:
+              </P>
+              <List
+                items={[
+                  <>
+                    <strong>Distribuir</strong> o valor entre as cobranças de uma ou mais reservas (buscando
+                    por hóspede ou código). A distribuição respeita o valor recebido e o saldo de cada
+                    cobrança. Hospedagem de OTA é distribuída pelo lote; extras e consumo, diretamente.
+                  </>,
+                  <>
+                    <strong>Editar</strong> ou <strong>cancelar</strong> a entrada. Cancelada, ela continua
+                    guardada no histórico, sem destinos.
+                  </>,
+                  <>Ir direto para a Conciliação daquela entrada.</>,
+                ]}
+              />
+              <P>
+                As <strong>saídas</strong> (pagamentos feitos pela pousada) ainda não são lançadas no
+                sistema da Gestão: por enquanto elas aparecem só pelo extrato do banco, classificadas na
+                Conciliação.
+              </P>
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> Os quatro caminhos descritos no assunto anterior.</>,
+                  <><strong>O que o sistema faz com eles:</strong> Guarda cada entrada e sua distribuição pelas cobranças; atualiza o saldo da conta e a situação das reservas.</>,
+                  <><strong>Para onde vão:</strong> Ficha da reserva (recebido e falta receber), Contas, Conciliação, Relatório financeiro e a coluna &quot;Pagamento&quot; das notas emitidas.</>,
+                ]}
+              />
+
+              <SubHeading>Como funciona a Conciliação bancária?</SubHeading>
+              <P>
+                Conciliar é ligar o que entrou no banco ao que está registrado no sistema, um par de cada
+                vez, para ter certeza de que todo dinheiro está explicado e nenhum foi contado duas vezes.
+              </P>
+              <P><strong>Importar o extrato</strong></P>
+              <P>
+                O extrato entra por <strong>arquivo</strong>: o administrador baixa no site do banco o
+                arquivo OFX ou a planilha Excel e envia na tela. Não existe ligação direta com o banco.
+                Antes de gravar, a tela mostra uma prévia e confere se o arquivo é da conta escolhida.
+                Movimentos que já estavam no extrato não são repetidos, mesmo importando o mesmo arquivo
+                duas vezes. O arquivo em si não fica guardado — só os movimentos lidos dele.
+              </P>
+              <P><strong>Ligar os pares</strong></P>
+              <List
+                items={[
+                  <>
+                    A tela tem duas colunas: <strong>No banco</strong> (extrato) e{" "}
+                    <strong>No sistema</strong> (entradas registradas). Ao marcar um movimento de um lado, o
+                    do outro lado com o mesmo valor é sugerido sozinho; confira e toque em{" "}
+                    <strong>Conciliar</strong>.
+                  </>,
+                  <>
+                    Dá para ligar vários de um lado a um do outro (ex.: um depósito da OTA com várias
+                    entradas). Se a soma diferir um pouco (até R$ 100,00), é possível conciliar aceitando a
+                    diferença, com confirmação.
+                  </>,
+                  <>
+                    <strong>Classificar</strong>: entradas do banco que não são de hóspede (rendimento,
+                    devolução, transferência entre contas) recebem uma categoria e saem da lista. As saídas
+                    do banco também são classificadas por categoria.
+                  </>,
+                  <>
+                    <strong>Descontar devolução</strong>: se parte de um recebimento foi devolvida ao
+                    hóspede, marca-se a saída correspondente, e o valor é abatido da entrada.
+                  </>,
+                  <>
+                    <strong>Desfazer</strong> uma conciliação só desfaz a ligação; nenhum lançamento é
+                    apagado.
+                  </>,
+                ]}
+              />
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> Arquivo do extrato enviado pelo administrador e as entradas registradas no sistema.</>,
+                  <><strong>O que o sistema faz com eles:</strong> Lê os movimentos, evita repetições, sugere pares pelo valor e grava as ligações e classificações.</>,
+                  <><strong>Para onde vão:</strong> Selo &quot;extrato&quot; das reservas, situação das entradas em Transações, coluna
+                    &quot;Pagamento&quot; das notas emitidas e Relatório financeiro (saídas por categoria).</>,
+                ]}
+              />
+
+              <SubHeading>O que mostra o Relatório financeiro?</SubHeading>
+              <P>
+                Para o período escolhido, mostra as <strong>entradas</strong>, as <strong>saídas</strong>{" "}
+                e o <strong>resultado</strong> (entradas menos saídas). As entradas vêm do sistema (pela
+                forma como o hóspede pagou) e do banco (pela categoria dada na conciliação); as saídas vêm
+                do extrato do banco, pela categoria dada na conciliação. Entradas do banco ainda sem
+                categoria aparecem destacadas.
+              </P>
+              <P>
+                É um retrato do <strong>caixa</strong> das estadias (o que entrou e saiu de fato), e não o
+                lucro da pousada: compras, salários e demais despesas lançadas no Módulo gerencial não
+                entram aqui.
+              </P>
+
+              <SubHeading>Qual a diferença entre o Financeiro da Gestão e o Módulo gerencial?</SubHeading>
+              <P>São dois controles independentes, que não trocam dados entre si:</P>
+              <List
+                items={[
+                  <>
+                    <strong>Financeiro da Gestão</strong>: o dinheiro que <strong>entra</strong> pelas
+                    estadias — reserva a reserva, com repasses de OTA e conferência com o extrato do banco.
+                  </>,
+                  <>
+                    <strong>Módulo gerencial</strong>: as <strong>despesas</strong> (compras, contas
+                    recorrentes a pagar, ativo permanente) e o <strong>Resultado mensal</strong>, que calcula
+                    a receita de hospedagem direto da Stays (indicadores) e a de bar/frigobar direto das
+                    contas de consumo.
+                  </>,
+                ]}
+              />
+              <P>
+                Por isso, registrar um recebimento na Gestão não muda o Resultado mensal, e lançar uma
+                despesa no Módulo gerencial não aparece no Relatório financeiro da Gestão.
+              </P>
+              <P><strong>Comissão da OTA</strong></P>
+              <P>
+                No Financeiro da Gestão, a comissão serve para calcular quanto a OTA vai depositar (o
+                líquido do lote). Ela não reduz o valor da nota fiscal de hospedagem, que é emitida pelo
+                valor bruto da reserva (ver pergunta 22, assunto sobre o valor da nota de hospedagem).
+              </P>
+
+              <SubHeading>Com quais sistemas de fora o Financeiro conversa?</SubHeading>
+              <List
+                items={[
+                  <>
+                    <strong>Stays</strong>: lê os pagamentos registrados em cada reserva e as formas de
+                    pagamento cadastradas (para saber se foi Pix, banco, cartão ou dinheiro), além das
+                    comissões sugeridas. Só leitura; nada é escrito na Stays.
+                  </>,
+                  <>
+                    <strong>Banco</strong>: não há ligação direta. O extrato entra por arquivo (OFX ou Excel)
+                    enviado pelo administrador. Nenhum pagamento é feito pelo sistema.
+                  </>,
+                  <>
+                    <strong>Maquininha de cartão</strong>: ainda não integrada. Por isso as entradas no
+                    cartão ficam pendentes, pelo valor cheio, sem as taxas.
+                  </>,
+                  <>
+                    <strong>Aplicativo das camareiras</strong> (dentro do próprio sistema): fonte das contas
+                    de consumo pagas, lidas direto do banco de dados.
+                  </>,
+                ]}
+              />
+            </div>
+          </AccordionPanel>
+        </AccordionItem>
+        <AccordionItem value="gestao-fiscal">
+          <AccordionTrigger>
+            <span className="text-left">22. Como funciona a área Fiscal do menu Gestão (notas fiscais)?</span>
+          </AccordionTrigger>
+          <AccordionPanel>
+            <div className="space-y-3">
+              <P>
+                A área <strong>Fiscal</strong> do menu Gestão tem as telas Visão geral, Emitir notas, Notas emitidas, Notas recebidas, Produtos, Contabilidade e Situação. Abaixo, cada assunto explica a tela e, em detalhe, como o sistema conversa com os sistemas do governo para emitir, consultar, cancelar e receber notas. Os nomes técnicos estão explicados no glossário, no último assunto.
+              </P>
+
+              <SubHeading>Quais notas a pousada emite e quando cada uma pode sair?</SubHeading>
+              <P>Cada estadia pode gerar dois tipos de nota, emitidos em lugares diferentes do governo:</P>
+              <List
+                items={[
+                  <>
+                    <strong>Nota de hospedagem (NFS-e, nota de serviço)</strong>: diárias + extras lançados
+                    na reserva. Só pode ser emitida <strong>depois do check-out</strong> (sem horário de
+                    saída informado, fica liberada no dia seguinte). É enviada ao{" "}
+                    <strong>portal nacional da nota de serviço</strong>, do governo federal.
+                  </>,
+                  <>
+                    <strong>Nota de consumo (NFC-e, nota ao consumidor)</strong>: o bar e o frigobar. Sai{" "}
+                    <strong>uma nota por conta de consumo</strong>, e só depois que a conta foi paga. É
+                    enviada à <strong>SEFAZ do Rio Grande do Norte</strong> (a Secretaria da Fazenda do
+                    estado), por meio do serviço que atende o RN (SVRS).
+                  </>,
+                ]}
+              />
+              <P>
+                O consumo <strong>nunca</strong> entra na nota de hospedagem nova: sai sempre na nota de
+                consumo. Notas de hospedagem antigas, emitidas antes dessa regra, podem ter levado o consumo
+                junto; nesses casos a tela mostra &quot;Incluído na hospedagem (nota antiga)&quot; e não pede
+                nota de consumo. Se essa nota antiga for cancelada, o consumo volta a ficar pendente.
+              </P>
+              <P><strong>Nada sai sozinho</strong></P>
+              <P>
+                Nenhuma nota é emitida automaticamente. Cada botão mostra o valor e quem recebe a nota, e só
+                envia depois da confirmação de um administrador. Se o valor mudar entre a prévia e o envio
+                (por exemplo, alguém corrigiu a reserva), nada é enviado e a tela pede para confirmar o valor
+                novo.
+              </P>
+              <P><strong>Ambiente de teste</strong></P>
+              <P>
+                A nota de consumo pode estar ligada no <strong>ambiente de teste</strong> do governo
+                (homologação). Nota de teste não tem valor fiscal: aparece marcada como &quot;Teste&quot;, fica
+                numa aba própria e não conta em nenhum total nem como nota emitida. Qual ambiente está ligado
+                aparece em Fiscal &gt; Situação.
+              </P>
+
+              <SubHeading>Qual valor vai na nota de hospedagem? A comissão da OTA é descontada?</SubHeading>
+              <P>
+                A nota de hospedagem sai pelo <strong>valor bruto</strong>: o total da reserva na Stays
+                (diárias + extras), menos só o consumo de bar e frigobar, que tem nota própria. A comissão
+                da OTA <strong>não</strong> é descontada do valor da nota — ela é usada apenas para calcular
+                quanto a OTA vai depositar (o lote) e é uma despesa da pousada.
+              </P>
+              <P>
+                Exemplo: reserva da Booking de R$ 1.000 com 15% de comissão → nota de R$ 1.000; a pousada
+                espera receber R$ 850 da Booking; os R$ 150 são despesa de comissão.
+              </P>
+              <P>
+                Exceção: se o administrador corrigir à mão os valores da reserva na ficha da Gestão, a nota
+                sai pelo valor corrigido. Reserva cancelada não tem nota de hospedagem. Reserva cujo valor é
+                exatamente R$ 0,00 pode ser marcada como <strong>Cortesia 100% (sem nota)</strong>, com
+                observação de quem marcou; cortesia parcial continua com nota, pelo valor reduzido.
+              </P>
+
+              <SubHeading>Para que servem a Visão geral e a tela Emitir notas?</SubHeading>
+              <P>
+                A <strong>Visão geral</strong> resume o que pede atenção: hóspedes que já saíram e ainda
+                estão sem nota, reservas com nota só de teste, notas recusadas ou sem resposta, o total do
+                mês (hospedagem e consumo somados), avisos do certificado digital e de configuração, e a
+                última busca de notas recebidas.
+              </P>
+              <P>
+                <strong>Emitir notas</strong> lista as reservas já encerradas e o que falta em cada uma, com
+                o valor previsto de cada nota e um botão para emitir (hospedagem ou, escolhendo a conta, a de
+                consumo). Os filtros separam &quot;pendentes&quot;, &quot;não aceitas ou sem resposta&quot;, &quot;só
+                teste&quot; e &quot;todas as reservas encerradas&quot;. Importante: &quot;pendente&quot; considera só as
+                notas feitas por este sistema — se alguma foi emitida por fora (direto no portal), confira
+                antes de emitir outra (ver o assunto Notas emitidas, mais abaixo).
+              </P>
+              <P>
+                As notas também podem ser emitidas pela ficha de cada reserva (Hospedagem &gt; Reservas),
+                no painel &quot;Notas fiscais da reserva&quot;, que funciona da mesma forma.
+              </P>
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> Reservas da Stays, cobranças e contas de consumo da Gestão, notas já emitidas.</>,
+                  <><strong>O que o sistema faz com eles:</strong> Calcula o valor de cada nota e a situação de cada reserva.</>,
+                  <><strong>Para onde vão:</strong> Apenas a tela; a emissão em si é explicada nas perguntas 4 e 5.</>,
+                ]}
+              />
+
+              <SubHeading>Passo a passo: como a nota de hospedagem é emitida, consultada e cancelada no portal nacional?</SubHeading>
+              <P><strong>Emissão</strong></P>
+              <List
+                items={[
+                  <>
+                    <strong>Prévia</strong>: o sistema recalcula o valor (diárias + extras) e mostra quem
+                    recebe a nota. Nome e CPF ou CNPJ são obrigatórios; telefone e e-mail, opcionais. Ao
+                    digitar um CNPJ, os dados da empresa são puxados da base pública da Receita (pergunta
+                    11). A competência é a data do check-out, salvo escolha diferente na confirmação.
+                  </>,
+                  <>
+                    <strong>Montagem</strong>: o servidor monta a declaração do serviço no formato oficial do
+                    governo (um arquivo XML, a chamada DPS), com a descrição &quot;serviços de hospedagem&quot;,
+                    o hóspede, as datas e o valor.
+                  </>,
+                  <>
+                    <strong>Assinatura</strong>: o arquivo é assinado com o <strong>certificado digital
+                    A1</strong> da pousada (o e-CNPJ, a &quot;assinatura eletrônica&quot; da empresa), que fica
+                    guardado só no servidor.
+                  </>,
+                  <>
+                    <strong>Envio</strong>: o arquivo assinado vai para o servidor de produção do portal
+                    nacional da nota de serviço (Sefin Nacional), por uma conexão protegida em que o próprio
+                    certificado identifica a pousada. O endereço é fixo; nada vindo de fora escolhe para onde
+                    enviar.
+                  </>,
+                  <>
+                    <strong>Resposta</strong>: se autorizada, a nota recebe número e chave de acesso, e o
+                    arquivo oficial autorizado é guardado de forma cifrada. Se recusada, a tela mostra o
+                    motivo e permite corrigir e emitir de novo. Se a resposta não chegar (queda de conexão),
+                    a nota fica &quot;aguardando resposta&quot; e <strong>não é reenviada</strong>: o botão
+                    &quot;Consultar resultado&quot; pergunta ao portal o que aconteceu, evitando nota em dobro.
+                  </>,
+                ]}
+              />
+              <P><strong>PDF e arquivo oficial</strong></P>
+              <P>
+                O PDF (DANFSe) é gerado na hora a partir do arquivo autorizado, no modelo nacional, com uma
+                faixa com a logomarca da pousada acima do quadro oficial. Gerar o PDF não altera nem emite
+                nada. O arquivo oficial (XML) pode ser baixado pelo administrador.
+              </P>
+              <P><strong>Cancelamento</strong></P>
+              <P>
+                Escolhe-se o motivo (erro na emissão, serviço não prestado ou outros) e escreve-se uma
+                explicação. O sistema envia ao portal um pedido de cancelamento assinado com o certificado.
+                O cancelamento é <strong>definitivo</strong>. A nota cancelada continua guardada para
+                consulta (com o arquivo do cancelamento), e a reserva pode receber uma nota nova. Se o
+                pedido ficar sem resposta, a tela orienta a consultar a situação antes de tentar de novo.
+              </P>
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> Reserva (Stays + correções da Gestão), cadastro de clientes e certificado digital.</>,
+                  <><strong>O que o sistema faz com eles:</strong> Monta, assina e envia ao portal nacional; guarda a resposta e o arquivo autorizado.</>,
+                  <><strong>Para onde vão:</strong> Portal nacional da NFS-e (a nota passa a existir oficialmente), lista de Notas emitidas,
+                    cadastro do cliente, Relatório para a contabilidade.</>,
+                ]}
+              />
+
+              <SubHeading>Passo a passo: como a nota de consumo é emitida, consultada e cancelada na SEFAZ?</SubHeading>
+              <P><strong>Condições para emitir</strong></P>
+              <List
+                items={[
+                  <>A conta de consumo precisa estar <strong>paga</strong> e <strong>associada a uma reserva</strong> (ver pergunta 20, assunto Consumo).</>,
+                  <>
+                    Todo produto da conta precisa estar <strong>ligado a uma linha da planilha da
+                    contabilidade</strong> em Fiscal &gt; Produtos (ver o assunto Produtos, mais abaixo). Um produto sem ligação
+                    bloqueia a nota inteira.
+                  </>,
+                  <>Consumo lançado à mão sem produtos do cardápio também bloqueia, até ser corrigido na reserva.</>,
+                ]}
+              />
+              <P><strong>Emissão</strong></P>
+              <List
+                items={[
+                  <>
+                    <strong>Prévia</strong>: itens, valores e a taxa de serviço. A taxa de 10% do bar segue
+                    a regra definida pela contabilidade no servidor (fora da nota ou dentro dela). CPF ou CNPJ
+                    na nota é opcional.
+                  </>,
+                  <>
+                    <strong>Releitura na hora</strong>: no momento de enviar, o sistema relê a conta direto
+                    do aplicativo das camareiras e confere se ela não mudou desde a prévia.
+                  </>,
+                  <>
+                    <strong>Número</strong>: o sistema reserva o próximo número da série antes de enviar, e
+                    um pedido repetido devolve a mesma nota (nunca duas para a mesma conta).
+                  </>,
+                  <>
+                    <strong>Assinatura e QR code</strong>: o arquivo (XML) é assinado com o mesmo certificado
+                    digital A1 da pousada. O QR code impresso na nota usa um código de segurança fornecido pela
+                    SEFAZ (CSC), guardado só no servidor.
+                  </>,
+                  <>
+                    <strong>Envio</strong>: o arquivo vai para o autorizador do RN (SVRS), por conexão
+                    protegida com o certificado. Se autorizada, a nota recebe protocolo da SEFAZ, data e hora.
+                    Se recusada, guarda o código e o motivo. Sem resposta, fica &quot;aguardando&quot; e nunca é
+                    reenviada: o botão de consulta pergunta à SEFAZ se a nota foi aceita.
+                  </>,
+                ]}
+              />
+              <P><strong>Numeração parada</strong></P>
+              <P>
+                Se a SEFAZ recusar o mesmo número três vezes, a série para e nenhuma nota de consumo sai até
+                o administrador decidir em Fiscal &gt; Situação: <strong>tentar de novo</strong> o mesmo
+                número (quando o motivo da recusa já foi corrigido) ou <strong>pular o número</strong>, que
+                fica sem nota para sempre — nesse caso a contabilidade precisa regularizar esse número na
+                SEFAZ. Pular não pode ser desfeito.
+              </P>
+              <P><strong>PDF, arquivo e cancelamento</strong></P>
+              <P>
+                O PDF (DANFE da NFC-e) e o arquivo oficial (XML) ficam disponíveis na reserva e em Notas
+                emitidas. O cancelamento pede um motivo, é enviado à SEFAZ e não pode ser desfeito; depois
+                dele, a conta volta a ficar sem nota e pode receber uma nova.
+              </P>
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> Conta de consumo paga (aplicativo das camareiras), vínculos de produtos, certificado e CSC.</>,
+                  <><strong>O que o sistema faz com eles:</strong> Confere a conta, reserva o número, monta, assina e envia à SEFAZ; guarda a resposta.</>,
+                  <><strong>Para onde vão:</strong> SEFAZ-RN (a nota passa a existir oficialmente), Notas emitidas, reserva, Relatório para a contabilidade.</>,
+                ]}
+              />
+
+              <SubHeading>O que mostra a tela Notas emitidas e a conferência com o portal nacional?</SubHeading>
+              <P>
+                É a lista única das notas de hospedagem e de consumo emitidas por este sistema, com filtros
+                por período (últimos 90 dias ou todo o período), tipo e situação. Cada linha mostra número,
+                valor, quem recebeu, a reserva, os botões de PDF/XML/cancelar e a coluna{" "}
+                <strong>Pagamento</strong>, que diz se o dinheiro daquela nota já está conciliado (na de
+                hospedagem, diárias e extras — na OTA, o líquido do lote; na de consumo, só aquela conta).
+                Notas de teste ficam numa aba separada.
+              </P>
+              <P><strong>Conferência com o portal nacional</strong></P>
+              <P>
+                O sistema também busca no portal nacional (no serviço de distribuição chamado ADN) todas as
+                notas de serviço em nome da pousada, <strong>inclusive as emitidas fora deste
+                sistema</strong> — por exemplo, direto no site do governo. Essa conferência mostra as notas
+                vistas no portal e os avisos recebidos (cancelamentos e alterações). Uma nota de hospedagem
+                emitida fora pode ser ligada à reserva correspondente: o sistema sugere as ligações seguras
+                (mesmo hóspede e estadia) e deixa as duvidosas para uma pessoa confirmar. Ligada, a reserva
+                deixa de aparecer como &quot;sem nota&quot;.
+              </P>
+
+              <SubHeading>Como funcionam as Notas recebidas (compras, fretes e serviços)?</SubHeading>
+              <P>
+                São as notas que <strong>outras empresas emitiram para a pousada</strong>. Elas chegam
+                sozinhas, sem ninguém digitar, por buscas automáticas nos sistemas do governo, todo dia às
+                03:00 (e, se o agendador do banco estiver ligado, de hora em hora). O botão &quot;Atualizar
+                agora&quot; em Situação faz a busca na hora (pode levar até um minuto).
+              </P>
+              <List
+                items={[
+                  <>
+                    <strong>Compras (NF-e) e fretes (CT-e)</strong>: buscados no serviço nacional de
+                    distribuição de documentos da SEFAZ, que entrega, em ordem, tudo o que foi emitido para o
+                    CNPJ da pousada. Muitas vezes a SEFAZ libera primeiro só um <strong>resumo</strong>
+                    (fornecedor, valor e data). Para liberar a nota completa, o sistema pode registrar
+                    automaticamente a <strong>Ciência da Operação</strong> — um aviso à SEFAZ de que a pousada
+                    tomou conhecimento da nota, que <strong>não</strong> confirma nem recusa a compra (isso
+                    só acontece se essa opção estiver ligada no servidor, e até 10 dias depois da emissão).
+                    Confirmar, desconhecer ou dizer que a operação não aconteceu são atos fiscais que o
+                    sistema nunca faz sozinho.
+                  </>,
+                  <>
+                    <strong>Serviços (NFS-e) tomados pela pousada</strong>: buscados no portal nacional da
+                    nota de serviço (ADN), junto com a conferência das notas emitidas.
+                  </>,
+                  <>
+                    <strong>Cupons de compra (NFC-e)</strong>: a SEFAZ não envia cupons para quem comprou.
+                    Aparecem aqui os cupons lançados em <strong>Compras</strong> (Módulo gerencial) com o link
+                    do QR code ou os 44 números do cupom no número da nota ou nas observações. O sistema não
+                    confere esses cupons na SEFAZ.
+                  </>,
+                  <>
+                    <strong>Arquivo histórico</strong>: documentos de exportações mensais do serviço SIEG,
+                    feitas antes de o sistema buscar as notas direto na SEFAZ. Não recebe documentos novos;
+                    serve para consultar o passado.
+                  </>,
+                ]}
+              />
+              <P><strong>Cuidados com a SEFAZ</strong></P>
+              <P>
+                A SEFAZ limita as consultas (cerca de 20 consultas individuais por hora) e manda esperar
+                quando não há nada novo. O sistema respeita isso: faz uma busca por vez, nunca volta atrás na
+                fila, pausa 65 minutos quando a SEFAZ pede e continua de onde parou na próxima vez. Se outro
+                sistema consultar o mesmo CNPJ, o trecho pulado é buscado depois, nota a nota.
+              </P>
+              <P>
+                <strong>Nota recebida não é despesa paga</strong>: esta tela só mostra o documento (com PDF e
+                XML). O lançamento da despesa continua sendo feito em Compras, no Módulo gerencial.
+              </P>
+              <List
+                items={[
+                  <><strong>De onde vêm os dados:</strong> SEFAZ (NF-e e CT-e), portal nacional da NFS-e (ADN), lançamentos de Compras e o arquivo SIEG.</>,
+                  <><strong>O que o sistema faz com eles:</strong> Busca, guarda o arquivo original de forma cifrada e separa por tipo e mês; notas canceladas pelo emitente ficam fora do valor do mês.</>,
+                  <><strong>Para onde vão:</strong> Tela Notas recebidas e o resumo da Visão geral. Nada é lançado automaticamente como despesa.</>,
+                ]}
+              />
+
+              <SubHeading>Por que cada produto precisa ser ligado à planilha da contabilidade?</SubHeading>
+              <P>
+                A nota de consumo precisa informar, para cada produto, os códigos de imposto corretos (a
+                classificação fiscal da mercadoria). Esses códigos vêm de uma planilha enviada pela
+                contabilidade. Na tela <strong>Produtos</strong>, cada produto do frigobar e do bar (do
+                cardápio das Listas operacionais) é ligado a uma linha dessa planilha.
+              </P>
+              <List
+                items={[
+                  <>A tela sugere a linha pelo nome, mas só vale o que uma pessoa confirmou.</>,
+                  <>&quot;Confirmar todos de nome igual&quot; confirma de uma vez os produtos com nome idêntico a uma linha já liberada.</>,
+                  <>Linha que ainda &quot;aguarda a contabilidade&quot; bloqueia a nota com aquele produto.</>,
+                  <>Se a planilha mudar depois da confirmação, a tela pede para escolher a linha de novo.</>,
+                  <>O preço da planilha é só referência: a nota usa o valor cobrado de verdade na conta do hóspede.</>,
+                ]}
+              />
+
+              <SubHeading>O que a tela Contabilidade entrega?</SubHeading>
+              <P>
+                Escolhendo o mês, baixa-se o relatório das notas emitidas — de hospedagem e de consumo,
+                separadamente — em <strong>planilha Excel</strong> ou num <strong>pacote ZIP</strong> com a
+                planilha e os arquivos oficiais (XML) de cada nota, para a contabilidade conferir e importar
+                no sistema dela. O mês de cada nota é decidido pela data de emissão que está dentro do
+                arquivo oficial. Se alguma leitura falhar, o arquivo não sai (em vez de sair incompleto
+                parecendo certo). Notas de consumo emitidas em ambiente de teste saem marcadas como teste.
+              </P>
+              <P><strong>Conferência do consumo</strong></P>
+              <P>
+                A mesma tela aponta três tipos de divergência: conta paga no aplicativo sem o recebimento
+                lançado na reserva, nota de consumo emitida sem o recebimento na reserva, e valor recebido na
+                reserva ainda sem nota de consumo.
+              </P>
+              <P>
+                O envio à contabilidade é feito pelo administrador (o sistema só gera os arquivos; não envia
+                e-mail).
+              </P>
+
+              <SubHeading>O que é conferido na tela Situação?</SubHeading>
+              <P>É o painel de saúde do que precisa estar em ordem para emitir e receber notas:</P>
+              <List
+                items={[
+                  <>
+                    <strong>Certificado digital</strong>: quantos dias faltam para vencer e se é mesmo da
+                    empresa cadastrada. Sem ele não se emite nem se busca nota. Renovar antes do vencimento é
+                    essencial.
+                  </>,
+                  <>CNPJ da empresa, dados do emitente da nota de consumo e as chaves de proteção usadas para guardar as notas cifradas.</>,
+                  <>Numeração da nota de consumo (série e último número) e a decisão sobre número parado (ver acima o passo a passo da nota de consumo).</>,
+                  <>O que está ligado ou desligado: nota de hospedagem, nota de consumo (teste ou produção), buscas de notas recebidas, ciência automática. Quem liga e desliga é quem cuida do sistema, no servidor; a tela só mostra.</>,
+                  <>
+                    <strong>Testar conexão</strong>: confere se os serviços do governo respondem, usando o
+                    certificado, sem emitir nem alterar nenhuma nota.
+                  </>,
+                  <>
+                    <strong>Atualizar agora</strong>: busca as notas recebidas e mostra o resultado de cada
+                    fonte (notas novas, nada novo, busca parcial ou não concluída).
+                  </>,
+                ]}
+              />
+              <P>A tela nunca mostra senha, chave ou o arquivo do certificado: só se cada item está presente e em ordem.</P>
+
+              <SubHeading>Resumo: com quais sistemas externos a área Fiscal conversa e como protege os dados?</SubHeading>
+              <List
+                items={[
+                  <>
+                    <strong>Portal nacional da NFS-e — emissão (Sefin Nacional)</strong>: emitir, consultar e
+                    cancelar a nota de hospedagem. Conexão protegida com o certificado digital; endereço fixo
+                    de produção.
+                  </>,
+                  <>
+                    <strong>Portal nacional da NFS-e — distribuição (ADN)</strong>: leitura das notas de
+                    serviço em nome da pousada (emitidas aqui ou fora) e das notas de serviço tomadas. Só
+                    leitura.
+                  </>,
+                  <>
+                    <strong>SEFAZ do Rio Grande do Norte (autorizador SVRS)</strong>: emitir, consultar e
+                    cancelar a nota de consumo; conferir se o serviço está no ar.
+                  </>,
+                  <>
+                    <strong>SEFAZ — distribuição nacional de documentos</strong>: receber NF-e de compras e
+                    CT-e de fretes e registrar a Ciência da Operação (quando ligada).
+                  </>,
+                  <>
+                    <strong>Base pública da Receita Federal</strong> (pelos serviços abertos BrasilAPI e, como
+                    reserva, Minha Receita): ao digitar um CNPJ, traz razão social, nome fantasia, situação
+                    (ativa, baixada…) e endereço. A resposta fica guardada por 24 horas. A emissão nunca
+                    depende dessa consulta: se ela falhar, preenche-se à mão.
+                  </>,
+                  <>
+                    <strong>Stays</strong>: fonte das reservas, valores e hóspedes usados nas notas (só
+                    leitura).
+                  </>,
+                  <>
+                    <strong>Aplicativo das camareiras e Compras</strong> (dentro do próprio sistema): contas de
+                    consumo pagas e cupons de compra lançados, lidos direto do banco de dados.
+                  </>,
+                ]}
+              />
+              <P><strong>Proteção dos dados</strong></P>
+              <List
+                items={[
+                  <>O <strong>CPF nunca é enviado</strong> a nenhum serviço de consulta: só é conferido se os dígitos estão corretos. O CPF vai apenas dentro da própria nota fiscal, para o governo.</>,
+                  <>O certificado digital, a senha dele e o código do QR code ficam só no servidor e nunca aparecem em tela ou em registro de erros.</>,
+                  <>O conteúdo de cada nota (emitida ou recebida) fica guardado de forma cifrada.</>,
+                  <>Mensagens de erro mostradas na tela são frases simples; o detalhe técnico fica em &quot;Detalhes&quot;, sem dados pessoais.</>,
+                ]}
+              />
+
+              <SubHeading>Glossário: o que significam os nomes técnicos das telas?</SubHeading>
+              <List
+                items={[
+                  <><strong>NFS-e</strong>: nota fiscal de serviço eletrônica (aqui, a de hospedagem).</>,
+                  <><strong>NFC-e</strong>: nota fiscal de consumidor eletrônica, o &quot;cupom fiscal&quot; (aqui, a de consumo).</>,
+                  <><strong>NF-e</strong>: nota fiscal eletrônica de mercadorias (as compras feitas pela pousada).</>,
+                  <><strong>CT-e</strong>: conhecimento de transporte eletrônico (a nota de frete).</>,
+                  <><strong>XML</strong>: o arquivo oficial da nota, que vale juridicamente. O PDF é só a versão para leitura.</>,
+                  <><strong>DANFSe / DANFE</strong>: o PDF de leitura da nota de serviço / da nota de consumo.</>,
+                  <><strong>Chave de acesso</strong>: o número longo que identifica cada nota no governo.</>,
+                  <><strong>Protocolo</strong>: o comprovante de que o governo recebeu e autorizou (ou cancelou) a nota.</>,
+                  <><strong>Certificado digital A1 (e-CNPJ)</strong>: arquivo que funciona como a assinatura eletrônica da empresa; vence todo ano.</>,
+                  <><strong>SEFAZ</strong>: Secretaria da Fazenda do estado. <strong>SVRS</strong>: o serviço que autoriza as notas de consumo de vários estados, entre eles o RN.</>,
+                  <><strong>Portal nacional / Sefin Nacional / ADN</strong>: o sistema do governo federal para notas de serviço; Sefin recebe as emissões e ADN distribui as notas para consulta.</>,
+                  <><strong>CSC</strong>: código de segurança da SEFAZ usado para gerar o QR code da nota de consumo.</>,
+                  <><strong>Homologação</strong>: ambiente de teste do governo; a nota emitida ali não tem valor fiscal.</>,
+                  <><strong>Ciência da Operação</strong>: aviso de que a pousada tomou conhecimento de uma nota de compra; libera a nota completa sem confirmar nem recusar a compra.</>,
+                  <><strong>Competência</strong>: o mês a que o serviço se refere (na hospedagem, o do check-out).</>,
+                ]}
+              />
+            </div>
+          </AccordionPanel>
+        </AccordionItem>
       </Accordion>
     </div>
   );

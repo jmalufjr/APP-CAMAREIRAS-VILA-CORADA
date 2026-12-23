@@ -3249,6 +3249,17 @@ também é feita em Server Components.
       (Ana 1.522,80; provisão 1.339,25; Simples previsto 17.324,07; distribuição 18.500) e dez/2026, tela e pagamento/desfazer
       por navegador com sessão real de admin; gerente vê sem botões.
 
+99. **Parte 93 — "Questões e Respostas": três perguntas sobre o módulo de Gestão** (23/12/2026, sem migração): a página
+    `src/app/(admin)/questoes-respostas/page.tsx` manteve o formato de sempre e ganhou as perguntas **20 (Hospedagem)**,
+    **21 (Financeiro)** e **22 (Fiscal)**, uma para cada área do menu Gestão, cada uma dividida em assuntos (subtítulos) com
+    "de onde vêm os dados / o que o sistema faz / para onde vão". Escritas a partir da leitura (só leitura) do código do outro
+    desenvolvedor (`src/app/gestao`, `src/gestao`): telas, tarefas automáticas (03:00 coleta fiscal, 03:15 consumo, 03:30
+    lotes/pagamentos da Stays), integrações internas (Stays, contas de consumo, cardápio, Compras; a Gestão só lê, o Módulo
+    gerencial não lê a Gestão) e externas (portal nacional da NFS-e — Sefin para emitir e ADN para consultar; SEFAZ-RN/SVRS para a
+    NFC-e; distribuição de NF-e/CT-e com Ciência da Operação; BrasilAPI/Minha Receita só para CNPJ; extrato bancário por arquivo
+    OFX/Excel; arquivo histórico SIEG). Nada do módulo de Gestão nem o menu lateral foi alterado. Como o texto é escrito à mão,
+    revisar as perguntas 20–22 sempre que o módulo de Gestão mudar.
+
 ## Convenções e decisões importantes
 
 - **Modelo de planejamento**: o trabalho de um dia é planejado com um dia de
