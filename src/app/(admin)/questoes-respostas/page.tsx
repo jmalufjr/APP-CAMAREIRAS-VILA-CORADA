@@ -1108,7 +1108,9 @@ export default function QuestoesRespostasPage() {
               <P>
                 O relatório também tem o botão <strong>Lançar compra</strong>. O relatório é em regime de caixa: cada despesa
                 aparece no mês em que foi paga, mesmo quando entra no Resultado mensal em outro mês (competência). Os pagamentos
-                feitos pela tela Contas recorrentes a pagar aparecem aqui com o selo “Conta recorrente”.
+                feitos pela tela Contas recorrentes a pagar aparecem aqui com o selo “Conta recorrente”. O gerente operacional não vê
+                esses pagamentos (salários, distribuição de lucros, 13º, contas fixas) linha a linha, nem os dados para pagamento
+                (CPF/CNPJ, chave PIX, código de barras): para ele aparecem só os totais, no Resultado mensal.
               </P>
 
               <SubHeading>8. Categorias de despesa, prazo de consumo e centros de custo</SubHeading>

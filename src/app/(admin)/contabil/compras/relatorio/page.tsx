@@ -50,6 +50,12 @@ export default async function RelatorioDespesasPage({ searchParams }: { searchPa
           </Link>
         )}
       </div>
+      {profile.role !== "admin" && (
+        <p className="text-sm text-muted-foreground">
+          Pagamentos de contas recorrentes (salários, distribuição de lucros, contas fixas) aparecem só para o administrador; os
+          totais deles estão no Resultado mensal.
+        </p>
+      )}
       <PurchasesTable purchases={purchases} isAdmin={profile.role === "admin"} categories={categories} ingredients={ingredients} today={todayKey()} lateWindowDays={settings.late_window_days} />
     </div>
   );

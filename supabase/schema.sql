@@ -5414,3 +5414,26 @@ begin
     execute format('create policy %I on %I for select using (is_admin())', t || '_select', t);
   end loop;
 end $$;
+
+-- Pagamentos de contas recorrentes (salários, distribuição de lucros, 13º, contas fixas) só o admin vê, linha a
+-- linha. Fica escondida do gerente a compra que veio da tela de contas recorrentes ou que tem algum item ligado a
+-- uma conta recorrente, com tratamento diferente de "despesa" ou com mês de competência marcado. O gerente continua
+-- vendo os totais no Resultado mensal (lido pelo servidor).
+create or replace function purchase_restricted(p_id uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from purchases p where p.id = p_id and p.source = 'conta_recorrente')
+      or exists (
+        select 1 from purchase_lines l
+        where l.purchase_id = p_id
+          and (l.payable_template_id is not null or l.result_kind <> 'despesa' or l.competence_date is not null)
+      );
+$$;
+revoke all on function purchase_restricted(uuid) from public, anon;
+grant execute on function purchase_restricted(uuid) to authenticated;
+
+drop policy if exists purchases_select on purchases;
+create policy purchases_select on purchases for select
+  using (is_admin() or (is_admin_or_gerente() and not purchase_restricted(id)));
+drop policy if exists purchase_lines_select on purchase_lines;
+create policy purchase_lines_select on purchase_lines for select
+  using (is_admin() or (is_admin_or_gerente() and not purchase_restricted(purchase_id)));

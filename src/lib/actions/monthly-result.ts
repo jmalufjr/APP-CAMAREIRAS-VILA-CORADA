@@ -46,6 +46,8 @@ export async function getMonthlyResult(month: string): Promise<MonthlyResult | {
   const denied = await requireRole([...READ_ROLES]);
   if (denied) return { error: denied.error };
   if (!/^\d{4}-\d{2}$/.test(month)) return { error: "Mês inválido." };
+  // O gerente vê só os totais: a lista de contas previstas (salários, distribuição de lucros…) é do admin.
+  const isAdmin = !(await requireRole(["admin"]));
 
   // Acesso já conferido acima (admin ou gerente): as leituras usam o cliente do sistema, porque
   // algumas tabelas (como os indicadores da Stays) só o admin lê pelas regras do banco.
@@ -397,7 +399,8 @@ export async function getMonthlyResult(month: string): Promise<MonthlyResult | {
     provisions,
     forecast: {
       total: round2(forecastItems.reduce((s, i) => s + i.amount, 0)),
-      items: forecastItems.sort((a, b) => b.amount - a.amount),
+      count: forecastItems.length,
+      items: isAdmin ? forecastItems.sort((a, b) => b.amount - a.amount) : [],
     },
     distributions: {
       paid: round2(distributionsPaid),

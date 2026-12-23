@@ -3234,7 +3234,11 @@ também é feita em Server Components.
       (saíram `purchases_insert`, `purchases_gerente_delete_own`, `purchase_lines_insert`); `payPayableBill` confere que a
       conta foi de fato marcada paga (`.select`) e desfaz a despesa se outro clique chegou antes; o gerente não recebe CPF/CNPJ,
       chave PIX, código de barras nem PIX copia e cola, e as 4 tabelas da tela só são lidas direto pelo banco pelo admin
-      (o gerente lê pelo servidor, com o cliente do sistema, depois da checagem de papel).
+      (o gerente lê pelo servidor, com o cliente do sistema, depois da checagem de papel). A pedido do proprietário, o gerente
+      também não vê linha a linha os pagamentos de contas recorrentes: `purchase_restricted(id)` (security definer) esconde
+      nas políticas de select de purchases/purchase_lines a compra com source conta_recorrente ou com item ligado a modelo,
+      tratamento diferente de despesa ou competência marcada; no Resultado mensal ele recebe só o total e a quantidade das
+      contas previstas (`forecast.count`, lista vazia).
     - **Caixa de conferência**: nota parecida com modelo ativo (nome parecido e valor entre 30% e 3× do previsto) ganha
       "⚠ Conta recorrente" e sai do Salvar rápido e do lote (`purchase-duplicates.ts`).
     - **Testado** no banco local: regras puras, migrações 139/140 com dados fictícios de nov/dez, Resultado mensal de nov/2026

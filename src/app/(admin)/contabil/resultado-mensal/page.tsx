@@ -85,7 +85,7 @@ export default async function ResultadoMensalPage({ searchParams }: { searchPara
                 {!r.monthClosed && <li>Ainda podem entrar compras até o último dia do mês.</li>}
                 {r.forecast.total > 0 && (
                   <li>
-                    {r.forecast.items.length} conta(s) recorrente(s) deste mês ainda não foram pagas: o resultado usa o valor previsto
+                    {r.forecast.count} conta(s) recorrente(s) deste mês ainda não foram pagas: o resultado usa o valor previsto
                     ({brl(r.forecast.total)}). Quando o pagamento for registrado em &quot;Contas recorrentes a pagar&quot;, o valor real substitui a previsão.
                   </li>
                 )}
