@@ -3230,6 +3230,10 @@ também é feita em Server Components.
       (Erika, Stays, Neoenergia, transporte), joga itens de outubro para competência out/2026, move pagamentos de dezembro para
       novembro ligando-os aos modelos, reativa os salários de novembro da Josivete e do Paulo (lançamentos automáticos de
       01/12 cancelados por engano pela regra antiga) e marca adiantamentos de 13º como provisao_13.
+    - **Revisão de segurança** (migração `141` / `producao/69`): inserir em `purchases`/`purchase_lines` só admin no banco
+      (saíram `purchases_insert`, `purchases_gerente_delete_own`, `purchase_lines_insert`); `payPayableBill` confere que a
+      conta foi de fato marcada paga (`.select`) e desfaz a despesa se outro clique chegou antes; o gerente não recebe CPF/CNPJ,
+      chave PIX, código de barras nem PIX copia e cola.
     - **Caixa de conferência**: nota parecida com modelo ativo (nome parecido e valor entre 30% e 3× do previsto) ganha
       "⚠ Conta recorrente" e sai do Salvar rápido e do lote (`purchase-duplicates.ts`).
     - **Testado** no banco local: regras puras, migrações 139/140 com dados fictícios de nov/dez, Resultado mensal de nov/2026

@@ -107,7 +107,7 @@ type BillRow = {
   payment_accounts: { name: string } | { name: string }[] | null;
 };
 
-async function toBill(r: BillRow): Promise<PayableBill> {
+async function toBill(r: BillRow, isAdmin: boolean): Promise<PayableBill> {
   const t = one(r.payable_templates);
   return {
     id: r.id,
@@ -124,8 +124,8 @@ async function toBill(r: BillRow): Promise<PayableBill> {
     payment_method: r.payment_method,
     payment_account_name: one(r.payment_accounts)?.name ?? null,
     receipt_url: r.receipt_storage_path ? await signExpenseReceiptUrl(r.receipt_storage_path) : null,
-    barcode: r.barcode,
-    pix_copy_paste: r.pix_copy_paste,
+    barcode: isAdmin ? r.barcode : null,
+    pix_copy_paste: isAdmin ? r.pix_copy_paste : null,
     notes: r.notes,
   };
 }
@@ -134,6 +134,7 @@ export async function getPayablesScreen(month: string): Promise<PayablesScreen |
   const denied = await requireRole([...READ_ROLES]);
   if (denied) return { error: denied.error };
   if (!/^\d{4}-\d{2}$/.test(month)) return { error: "Mês inválido." };
+  const isAdmin = !(await requireRole(["admin"]));
   const db = createAdminClient(); // acesso já conferido acima
   await ensurePayableBills(db);
 
@@ -153,8 +154,8 @@ export async function getPayablesScreen(month: string): Promise<PayablesScreen |
 
   return {
     month,
-    bills: await Promise.all(((billsRes.data ?? []) as unknown as BillRow[]).map(toBill)),
-    overdue: await Promise.all(((overdueRes.data ?? []) as unknown as BillRow[]).map(toBill)),
+    bills: await Promise.all(((billsRes.data ?? []) as unknown as BillRow[]).map((r) => toBill(r, isAdmin))),
+    overdue: await Promise.all(((overdueRes.data ?? []) as unknown as BillRow[]).map((r) => toBill(r, isAdmin))),
     templates: (tplRes.data ?? []).map((t) => ({
       id: t.id as string,
       name: t.name as string,
@@ -166,8 +167,8 @@ export async function getPayablesScreen(month: string): Promise<PayablesScreen |
       due_month: (t.due_month as number | null) ?? null,
       competence_rule: t.competence_rule as CompetenceRule,
       result_kind: t.result_kind as ResultKind,
-      beneficiary_document: (t.beneficiary_document as string | null) ?? null,
-      pix_key: (t.pix_key as string | null) ?? null,
+      beneficiary_document: isAdmin ? ((t.beneficiary_document as string | null) ?? null) : null,
+      pix_key: isAdmin ? ((t.pix_key as string | null) ?? null) : null,
       notes: (t.notes as string | null) ?? null,
       active: !!t.active,
     })),
@@ -259,7 +260,7 @@ export async function payPayableBill(form: FormData): Promise<Result> {
     }
   }
 
-  const { error: bErr } = await db
+  const { data: claimed, error: bErr } = await db
     .from("payable_bills")
     .update({
       status: "paga",
@@ -274,10 +275,11 @@ export async function payPayableBill(form: FormData): Promise<Result> {
       paid_at: new Date().toISOString(),
     })
     .eq("id", billId)
-    .eq("status", "aberta");
-  if (bErr) {
+    .eq("status", "aberta")
+    .select("id");
+  if (bErr || !claimed?.length) {
     await db.from("purchases").delete().eq("id", p.id);
-    return { error: bErr.message };
+    return { error: bErr?.message ?? "Esta conta já foi paga ou alterada por outra pessoa. Recarregue a tela." };
   }
 
   // O valor pago vira o previsto das próximas contas deste molde (contas de consumo mudam todo mês).

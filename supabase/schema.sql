@@ -5391,3 +5391,14 @@ update payable_templates set active = false, notes = 'Informe o valor e o mês d
 
 -- Os itens recorrentes antigos deixam de gerar lançamentos automáticos.
 update recurring_expenses set active = false where active;
+
+-- ===== 141_compras_insert_so_admin.sql =====
+-- Parte 92 (revisão de segurança): criar compras e itens de compra passa a ser só do admin também no banco.
+-- Desde 13/11/2026 todo lançamento de compra/despesa já exige admin no servidor; as regras abaixo fecham o
+-- caminho direto pelo banco que ainda deixava o gerente inserir (e, com as colunas novas, marcar mês de
+-- competência, tratamento ou ligar a uma conta recorrente). Leitura continua admin + gerente.
+
+drop policy if exists purchases_insert on purchases;
+drop policy if exists purchases_gerente_delete_own on purchases;
+drop policy if exists purchase_lines_insert on purchase_lines;
+-- purchases_admin e purchase_lines_admin (for all, só admin) continuam valendo para inserir/alterar/apagar.
