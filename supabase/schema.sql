@@ -5402,3 +5402,15 @@ drop policy if exists purchases_insert on purchases;
 drop policy if exists purchases_gerente_delete_own on purchases;
 drop policy if exists purchase_lines_insert on purchase_lines;
 -- purchases_admin e purchase_lines_admin (for all, só admin) continuam valendo para inserir/alterar/apagar.
+
+-- Contas recorrentes a pagar: ler as tabelas direto pelo banco também passa a ser só do admin (CPF/CNPJ, chave
+-- PIX, código de barras, salários). O gerente continua vendo a tela, que lê pelo servidor depois de conferir o
+-- papel e sem esses dados.
+do $$
+declare t text;
+begin
+  foreach t in array array['payment_accounts', 'payable_templates', 'payable_bills', 'payroll_provision_staff'] loop
+    execute format('drop policy if exists %I on %I', t || '_select', t);
+    execute format('create policy %I on %I for select using (is_admin())', t || '_select', t);
+  end loop;
+end $$;

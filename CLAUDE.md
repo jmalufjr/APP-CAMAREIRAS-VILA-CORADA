@@ -3233,7 +3233,8 @@ também é feita em Server Components.
     - **Revisão de segurança** (migração `141` / `producao/69`): inserir em `purchases`/`purchase_lines` só admin no banco
       (saíram `purchases_insert`, `purchases_gerente_delete_own`, `purchase_lines_insert`); `payPayableBill` confere que a
       conta foi de fato marcada paga (`.select`) e desfaz a despesa se outro clique chegou antes; o gerente não recebe CPF/CNPJ,
-      chave PIX, código de barras nem PIX copia e cola.
+      chave PIX, código de barras nem PIX copia e cola, e as 4 tabelas da tela só são lidas direto pelo banco pelo admin
+      (o gerente lê pelo servidor, com o cliente do sistema, depois da checagem de papel).
     - **Caixa de conferência**: nota parecida com modelo ativo (nome parecido e valor entre 30% e 3× do previsto) ganha
       "⚠ Conta recorrente" e sai do Salvar rápido e do lote (`purchase-duplicates.ts`).
     - **Testado** no banco local: regras puras, migrações 139/140 com dados fictícios de nov/dez, Resultado mensal de nov/2026
