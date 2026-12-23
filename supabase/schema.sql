@@ -5453,3 +5453,7 @@ $$;
 
 drop policy if exists purchase_inbox_rw on purchase_inbox;
 create policy purchase_inbox_rw on purchase_inbox for all using (is_admin()) with check (is_admin());
+
+-- A lista antiga "Itens recorrentes" (desativada, tem salários) também só o admin lê.
+drop policy if exists recurring_expenses_select on recurring_expenses;
+create policy recurring_expenses_select on recurring_expenses for select using (is_admin());
