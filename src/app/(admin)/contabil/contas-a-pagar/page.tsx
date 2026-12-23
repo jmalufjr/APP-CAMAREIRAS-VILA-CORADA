@@ -37,7 +37,7 @@ export default async function ContasAPagarPage({ searchParams }: { searchParams:
       </div>
       {month < PAYABLES_START_MONTH && (
         <p className="text-sm text-muted-foreground">
-          O controle de contas recorrentes a pagar começa com os vencimentos de janeiro/2027. As contas pagas antes disso já estão no Relatório de despesas.
+          O controle de contas recorrentes a pagar começa com os vencimentos de janeiro/2027. Antes disso aparecem só as contas que já estavam previstas no resultado (por exemplo, o Simples Nacional de novembro/2026, que vence em dezembro); as demais contas pagas antes de janeiro já estão no Relatório de despesas.
         </p>
       )}
       {"error" in screen ? (

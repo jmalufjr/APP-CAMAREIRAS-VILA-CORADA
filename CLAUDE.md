@@ -3215,7 +3215,8 @@ também é feita em Server Components.
       categoria, valor previsto, dia/mês de vencimento, `competence_rule` mes_anterior|mesmo_mes|rateio_12, `result_kind`,
       `forecast_from`), `payable_bills` (uma por modelo e competência; aberta|paga|cancelada), `payment_accounts`,
       `payroll_provision_staff`. `ensurePayableBills` (`src/lib/payables-generate.ts`) gera mês corrente e seguinte (ao abrir,
-      nas ações e no cron). Pagar (`payPayableBill`, `src/lib/actions/payables.ts`) cria compra `source = conta_recorrente`
+      nas ações e no cron); antes de jan/2027 só cria a conta cuja competência já está na previsão do modelo (ex.: Simples de
+      nov/2026, vence 20/12) e nunca cria conta cujo pagamento já está lançado e ligado ao modelo. Pagar (`payPayableBill`, `src/lib/actions/payables.ts`) cria compra `source = conta_recorrente`
       (data = pagamento) com linha `competence_date`/`competence_months`/`result_kind`/`payable_template_id`; o previsto passa
       a ser o último pago; "Desfazer" até 30 dias após o fim do mês pago. Regras puras em `src/lib/payables.ts` (20 casos).
     - **Resultado mensal em competência** (`monthly-result.ts`): `purchase_lines.competence_date` (nulo = data da compra,
