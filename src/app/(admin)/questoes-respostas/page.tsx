@@ -1216,6 +1216,12 @@ export default function QuestoesRespostasPage() {
                 14). Contas novas aparecem a partir do mês corrente. A tela já está preparada para, no futuro, ler o extrato do
                 banco automaticamente.
               </P>
+              <P>
+                <strong>Onde se edita:</strong> só em “Contas cadastradas”, pelo lápis de cada conta. As contas do mês não têm
+                lápis. Ao salvar a conta cadastrada, as contas dela ainda em aberto passam a ter o novo valor previsto e, se o
+                dia de vencimento mudou, o novo dia (no mesmo mês em que já venciam). O valor efetivamente pago continua sendo
+                informado em “Registrar pagamento”.
+              </P>
 
 
               <SubHeading>10. Ativo permanente</SubHeading>

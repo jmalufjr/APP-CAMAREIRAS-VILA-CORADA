@@ -15,7 +15,6 @@ import {
   payPayableBill,
   undoPayablePayment,
   setPayableBillCancelled,
-  updatePayableBill,
   saveTemplate,
   deleteTemplate,
   savePaymentAccount,
@@ -183,70 +182,6 @@ function PayDialog({ bill, accounts }: { bill: PayableBill; accounts: PaymentAcc
   );
 }
 
-function EditBillDialog({ bill }: { bill: PayableBill }) {
-  const [open, setOpen] = useState(false);
-  const { isPending, run } = useAction();
-  const [dueDate, setDueDate] = useState(bill.due_date);
-  const [amount, setAmount] = useState(String(bill.expected_amount).replace(".", ","));
-  const [barcode, setBarcode] = useState(bill.barcode ?? "");
-  const [pix, setPix] = useState(bill.pix_copy_paste ?? "");
-  const [notes, setNotes] = useState(bill.notes ?? "");
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger
-        render={
-          <Button variant="ghost" size="icon-sm" title="Ajustar vencimento, valor previsto ou código de pagamento">
-            <Pencil size={14} />
-          </Button>
-        }
-      />
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Ajustar conta deste mês — {bill.name}</DialogTitle>
-        </DialogHeader>
-        <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label>Vencimento</Label>
-              <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Valor previsto (R$)</Label>
-              <Input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <Label>Código de barras / linha digitável do boleto (opcional)</Label>
-            <Input value={barcode} onChange={(e) => setBarcode(e.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label>Pix copia e cola (opcional)</Label>
-            <Input value={pix} onChange={(e) => setPix(e.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label>Observação</Label>
-            <Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
-          </div>
-        </div>
-        <DialogFooter>
-          <Button
-            disabled={isPending}
-            onClick={() =>
-              run(
-                () => updatePayableBill({ billId: bill.id, dueDate, expectedAmount: num(amount), barcode, pixCopyPaste: pix, notes }),
-                "Conta ajustada.",
-                () => setOpen(false)
-              )
-            }
-          >
-            Salvar
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 function BillRow({ bill, today, canEdit, accounts, showGroup }: { bill: PayableBill; today: string; canEdit: boolean; accounts: PaymentAccount[]; showGroup: boolean }) {
   const { isPending, run } = useAction();
   const state = dueState(bill, today);
@@ -279,7 +214,6 @@ function BillRow({ bill, today, canEdit, accounts, showGroup }: { bill: PayableB
           {bill.status === "aberta" && (
             <>
               <PayDialog bill={bill} accounts={accounts} />
-              <EditBillDialog bill={bill} />
               <Button
                 variant="ghost"
                 size="icon-sm"

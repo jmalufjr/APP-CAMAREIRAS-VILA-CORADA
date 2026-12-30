@@ -3260,6 +3260,15 @@ também é feita em Server Components.
     OFX/Excel; arquivo histórico SIEG). Nada do módulo de Gestão nem o menu lateral foi alterado. Como o texto é escrito à mão,
     revisar as perguntas 20–22 sempre que o módulo de Gestão mudar.
 
+100. **Parte 94 — Contas do mês sem lápis e listas de opções legíveis nos temas escuros** (30/12/2026, sem migração):
+    (a) em Contas recorrentes a pagar, as contas do mês perderam o lápis ("Ajustar conta deste mês", `EditBillDialog`
+    removido de `payables-panel.tsx`); só "Contas cadastradas" se edita. `saveTemplate` (`actions/payables.ts`) passa
+    às contas em aberto do modelo o novo valor previsto e, só se o dia de vencimento mudou, o novo dia no mesmo mês
+    (`dueDateFor`). O código de barras/PIX por conta do mês não tem mais tela (a ação `updatePayableBill` ficou sem uso).
+    (b) Nos temas escuros as listas nativas (`<select>`, calendário de data, sugestões) abriam com fundo branco e letra
+    branca: `globals.css` ganhou `color-scheme: dark` em `.dark`/`.dark-blue` e cores do tema para `select option`/
+    `optgroup` — vale para todo `<select>` nativo do app, inclusive os do módulo de Gestão, sem tocar nos arquivos dele.
+
 ## Convenções e decisões importantes
 
 - **Modelo de planejamento**: o trabalho de um dia é planejado com um dia de

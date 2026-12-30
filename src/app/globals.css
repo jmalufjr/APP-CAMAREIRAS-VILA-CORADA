@@ -171,6 +171,19 @@
   body {
     @apply bg-background text-foreground;
   }
+  /* Nos temas escuros, as listas nativas do navegador (opções de <select>, calendário de data) abriam com fundo
+     branco e letra branca. color-scheme: dark faz o navegador desenhá-las escuras; as opções ganham as cores do
+     tema explicitamente para valer em todos os navegadores. */
+  .dark, .dark-blue {
+    color-scheme: dark;
+  }
+  select option, select optgroup {
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+  }
+  select option:disabled {
+    color: var(--muted-foreground);
+  }
   html {
     @apply font-sans;
   }

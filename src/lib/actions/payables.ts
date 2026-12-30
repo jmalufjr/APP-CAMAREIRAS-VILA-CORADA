@@ -9,6 +9,7 @@ import { ensurePayableBills } from "@/lib/payables-generate";
 import { signExpenseReceiptUrl, uploadExpenseReceipt } from "@/lib/expense-receipts";
 import {
   METHOD_LABELS,
+  dueDateFor,
   lastDayOfMonth,
   type CompetenceRule,
   type PayableGroup,
@@ -417,13 +418,32 @@ export async function saveTemplate(input: TemplateInput): Promise<Result> {
     active: input.active,
   };
   const db = createAdminClient();
+  let previousDueDay: number | null = null;
+  if (input.id) {
+    const { data: prev, error: prevErr } = await db.from("payable_templates").select("due_day").eq("id", input.id).maybeSingle();
+    if (prevErr) return { error: prevErr.message };
+    previousDueDay = prev ? Number(prev.due_day) : null;
+  }
   const { error } = input.id
     ? await db.from("payable_templates").update(row).eq("id", input.id)
     : await db.from("payable_templates").insert({ ...row, forecast_from: `${todayKey().slice(0, 7)}-01` });
   if (error) return { error: error.message };
   if (input.id) {
-    // Contas ainda em aberto acompanham o novo valor previsto.
-    await db.from("payable_bills").update({ expected_amount: row.expected_amount }).eq("template_id", input.id).eq("status", "aberta");
+    // Contas ainda em aberto acompanham o novo valor previsto e, se o dia mudou, o novo dia de vencimento
+    // (no mesmo mês em que já vencem).
+    const dueDayChanged = previousDueDay !== null && previousDueDay !== input.dueDay;
+    const { data: openBills, error: openErr } = await db
+      .from("payable_bills")
+      .select("id, due_date")
+      .eq("template_id", input.id)
+      .eq("status", "aberta");
+    if (openErr) return { error: openErr.message };
+    for (const b of openBills ?? []) {
+      const patch: { expected_amount: number; due_date?: string } = { expected_amount: row.expected_amount };
+      if (dueDayChanged) patch.due_date = dueDateFor(String(b.due_date).slice(0, 7), input.dueDay);
+      const { error: upErr } = await db.from("payable_bills").update(patch).eq("id", b.id);
+      if (upErr) return { error: upErr.message };
+    }
   }
   await ensurePayableBills(db);
   revalidate();
